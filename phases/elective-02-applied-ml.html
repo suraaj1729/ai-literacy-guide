@@ -110,6 +110,20 @@
     <div class="answer">Every update nudges the user toward the item and the item toward the user, by an amount proportional to the error. Repeated over hundreds of millions of observed ratings, users with similar histories end up near each other, as do items liked by similar users, and the dot product of any user–item pair, observed or not, becomes a prediction.</div>
   </div></div>
 
+  <details class="deep"><summary>Alternating least squares: why each step has a closed form</summary><div class="deep-body">
+    <p>Fix every item vector \( \mathbf{q}_i \). For one user \( u \), the loss terms that involve \( \mathbf{p}_u \) are \( \sum_{i \in I_u} (r_{ui} - \mathbf{p}_u^\top \mathbf{q}_i)^2 + \lambda \lVert\mathbf{p}_u\rVert^2 \) (taking the biases as already subtracted from \( r_{ui} \)). That's ridge regression (Phase 2) with the item vectors as features, so setting the gradient to zero gives an exact solution:</p>
+    <div class="eq"><span class="eq-label">ALS update for one user</span>
+      $$\mathbf{p}_u = \big(Q_u^{\top} Q_u + \lambda I\big)^{-1} Q_u^{\top}\, \mathbf{r}_u$$
+      <dl class="eq-legend">
+        <dt>\( Q_u \)</dt><dd>the matrix whose rows are the vectors of the items user \( u \) rated</dd>
+        <dt>\( \mathbf{r}_u \)</dt><dd>that user's (bias-adjusted) ratings of those items</dd>
+      </dl>
+      <p class="eq-plain">With the items held still, each user's best vector is just a regularized linear regression of their ratings on the item vectors.</p>
+    </div>
+    <p><strong>Example with one factor:</strong> a user rated three items with factors 1.2, 1.4 and −1.1, with bias-adjusted ratings 1.5, 1.8 and −1.2; \( \lambda = 0.1 \). Then \( p_u = \sum q_i r_i / (\sum q_i^2 + \lambda) = (1.8 + 2.52 + 1.32)/(1.44 + 1.96 + 1.21 + 0.1) = 5.64/4.71 \approx 1.20 \). No learning rate, no iterations: one solve.</p>
+    <p>ALS alternates: solve every user (each independently, so in parallel), then every item, and repeat for a handful of rounds. Each round can only lower the loss. It needs no learning-rate tuning, distributes naturally (Spark MLlib's recommender is ALS), and for implicit feedback its algebra lets the sum over <em>all</em> unobserved cells be computed cheaply, which SGD can't do.</p>
+  </div></details>
+
   <div class="demo">
     <div class="demo-head"><span>🧮</span><h4>Matrix Factorization Trainer: fill in the missing ratings</h4><span class="badge">Interactive</span></div>
     <div class="demo-body" id="demo-mf"></div>
@@ -216,6 +230,15 @@
     <div class="answer">Exploration is an investment: you pay a little reward now to learn something that pays later. A good strategy explores where uncertainty is high and stops paying for exploration once the answer is clear. Contextual bandits extend this to choices that depend on user features, bridging to full recommender models.</div>
   </div></div>
 
+  <details class="deep"><summary>Thompson sampling's Beta posterior, worked through</summary><div class="deep-body">
+    <p>Model each arm's unknown click-through rate \( \theta \) with a <strong>Beta distribution</strong>, \( \mathrm{Beta}(a, b) \), whose mean is \( a/(a+b) \). Start from \( \mathrm{Beta}(1, 1) \), the uniform distribution ("any rate is equally plausible"). Bayes' rule (Phase 0) with click/no-click observations has a beautifully simple form for this prior: after \( s \) clicks in \( n \) impressions, the posterior is \( \mathrm{Beta}(1 + s,\, 1 + n - s) \).</p>
+    <ol>
+      <li><strong>After 3 clicks in 50 impressions:</strong> \( \mathrm{Beta}(4, 48) \), mean \( 4/52 \approx 7.7\% \), standard deviation about 3.7 percentage points. Very uncertain.</li>
+      <li><strong>After 30 clicks in 500:</strong> \( \mathrm{Beta}(31, 471) \), mean about 6.2%, standard deviation about 1.1 points. Much more certain.</li>
+    </ol>
+    <p>Thompson sampling draws one random value from each arm's posterior and plays the arm with the highest draw. An arm with little data has a wide posterior, so it sometimes produces a high draw and gets explored; an arm that is clearly worse after much data almost never wins a draw and is effectively retired. The algorithm plays each arm with exactly the probability that it is the best one given the evidence, which is why it explores efficiently without any tuning parameter. The demo uses exactly this update, with Beta draws generated from two Gamma draws.</p>
+  </div></details>
+
   <div class="demo">
     <div class="demo-head"><span>🎰</span><h4>Bandit Simulator: ε-greedy vs. Thompson sampling</h4><span class="badge">Interactive</span></div>
     <div class="demo-body" id="demo-bandit"></div>
@@ -286,6 +309,16 @@
     </ol>
     <div class="answer">Expanding the recursion shows the weights: the latest observation gets \( \alpha \), the one before \( \alpha(1-\alpha) \), then \( \alpha(1-\alpha)^2 \), and so on, an exponentially fading memory. <strong>Holt's method</strong> adds a second smoothed state for the trend, and <strong>Holt–Winters</strong> adds a third for seasonality, each with its own smoothing parameter, fitted by minimizing one-step-ahead errors. These "ETS" models remain among the most reliable forecasters for business data.</div>
   </div></div>
+
+  <details class="deep"><summary>The weights exponential smoothing really puts on the past</summary><div class="deep-body">
+    <p>Substituting the recursion into itself repeatedly gives an explicit weighted average:</p>
+    <div class="eq"><span class="eq-label">SES as a weighted average</span>
+      $$\ell_t = \alpha\,y_t + \alpha(1-\alpha)\,y_{t-1} + \alpha(1-\alpha)^2\,y_{t-2} + \dots + (1-\alpha)^t\,\ell_0$$
+      <p class="eq-plain">Each step back in time multiplies the weight by \( (1 - \alpha) \).</p>
+    </div>
+    <p>With \( \alpha = 0.3 \), the last six observations get weights 0.300, 0.210, 0.147, 0.103, 0.072 and 0.050, together 88% of the total; the remaining 12% is spread over everything older. The weights sum to 1, so SES is a proper average with a memory whose "half-life" is \( \ln 0.5/\ln(1-\alpha) \approx 1.9 \) observations for \( \alpha = 0.3 \), and about 6.6 for \( \alpha = 0.1 \).</p>
+    <p>Two connections make this more than a formula. First, SES is equivalent to an ARIMA(0,1,1) model: the two classical families overlap. Second, the same exponentially weighted moving average appears all over this course: in momentum and Adam (Phase 3), in smoothed metrics on dashboards, and in the running estimates of Phase 13's monitoring. Choosing \( \alpha \) is always the same trade-off between reacting to real change and ignoring noise.</p>
+  </div></details>
 
   <h3 id="arima">ARIMA in brief</h3>
   <p>ARIMA models describe a series by its own lagged values and lagged errors. The <strong>AR(p)</strong> part regresses \( y_t \) on \( y_{t-1}, \dots, y_{t-p} \); the <strong>MA(q)</strong> part on the last \( q \) forecast errors; and the <strong>I(d)</strong> part differences the series \( d \) times (\( y_t - y_{t-1} \)) to remove trends and make it <em>stationary</em> (statistical properties that don't change over time), which the AR and MA parts assume. Seasonal ARIMA adds the same terms at the seasonal lag. ARIMA and ETS are complementary classical families; well-tested implementations with automatic order selection (for example in the R <code>forecast</code> package and Python's <code>statsmodels</code> and <code>statsforecast</code>) make them easy baselines.</p>
