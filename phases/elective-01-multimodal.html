@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 1 · Multimodal &amp; Generative Media — The One Guide</title>
+<meta name="description" content="How images, documents and audio become tokens; vision-language models, speech recognition and synthesis, diffusion-based image generation, and building multimodal applications.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="14">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 1 · Book VI · The Grey Havens</span>
+      <h1>Multimodal &amp; <span class="accent">Generative Media</span></h1>
+      <p class="lede">Language models no longer read only text. They read screenshots, scanned invoices, charts and whole PDFs; they listen to calls and speak back; related models paint images from a sentence. This elective explains, at the same depth as the core phases, <strong>how pixels and sound waves become tokens</strong>, how speech recognition, speech synthesis and image generation work, and how to build reliable applications on top of them.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 3, 5, 7, 8</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Explain how a vision transformer turns an image into patch tokens, and how vision-language models connect it to an LLM</li>
+      <li>Estimate the token cost of images and PDFs and design document-extraction pipelines</li>
+      <li>Explain spectrograms, how Whisper-style speech recognition works, and compute word error rate</li>
+      <li>Design a voice agent's pipeline and latency budget</li>
+      <li>Explain latent diffusion, text conditioning and classifier-free guidance</li>
+      <li>Build multimodal RAG and evaluate multimodal systems, with attention to privacy and provenance</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="vision">
+  <div class="section-head">
+    <span class="section-num">E1.1</span>
+    <div><h2>How Images and Documents Become Tokens</h2><p>A transformer only processes sequences of vectors. So the first question is always: how do we turn a picture into one?</p></div>
+  </div>
+
+  <p class="lead-p">Phase 4 turned text into tokens and tokens into vectors. Images need the same treatment, and the solution the field converged on is almost embarrassingly direct: <strong>cut the image into small square patches, and treat each patch as a token</strong>. Everything after that is the transformer you already know from Phase 5.</p>
+
+  <h3 id="pixels">Images as numbers</h3>
+  <p>A digital color image is a three-dimensional array: height × width × 3 channels (red, green, blue), each value an intensity from 0 to 255. A 1,000 × 1,000 photo is three million numbers. Phase 3's convolutional networks process such arrays with small learned filters that slide across the image, building up from edges to textures to objects. They dominated computer vision for a decade, and they're still used where efficiency matters. But the architecture that unified vision with language is the <strong>Vision Transformer</strong>.</p>
+
+  <h3 id="vit">The Vision Transformer (ViT)</h3>
+  <p>Dosovitskiy and colleagues (2020) showed that a standard transformer encoder, with almost no image-specific design, matches or beats convolutional networks when trained on enough data. The recipe:</p>
+  <ol class="steps">
+    <li><strong>Patchify</strong>Split the image into non-overlapping \( P \times P \) patches. A 224 × 224 image with \( P = 16 \) gives a 14 × 14 grid: 196 patches.</li>
+    <li><strong>Flatten and project</strong>Each patch is \( 16 \times 16 \times 3 = 768 \) numbers. A learned linear layer maps each to a \( d \)-dimensional embedding, exactly like a token embedding (Phase 4), except computed from pixel values instead of looked up from a table.</li>
+    <li><strong>Add positions</strong>Add a learned position embedding per patch, so the model knows where each patch came from (Phase 5's positional encoding, in two dimensions).</li>
+    <li><strong>Transform</strong>Run the 196 vectors (often plus a special summary token) through ordinary transformer blocks. Self-attention lets every patch look at every other patch: the sky can inform the interpretation of a reflection in the water.</li>
+  </ol>
+  <div class="eq"><span class="eq-label">Patch embedding</span>
+    $$\mathbf{z}_i = E\,\mathrm{flatten}(\mathbf{x}_i) + \mathbf{p}_i, \qquad E \in \mathbb{R}^{d \times (P^2 C)}, \qquad N = \frac{H \cdot W}{P^2}$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{x}_i \)</dt><dd>the \( i \)-th image patch, \( P \times P \) pixels with \( C \) channels</dd>
+      <dt>\( E \)</dt><dd>the learned patch-projection matrix (in practice a convolution with kernel and stride \( P \))</dd>
+      <dt>\( \mathbf{p}_i \)</dt><dd>the position embedding of patch \( i \)</dd>
+      <dt>\( N \)</dt><dd>the number of patch tokens for an \( H \times W \) image</dd>
+    </dl>
+    <p class="eq-plain">An image is a sentence whose words are little squares of pixels.</p>
+  </div>
+  <p>The consequence that matters for engineering is in the last formula: <strong>the number of tokens grows with the image's area</strong>. Double both width and height and you quadruple the tokens, and because attention compares every pair of tokens, the attention cost grows with the square of that. This is why every vision system resizes images, and why image token costs on APIs scale with pixel area.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧩</span><h4>Patchify an Image: tokens, cost and resolution</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-patches"></div>
+  </div>
+
+  <h3 id="clip">CLIP: teaching images and text to share a space</h3>
+  <p>A vision transformer alone learns to classify images into fixed labels. The breakthrough that connected vision to language was <strong>CLIP</strong> (Radford et al., OpenAI, 2021). It trains two encoders at once, one for images and one for text, on 400 million image–caption pairs from the web, with the contrastive objective you met in Phase 8: in each batch, every image should be most similar to <em>its own</em> caption and dissimilar to everyone else's.</p>
+  <p>After training, an image of a dog and the sentence "a photo of a dog" land near each other in one shared embedding space. That enables three things that matter in practice: <strong>zero-shot classification</strong> (embed the candidate labels as sentences and pick the nearest), <strong>cross-modal search</strong> (find images with a text query, Section E1.4), and a <strong>vision encoder whose outputs already speak language</strong>, the ideal component to plug into an LLM.</p>
+
+  <div class="worked"><div class="w-head">Zero-shot classification with a shared embedding space</div><div class="w-body">
+    <p>An image embedding and three label prompts have these cosine similarities: "a photo of an invoice" 0.31, "a photo of a receipt" 0.27, "a photo of a contract" 0.18. CLIP-style models multiply similarities by a learned temperature (around 100) before the softmax.</p>
+    <ol class="w-steps">
+      <li><strong>Scaled scores:</strong> 31, 27, 18.</li>
+      <li><strong>Softmax:</strong> subtract the maximum: \( (0, -4, -13) \); exponentiate: \( (1, 0.018, 2.3\times10^{-6}) \); normalize: invoice 0.982, receipt 0.018, contract ≈ 0.</li>
+    </ol>
+    <div class="answer">Raw cosine similarities in such models are small and close together; the temperature turns small differences into confident probabilities. No invoice-specific training was needed: the label set was defined at query time, in words. The same mechanism powers image search over your own collection.</div>
+  </div></div>
+
+  <h3 id="vlm">Vision-language models: how an LLM "sees"</h3>
+  <p>Modern multimodal LLMs connect a vision encoder to a language model. The details differ between model families, and frontier labs don't publish all of theirs, but the open designs (LLaVA, Qwen-VL, Llama-family vision models and others) share a common shape:</p>
+  <div class="text-figure"> image ──► vision encoder (ViT) ──► patch vectors ──► projector ──► "image tokens"
+                                                                          │
+ text  ──► tokenizer ──► text tokens ───────────────────────────────────┤
+                                                                          ▼
+                                         one interleaved sequence ──► LLM ──► text out</div>
+  <span class="fig-cap">Figure E1.1 · The common architecture of open vision-language models.</span>
+  <ul>
+    <li><strong>The vision encoder</strong> (often CLIP-like) turns the image into a sequence of patch vectors.</li>
+    <li><strong>The projector</strong> (a linear layer or small MLP) maps those vectors into the LLM's embedding space, so they look to the LLM like token embeddings. Some designs also compress them, merging neighboring patches to reduce the token count.</li>
+    <li><strong>The LLM</strong> receives one sequence in which image tokens sit between text tokens, and attends over both with ordinary self-attention. "What is the total on this invoice?" attends to the patches containing the total.</li>
+  </ul>
+  <p>Training typically proceeds in stages: first align the projector on image–caption pairs with the encoder and LLM frozen, then fine-tune on visual instruction data (questions and answers about images, charts, documents and screenshots), and finally apply the same preference and safety training as text models (Phase 6). Text-reading ability, often called OCR-free document understanding, comes from training on large amounts of rendered text, documents and screenshots.</p>
+
+  <h4>What vision-language models are good and bad at</h4>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">✅</span>Strong</h5><p>Reading printed text and tables in documents and screenshots; describing scenes; answering questions about charts and diagrams; extracting fields from forms and invoices; comparing two images; understanding UI screenshots well enough to operate them (Phase 10's computer use).</p></div>
+    <div class="card"><h5><span class="ico">⚠️</span>Weaker</h5><p>Exact counting of many objects; precise spatial relationships and measurements; very small or low-contrast text; handwriting; dense technical drawings; reading values precisely off a chart; and, like text models, sometimes <em>inventing</em> plausible text that isn't in the image. Verify extracted values that matter.</p></div>
+  </div>
+
+  <h3 id="image-cost">What images and PDFs cost</h3>
+  <p>Because tokens scale with area, every provider resizes images and bills them by pixel count. For Claude, Anthropic's vision documentation gives a rule of thumb of about <strong>(width × height) / 750 tokens</strong> per image, with large images downscaled first (images with a long edge above roughly 1,568 pixels, or above about 1.15 megapixels, are resized before processing). Other providers use different formulas, often based on tiles of a fixed size; check the documentation for the model you use.</p>
+  <div class="worked"><div class="w-head">Image and document token budgets</div><div class="w-body">
+    <p>Using the rule of thumb above and $4 per million input tokens (Claude Opus 5.5).</p>
+    <ol class="w-steps">
+      <li><strong>A 1,280 × 800 screenshot:</strong> \( 1{,}280 \times 800 / 750 \approx 1{,}365 \) tokens, about $0.0055.</li>
+      <li><strong>A 1,092 × 1,092 image</strong> (close to the size limit): about 1,590 tokens, about $0.0064.</li>
+      <li><strong>A 12-megapixel phone photo</strong> (4,032 × 3,024): downscaled to about 1,238 × 929 before processing, so about 1,530 tokens. Sending the full-resolution file costs upload time and bandwidth but no extra tokens; it also gains no extra detail.</li>
+      <li><strong>An 800 × 600 thumbnail:</strong> 640 tokens. Fine for "what kind of document is this?", too coarse for small print.</li>
+      <li><strong>A 100-page PDF:</strong> Claude's PDF support sends each page's extracted text <em>and</em> an image of the page, typically 1,500–3,000 tokens per page. At about 2,250 tokens a page, that is 225,000 tokens, about $0.90, and it needs a model with a large enough context window.</li>
+    </ol>
+    <div class="answer">Resolution is a quality–cost dial: downscale when the question is about layout or gist, crop to the relevant region when you need small print, and for long documents consider sending only the pages that matter (find them first with cheap text search). As with text, prompt caching (Phase 7) makes repeated questions about the same document much cheaper.</div>
+  </div></div>
+
+  <h4>Sending images and documents through an API</h4>
+  <pre data-lang="python" data-title="vision_extract.py"><code>import anthropic, base64
+
+client = anthropic.Anthropic()
+
+def b64(path: str) -> str:
+    with open(path, "rb") as f:
+        return base64.standard_b64encode(f.read()).decode()
+
+response = client.messages.create(
+    model="claude-opus-5-5",
+    max_tokens=2048,
+    messages=[{
+        "role": "user",
+        "content": [
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/png", "data": b64("invoice.png")}},
+            {"type": "document",
+             "source": {"type": "base64", "media_type": "application/pdf", "data": b64("contract.pdf")}},
+            {"type": "text",
+             "text": "Does the invoice total match the amount agreed in section 4 of the contract? "
+                     "Quote both values and the page where you found each."},
+        ],
+    }],
+)
+print(next(b.text for b in response.content if b.type == "text"))</code></pre>
+  <p>Two habits make vision prompts more reliable. Put images <em>before</em> the question that refers to them, as you would put documents before a question (Phase 7). And ask the model to <strong>quote</strong> the values it read and say where it found them: a quoted value can be checked against the source by code or by a person, while an unexplained number can't. For extraction at scale, combine this with structured outputs (Phase 7) so every result is a validated object.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E1.1</span>
+    <ol>
+      <li>How many patch tokens does a ViT with \( P = 14 \) produce for a 336 × 336 image? How many values are in each flattened patch?</li>
+      <li>You double an image's width and height. By what factor do its patch tokens grow, and by roughly what factor does the cost of full self-attention over those tokens grow?</li>
+      <li>Using the \( (w \times h)/750 \) rule, estimate the tokens for a 1,024 × 768 image, and the cost of sending 10,000 such images at $4 per million input tokens.</li>
+      <li>A model reads a total of "€1,248.00" from a scanned invoice whose total is actually "€1,246.00". Name two design measures that would catch this.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 336/14 = 24 \), so \( 24 \times 24 = 576 \) tokens; each patch has \( 14 \times 14 \times 3 = 588 \) values.</p>
+      <p><b>2.</b> Area grows 4×, so tokens grow 4×; full attention compares all pairs, so its cost grows about \( 4^2 = 16 \)×.</p>
+      <p><b>3.</b> \( 1{,}024 \times 768/750 \approx 1{,}049 \) tokens; \( 10{,}000 \times 1{,}049 \times \$4/10^6 \approx \$42 \).</p>
+      <p><b>4.</b> Arithmetic validation in code (line items must sum to the total; net plus tax must equal gross); cross-checking against another source (the purchase order or the bank transaction); asking for a quote plus location and sending low-confidence or failed-check documents to human review; or a second extraction at a higher-resolution crop of the totals region.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Vision">
+    <div class="q" data-answer="1">
+      <div class="q-text">How does a vision transformer turn an image into a sequence?</div>
+      <div class="q-opts"><button class="q-opt">It runs OCR and tokenizes the text</button><button class="q-opt">It cuts the image into fixed-size patches and linearly projects each patch into an embedding</button><button class="q-opt">It converts each pixel into one token</button><button class="q-opt">It describes the image in words first</button></div>
+      <div class="q-explain"><b>Patches.</b> Each patch becomes one token embedding; positions are added; then it's an ordinary transformer.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What made CLIP's embeddings so useful for connecting vision and language?</div>
+      <div class="q-opts"><button class="q-opt">It was trained on ImageNet labels</button><button class="q-opt">It uses convolutions instead of attention</button><button class="q-opt">Contrastive training on image–caption pairs put images and text in one shared space</button><button class="q-opt">It generates captions word by word</button></div>
+      <div class="q-explain"><b>A shared space.</b> Matching images and texts end up close together, enabling zero-shot classification and cross-modal search.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">You need a small printed serial number from a large photo of a machine. What's the best input?</div>
+      <div class="q-opts"><button class="q-opt">A crop around the label, at good resolution</button><button class="q-opt">The full photo downscaled to a thumbnail</button><button class="q-opt">The full photo at 48 megapixels</button><button class="q-opt">A text description of the photo</button></div>
+      <div class="q-explain"><b>Crop.</b> Oversized images are downscaled anyway, losing small print; cropping spends the pixel budget where the detail is.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="audio">
+  <div class="section-head">
+    <span class="section-num">E1.2</span>
+    <div><h2>Speech &amp; Audio</h2><p>From a vibrating membrane to text, and from text back to a natural voice.</p></div>
+  </div>
+
+  <p class="lead-p">Voice is the most natural interface people have, and the pieces needed to use it in software have become remarkably good: speech recognition that handles accents and noise, speech synthesis that is hard to tell from a person, and pipelines fast enough for real conversation. They are transformers again, applied to a representation of sound.</p>
+
+  <h3 id="spectrograms">Sound as data: samples and spectrograms</h3>
+  <p>A microphone measures air pressure many times per second. Speech systems typically use <strong>16,000 samples per second</strong> (16 kHz), enough to capture the frequencies that matter for speech, so 30 seconds of audio is 480,000 numbers. Raw samples are hard to learn from directly, so most systems first compute a <strong>spectrogram</strong>: chop the signal into short overlapping windows (say 25 ms, moving 10 ms at a time), and for each window measure how much energy is present at each frequency with a Fourier transform. The result is an image-like grid: time along one axis, frequency along the other.</p>
+  <p>Speech systems further warp the frequency axis onto the <strong>mel scale</strong>, which spaces frequencies the way human hearing perceives pitch (fine resolution at low frequencies, coarse at high ones), and take the logarithm of the energies, since loudness perception is roughly logarithmic. A <strong>log-mel spectrogram</strong> with 80 mel bands and a 10 ms hop turns each second of audio into a 100 × 80 grid, a compact, perceptually meaningful input.</p>
+
+  <h3 id="asr">Speech recognition: how Whisper-style models work</h3>
+  <p>OpenAI's <strong>Whisper</strong> (Radford et al., 2022) is the best-known open example, and its design is an encoder–decoder transformer, exactly the seq2seq structure of Phase 4, applied to audio:</p>
+  <ol class="steps">
+    <li><strong>Input</strong>Audio is processed in 30-second windows, converted to an 80-band log-mel spectrogram: 3,000 frames.</li>
+    <li><strong>Encoder</strong>Two convolutional layers (the second with stride 2) reduce the 3,000 frames to 1,500 positions; transformer blocks then build contextual representations of the audio.</li>
+    <li><strong>Decoder</strong>A text decoder generates tokens one at a time, cross-attending to the encoder output (Phase 5's cross-attention), exactly like translation, with special tokens that select the task: transcribe or translate, which language, and whether to emit timestamps.</li>
+  </ol>
+  <p>Whisper's main lesson was about data rather than architecture: it was trained on 680,000 hours of multilingual audio with transcripts gathered from the web ("weak supervision"), and the scale and diversity made it robust to accents, background noise and technical vocabulary without task-specific fine-tuning. Other modern systems (from cloud providers, and open models from several labs) use related transformer designs; some use encoder-only models with a CTC output layer, which are faster for streaming.</p>
+
+  <h4>Measuring recognition: word error rate</h4>
+  <p>The standard metric is the <strong>word error rate</strong>: align the system's transcript (the hypothesis) with a reference transcript using the minimum number of edits, the same dynamic-programming edit distance used for spell checking, but over words, and count substitutions \( S \), deletions \( D \) and insertions \( I \):</p>
+  <div class="eq"><span class="eq-label">Word error rate</span>
+    $$\mathrm{WER} = \frac{S + D + I}{N}$$
+    <dl class="eq-legend">
+      <dt>\( N \)</dt><dd>number of words in the reference</dd>
+      <dt>\( S, D, I \)</dt><dd>substituted, deleted and inserted words in the minimum-edit alignment</dd>
+    </dl>
+    <p class="eq-plain">How many word edits would turn what the system heard into what was actually said, per word said.</p>
+  </div>
+  <div class="worked"><div class="w-head">Why WER alone isn't enough</div><div class="w-body">
+    <p>Reference: "please transfer two hundred euros to anna" (7 words). Hypothesis: "please transfer to hundred euro to anna".</p>
+    <ol class="w-steps">
+      <li><strong>Alignment:</strong> two → to (substitution), euros → euro (substitution); everything else matches.</li>
+      <li><strong>WER</strong> \( = (2 + 0 + 0)/7 \approx 28.6\% \).</li>
+      <li><strong>Impact:</strong> "euros → euro" is harmless; "two → to" turns an amount into nonsense. For a banking voice assistant, the second error is critical and the first irrelevant.</li>
+    </ol>
+    <div class="answer">WER treats all words equally, so complement it with task metrics: accuracy on the entities that matter (amounts, names, account numbers, product codes), and the end-to-end success rate of the task. Normalize text consistently before scoring (casing, punctuation, "200" vs "two hundred"), or WER reports formatting differences as errors.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>📝</span><h4>Word Error Rate Calculator: align and score a transcript</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-wer"></div>
+  </div>
+
+  <pre data-lang="python" data-title="transcribe.py — open-source Whisper via Hugging Face"><code>from transformers import pipeline
+
+asr = pipeline("automatic-speech-recognition", model="openai/whisper-small")
+result = asr("support_call.wav", return_timestamps=True)    # long audio is processed in 30 s chunks
+print(result["text"])
+for chunk in result["chunks"]:
+    print(chunk["timestamp"], chunk["text"])</code></pre>
+
+  <h3 id="tts">Speech synthesis</h3>
+  <p>Text-to-speech (TTS) runs the problem in reverse. Classic neural TTS used two stages: an <em>acoustic model</em> that predicts a mel spectrogram from text, and a <em>vocoder</em> that turns the spectrogram into a waveform. Many recent systems instead use <strong>neural audio codecs</strong>, which compress audio into a sequence of discrete tokens (dozens per second) that a codec decoder can turn back into sound. Speech synthesis then becomes next-token prediction over audio tokens, conditioned on text and on a short sample of the target voice: the same machinery as an LLM, applied to sound. That is also why modern systems can imitate a voice from seconds of audio, which raises the consent and fraud issues discussed in Section E1.4.</p>
+
+  <h3 id="voice-agents">Voice agents and the latency budget</h3>
+  <p>A spoken conversation has much stricter timing than a chat window. In natural conversation, people usually start replying within a few hundred milliseconds of the other person finishing; a one-and-a-half-second silence already feels like hesitation. A classic voice-agent pipeline chains several systems, and every stage adds delay:</p>
+  <div class="text-figure"> caller audio ─► VAD / end-of-turn ─► speech-to-text ─► LLM (+ tools) ─► text-to-speech ─► caller
+                 "has the caller        streaming         first tokens        first audio
+                  finished speaking?"   transcript        of the reply        chunk</div>
+  <span class="fig-cap">Figure E1.2 · A cascaded voice agent. Every arrow costs time.</span>
+  <div class="worked"><div class="w-head">Budgeting the time to first audio</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Naive pipeline:</strong> end-of-turn detection waits for 500 ms of silence, batch transcription takes 300 ms, the LLM's time to first token is 700 ms, the TTS needs 200 ms for its first audio, and network hops add 150 ms. The caller hears the first word after <strong>1,850 ms</strong>.</li>
+      <li><strong>Optimized pipeline:</strong> a smarter end-of-turn model decides after 300 ms; streaming recognition has the transcript ready 100 ms after the turn ends; a faster model with a cached system prompt starts in 400 ms; TTS streams its first audio after 150 ms; co-located services cut network time to 100 ms. Total: <strong>1,050 ms</strong>.</li>
+      <li><strong>Streaming everything:</strong> TTS starts speaking the LLM's first sentence while the rest is still being generated, so total response length no longer matters for the start.</li>
+    </ol>
+    <div class="answer">Voice is a latency-engineering problem: every component must stream, the end-of-turn decision is a real trade-off (wait too little and you interrupt people; too long and you sound slow), and model choice is driven by time to first token as much as by quality. Speech-to-speech models that process audio directly, without separate recognition and synthesis stages, can cut latency further and preserve tone of voice; the cascaded design remains easier to control, log and evaluate.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⏱️</span><h4>Voice Agent Latency Budget</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-voice"></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E1.2</span>
+    <ol>
+      <li>How many samples are in 10 minutes of 16 kHz audio? How many log-mel frames with a 10 ms hop?</li>
+      <li>Reference "cancel order four eight one two" (6 words); hypothesis "cancel the order for eight one two". Find the alignment and the WER. Which error matters?</li>
+      <li>Your voice agent's callers complain that it interrupts them mid-sentence. Which component do you adjust, and what is the trade-off?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 600 \times 16{,}000 = 9.6 \) million samples; \( 600/0.01 = 60{,}000 \) frames.</p>
+      <p><b>2.</b> One insertion ("the") and one substitution ("four" → "for"): WER \( = 2/6 \approx 33\% \). The inserted "the" is harmless; "for" instead of "four" loses a digit of the order number. Use digit-aware normalization and entity accuracy on order numbers.</p>
+      <p><b>3.</b> The end-of-turn detection (voice activity detection and endpointing): require a longer silence or use a model that predicts whether the utterance is complete. The trade-off is latency: waiting longer before responding makes every turn feel slower.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Speech">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does a Whisper-style model's decoder do?</div>
+      <div class="q-opts"><button class="q-opt">Converts text to audio</button><button class="q-opt">Computes the spectrogram</button><button class="q-opt">Generates text tokens one at a time while cross-attending to the encoded audio</button><button class="q-opt">Detects when the speaker stops</button></div>
+      <div class="q-explain"><b>Seq2seq.</b> Audio is encoded once; text is decoded autoregressively with cross-attention, as in translation.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Two systems both have 8% WER. Why might one still be far better for a banking assistant?</div>
+      <div class="q-opts"><button class="q-opt">Its errors may avoid critical entities such as amounts and account numbers</button><button class="q-opt">WER isn't comparable between systems</button><button class="q-opt">Lower WER is always worse</button><button class="q-opt">Banking doesn't use speech</button></div>
+      <div class="q-explain"><b>Which words are wrong matters.</b> Measure entity accuracy and task success alongside WER.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="generation">
+  <div class="section-head">
+    <span class="section-num">E1.3</span>
+    <div><h2>Image Generation</h2><p>From pure noise to a picture of exactly what you asked for.</p></div>
+  </div>
+
+  <p class="lead-p">Phase 3 introduced diffusion models: train a network to remove a little noise from a noisy image, then generate by starting from pure noise and denoising step by step. This section adds the three ideas that turned that principle into today's text-to-image systems: working in a <strong>compressed latent space</strong>, <strong>conditioning on text</strong>, and <strong>classifier-free guidance</strong>.</p>
+
+  <h3 id="diffusion-recap">Diffusion in one paragraph</h3>
+  <p>The forward process gradually adds Gaussian noise to a training image over many steps until nothing but noise remains. A network \( \epsilon_\theta(\mathbf{x}_t, t) \) is trained to predict the noise that was added to a noisy image \( \mathbf{x}_t \) at step \( t \), with a simple mean-squared-error loss. To generate, start from random noise \( \mathbf{x}_T \) and repeatedly subtract a portion of the predicted noise (plus, for some samplers, a little fresh noise), moving step by step toward an image that looks like the training data. Each step is a small move in the direction that makes the image more plausible, which is why the predicted noise can be interpreted as (a scaled version of) the gradient of the data's log-probability, the <em>score</em>.</p>
+
+  <h3 id="latent">Latent diffusion</h3>
+  <p>Denoising full-resolution pixels is expensive: a 512 × 512 RGB image has 786,432 values, and the network runs at every one of dozens of steps. <strong>Latent diffusion</strong> (Rombach et al., 2022, the basis of Stable Diffusion) first trains an autoencoder (Phase 3) that compresses images into a smaller latent grid, for example 64 × 64 × 4 = 16,384 values, 48 times fewer, while keeping enough information for its decoder to reconstruct a sharp image. Diffusion then runs entirely in this latent space, and only the final latent is decoded to pixels. Quality is preserved because the autoencoder handles fine texture, while the diffusion model handles composition and content.</p>
+
+  <h3 id="conditioning">Conditioning on text</h3>
+  <p>To generate <em>what you asked for</em>, the denoiser also receives the prompt. A text encoder (originally CLIP's, increasingly a full language model's encoder) turns the prompt into a sequence of vectors, and the denoising network attends to them through <strong>cross-attention</strong> layers: each spatial position of the latent image asks "which words are relevant to me?", the same query–key–value mechanism as Phase 5, with queries from the image and keys and values from the text. Newer architectures replace the original U-Net denoiser with a transformer over latent patches (diffusion transformers), and some replace the noise-prediction objective with closely related formulations such as flow matching, but the conditioning principle is the same.</p>
+
+  <h3 id="cfg">Classifier-free guidance</h3>
+  <p>A conditioned model trained this way follows prompts only loosely. <strong>Classifier-free guidance</strong> (Ho &amp; Salimans, 2022) sharpens it with a simple trick. During training, the prompt is randomly dropped (replaced by an empty prompt) for some fraction of examples, so the same network learns both a conditional prediction \( \epsilon_\theta(\mathbf{x}_t, c) \) and an unconditional one \( \epsilon_\theta(\mathbf{x}_t, \varnothing) \). At generation time, both are computed and extrapolated:</p>
+  <div class="eq"><span class="eq-label">Classifier-free guidance</span>
+    $$\hat{\epsilon} = \epsilon_\theta(\mathbf{x}_t, \varnothing) + w\,\big(\epsilon_\theta(\mathbf{x}_t, c) - \epsilon_\theta(\mathbf{x}_t, \varnothing)\big)$$
+    <dl class="eq-legend">
+      <dt>\( c \)</dt><dd>the conditioning (the text prompt); \( \varnothing \) is the empty prompt</dd>
+      <dt>\( w \)</dt><dd>the guidance scale: \( w = 1 \) is the plain conditional model; typical values are around 5–8</dd>
+    </dl>
+    <p class="eq-plain">Find the direction in which the prompt pushes the image, and push further in that direction than the model would on its own.</p>
+  </div>
+  <div class="worked"><div class="w-head">Guidance on one number</div><div class="w-body">
+    <p>For one latent value at one step, the unconditional prediction is 0.2 and the conditional prediction is 0.5.</p>
+    <ol class="w-steps">
+      <li><strong>The prompt's effect</strong> is the difference: \( 0.5 - 0.2 = 0.3 \).</li>
+      <li><strong>With \( w = 7.5 \):</strong> \( \hat\epsilon = 0.2 + 7.5 \times 0.3 = 2.45 \), far beyond either prediction.</li>
+      <li><strong>Cost:</strong> two network evaluations per step (with and without the prompt), so 30 sampling steps mean 60 evaluations.</li>
+    </ol>
+    <div class="answer">Guidance trades diversity for prompt adherence: higher \( w \) produces images that match the prompt more closely and look more "typical" of it, but too high a value gives oversaturated, unnatural images and little variety. The demo below shows the same trade-off on a two-dimensional toy distribution.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎯</span><h4>Classifier-Free Guidance on a Toy Distribution</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cfg"></div>
+  </div>
+
+  <h3 id="gen-practice">Controlling generation in practice</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Technique</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Negative prompts</strong></td><td>Replace the empty prompt in guidance with things to avoid ("blurry, extra fingers"), steering away from them</td></tr>
+      <tr><td><strong>Image-to-image</strong></td><td>Start from a noised version of an existing image instead of pure noise; the amount of noise controls how much changes</td></tr>
+      <tr><td><strong>Inpainting</strong></td><td>Regenerate only a masked region, keeping the rest fixed</td></tr>
+      <tr><td><strong>ControlNet and adapters</strong></td><td>Condition on structure (an edge map, a pose skeleton, a depth map) so composition follows a sketch</td></tr>
+      <tr><td><strong>LoRA fine-tunes</strong></td><td>Teach a style, product or character from a few dozen images, the same low-rank method as Phase 11</td></tr>
+      <tr><td><strong>Fewer steps</strong></td><td>Better samplers and distilled models generate in a handful of steps instead of dozens, trading a little quality for speed</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="generate.py — text-to-image with Hugging Face diffusers"><code>import torch
+from diffusers import StableDiffusionXLPipeline
+
+pipe = StableDiffusionXLPipeline.from_pretrained(
+    "stabilityai/stable-diffusion-xl-base-1.0", torch_dtype=torch.float16).to("cuda")
+
+image = pipe(
+    prompt="isometric illustration of a small data center in a forest, soft morning light",
+    negative_prompt="blurry, text, watermark",
+    num_inference_steps=30,
+    guidance_scale=7.0,                       # w in the equation above
+    generator=torch.Generator("cuda").manual_seed(42),   # fixed seed: reproducible output
+).images[0]
+image.save("datacenter.png")</code></pre>
+  <p class="small muted">Check the model's license before commercial use; open image models come with a range of licenses and acceptable-use policies.</p>
+
+  <h4>Evaluating generated images</h4>
+  <p>There is no single correct output, so evaluation combines several signals. <strong>FID</strong> (Fréchet Inception Distance) compares the statistics of features of generated and real images, measuring realism and diversity at the level of a whole set. <strong>CLIP score</strong> measures how well each image matches its prompt in CLIP's shared space. Neither captures what users care about very well, so serious comparisons rely on <strong>human preference</strong> judgments (side-by-side choices) and, for products, task-specific checks: is the logo correct, is the text legible, does it follow the brand guidelines, does it contain anything that shouldn't be there?</p>
+  <p>Video generation extends the same ideas over time: diffusion transformers operating on spatio-temporal patches of a compressed video latent, with much higher compute costs and the added difficulty of keeping objects consistent from frame to frame.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E1.3</span>
+    <ol>
+      <li>An autoencoder compresses 1,024 × 1,024 × 3 images into 128 × 128 × 4 latents. What is the compression factor?</li>
+      <li>Unconditional prediction −0.1, conditional 0.3, \( w = 5 \). What is the guided prediction?</li>
+      <li>A designer complains that all generated product images look the same and oversaturated. Which setting do you change first?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 3{,}145{,}728 / 65{,}536 = 48 \).</p>
+      <p><b>2.</b> \( -0.1 + 5 \times 0.4 = 1.9 \).</p>
+      <p><b>3.</b> Lower the guidance scale, which restores diversity and natural color at some cost in prompt adherence; also vary seeds and prompts.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Image generation">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does latent diffusion run the denoising in a compressed space?</div>
+      <div class="q-opts"><button class="q-opt">Pixels can't be denoised</button><button class="q-opt">It cuts the compute of every denoising step by working on far fewer values, while the autoencoder restores fine detail</button><button class="q-opt">It makes images larger</button><button class="q-opt">Text can only be attended to in latent space</button></div>
+      <div class="q-explain"><b>Efficiency.</b> Dozens of denoising steps on 48× fewer values, then one decode to pixels.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does classifier-free guidance require during training?</div>
+      <div class="q-opts"><button class="q-opt">A separate image classifier</button><button class="q-opt">Twice as many training images</button><button class="q-opt">Human preference labels</button><button class="q-opt">Randomly dropping the prompt for some examples, so one network learns both conditional and unconditional predictions</button></div>
+      <div class="q-explain"><b>Prompt dropout.</b> At inference the two predictions are combined and extrapolated with scale w.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="apps">
+  <div class="section-head">
+    <span class="section-num">E1.4</span>
+    <div><h2>Building Multimodal Applications</h2><p>Document AI, multimodal search, evaluation, privacy and provenance.</p></div>
+  </div>
+
+  <h3 id="document-ai">Document AI: extracting data from real documents</h3>
+  <p>The most common multimodal workload in business is turning documents (invoices, contracts, forms, delivery notes, ID documents, scanned letters) into structured data. Three architectures are in use, often side by side:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Approach</th><th>How</th><th>Strengths</th><th>Weaknesses</th></tr></thead>
+    <tbody>
+      <tr><td><strong>OCR + text LLM</strong></td><td>A dedicated OCR or layout engine extracts text (and table structure); a text model reads it</td><td>Cheap per page; text is inspectable; OCR engines give character-level confidence</td><td>Loses layout cues; tables and checkboxes often break; scan quality issues propagate silently</td></tr>
+      <tr><td><strong>Vision-language model on page images</strong></td><td>Send page images (or a PDF) directly to a multimodal model</td><td>Uses layout, stamps, handwriting cues and checkboxes; fewer moving parts</td><td>More tokens per page; can misread or invent values; less transparent</td></tr>
+      <tr><td><strong>Hybrid</strong></td><td>Send both the extracted text and the page image (what PDF support in several APIs does)</td><td>Text gives exact characters; image gives layout</td><td>The most tokens</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">Designing an invoice-extraction pipeline</div><div class="w-body">
+    <p>30,000 supplier invoices a month, in many layouts and languages; the output feeds accounts payable.</p>
+    <ol class="w-steps">
+      <li><strong>Classify</strong> each document cheaply first (invoice, credit note, reminder, other) with a small model on a downscaled first page.</li>
+      <li><strong>Extract</strong> with a vision-capable model and a strict schema (supplier, VAT ID, invoice number, dates, line items, net, tax, gross, currency), asking for the page and a quote for each value (Section E1.1).</li>
+      <li><strong>Validate in code:</strong> line items sum to net; net plus tax equals gross; VAT ID passes its checksum format; the invoice number isn't a duplicate; supplier and amounts match the purchase order.</li>
+      <li><strong>Route:</strong> documents that pass all checks go straight through; failures and low-confidence fields go to a review queue that shows the page image with the extracted values highlighted.</li>
+      <li><strong>Learn:</strong> every human correction becomes an evaluation case (Phase 12) and, once there are enough, candidate fine-tuning data (Phase 11).</li>
+    </ol>
+    <div class="answer">The model's accuracy matters, but the system's accuracy comes from validation and routing. A pipeline in which 85% of invoices pass automatic checks and the rest get fast, well-designed review is far more valuable than a model that is "97% accurate" with no way to know which 3% are wrong.</div>
+  </div></div>
+
+  <h3 id="mm-rag">Multimodal retrieval</h3>
+  <p>RAG (Phase 8) assumed text chunks. Real knowledge bases also contain diagrams, slides, screenshots, scanned manuals and photos. There are three ways to make them searchable:</p>
+  <ul>
+    <li><strong>Describe, then embed text.</strong> Generate a caption or extract the text of each image with a vision model at ingestion time, and index that text normally. Simple and works with your existing pipeline; quality depends on the descriptions capturing what users will later ask about.</li>
+    <li><strong>Shared-space embeddings.</strong> Embed images with a CLIP-like multimodal embedding model, and embed text queries with its text encoder, so a query vector can be compared directly with image vectors. Good for "find photos of damaged packaging"; weaker for reading fine text.</li>
+    <li><strong>Page-image retrieval.</strong> Treat each document page as an image and retrieve pages directly. ColPali (Faysse et al., 2024) embeds each page into many patch-level vectors and scores pages against query tokens with late interaction (comparing every query token with every patch and summing the best matches), which retrieves visually rich pages such as tables and charts well without a separate OCR step, at the cost of storing many vectors per page.</li>
+  </ul>
+  <p>Whichever you choose, generation then sends the retrieved images or pages to a vision-capable model together with the question, so the answer can be grounded in the actual figure or table, with a citation to the page.</p>
+
+  <h3 id="mm-eval">Evaluating multimodal systems</h3>
+  <p>Phase 12's methods apply unchanged; only the test cases differ. Build a golden set of real images and documents covering your layouts, languages, scan qualities and edge cases (rotated pages, photos of screens, handwriting, multi-page tables). Grade extraction <strong>per field</strong> (exact match for IDs and amounts, normalized match for names and dates), measure transcription with WER or character error rate, and track the <strong>straight-through rate</strong> (share of documents that need no human touch) together with the error rate of what goes straight through. Read failures by slice: errors usually cluster in a few layouts or scan conditions, which tells you where to add examples or preprocessing.</p>
+
+  <h3 id="mm-risk">Privacy, consent and provenance</h3>
+  <ul>
+    <li><strong>Images are dense personal data.</strong> Photos contain faces, license plates, addresses on envelopes, screens with other people's data and metadata such as GPS coordinates. Strip metadata on upload, redact what the task doesn't need, and apply the same retention and access rules as for text (Phase 12). Biometric data such as faces and voiceprints is specially protected under many privacy laws.</li>
+    <li><strong>Voice cloning needs consent.</strong> Systems that can imitate a voice from a short sample must only be used with the speaker's explicit consent; voice-based identity verification is increasingly unreliable because of them.</li>
+    <li><strong>Mark generated media.</strong> Provenance standards such as C2PA's <em>Content Credentials</em> attach signed metadata describing how media was created and edited, and some providers embed invisible watermarks (for example Google DeepMind's SynthID). Label AI-generated images and audio in your product, and be aware that regulations, including the EU AI Act's transparency obligations, increasingly require it.</li>
+    <li><strong>Copyright and likeness.</strong> Rules on training data and on outputs that resemble existing works or real people are unsettled and differ by country. Avoid generating real people's likenesses without consent and trademarked material, and involve legal review for commercial use of generated media.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E1.4</span>
+    <ol>
+      <li>Your invoice pipeline's model is 96% accurate per invoice. Validation checks catch 80% of its errors. What share of invoices goes straight through with an error, and what share goes to review?</li>
+      <li>Users want to search 20 years of scanned engineering manuals full of diagrams and tables. Which retrieval approach would you evaluate first, and why?</li>
+      <li>Name three kinds of personal data that a photo upload feature might collect without users realizing it.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Errors: 4%. Caught: \( 0.8 \times 4\% = 3.2\% \) go to review (plus any false alarms); \( 0.8\% \) pass through with an error. Improving validation is often cheaper than improving the model.</p>
+      <p><b>2.</b> Page-image retrieval (ColPali-style) or a hybrid with OCR text, because the value is in diagrams and tables that text extraction handles poorly; compare against "describe, then embed" on a set of real queries with known answer pages (Phase 8's recall@k).</p>
+      <p><b>3.</b> GPS location in the image metadata; faces of bystanders; text visible in the background (addresses, screens, documents, license plates).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Multimodal applications">
+    <div class="q" data-answer="0">
+      <div class="q-text">What most improves the real-world accuracy of a document-extraction system?</div>
+      <div class="q-opts"><button class="q-opt">Validating extracted values in code and routing failures to well-designed human review</button><button class="q-opt">Always using the largest model</button><button class="q-opt">Sending images at maximum resolution</button><button class="q-opt">Removing the human review step</button></div>
+      <div class="q-explain"><b>System design.</b> Checks and routing decide which errors reach downstream systems.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What does C2PA's Content Credentials provide?</div>
+      <div class="q-opts"><button class="q-opt">A way to remove watermarks</button><button class="q-opt">A copyright license</button><button class="q-opt">Signed metadata describing how a piece of media was created and edited</button><button class="q-opt">An image-compression format</button></div>
+      <div class="q-explain"><b>Provenance.</b> It records origin and edits in a verifiable way, complementing invisible watermarks.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A ViT uses 16 × 16 patches on 512 × 512 images. How many patch tokens per image, and how many values per patch before projection?</li>
+      <li><span class="lvl e">warm-up</span>Compute the WER: reference "ship it to building seven" (5 words); hypothesis "ship to the building eleven".</li>
+      <li><span class="lvl m">core</span>A support team wants users to attach screenshots. You expect 50,000 screenshots a month at 1,440 × 900. Using \( (w \times h)/750 \) tokens and $4 per million input tokens, estimate the monthly image cost, and the cost if screenshots are downscaled by half in each dimension.</li>
+      <li><span class="lvl m">core</span>CLIP-style similarities between an image and three labels are 0.28, 0.26 and 0.20, with a temperature scale of 100. Compute the softmax probabilities.</li>
+      <li><span class="lvl m">core</span>A voice agent's stages take: endpointing 400 ms, ASR 200 ms, LLM time to first token 900 ms, TTS first audio 250 ms, network 150 ms. Which two changes would you make first to get under one second, and what total do they give?</li>
+      <li><span class="lvl h">challenge</span>Design a claims-processing system for a car insurer: customers upload photos of damage, a repair estimate (PDF) and a short voice note describing the accident. Cover the models, validation, human review, evaluation and privacy measures.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( (512/16)^2 = 32^2 = 1{,}024 \) tokens; \( 16 \times 16 \times 3 = 768 \) values per patch.</p>
+      <p><b>2.</b> Alignment: "ship" ✓, "it" deleted, "to" ✓, "the" inserted, "building" ✓, "seven" → "eleven" substituted. \( (1 + 1 + 1)/5 = 60\% \). The substitution changes the delivery address; the other two errors are harmless.</p>
+      <p><b>3.</b> \( 1{,}440 \times 900/750 = 1{,}728 \) tokens each; \( 50{,}000 \times 1{,}728 = 86.4 \) million tokens, about $346 a month. At 720 × 450: 432 tokens each, about $86 a month, if the text in the screenshots stays legible at that size (test it).</p>
+      <p><b>4.</b> Scaled: 28, 26, 20; relative to the maximum: 0, −2, −8; \( e^0 = 1, e^{-2} = 0.135, e^{-8} = 0.0003 \); probabilities 0.881, 0.119, 0.0003.</p>
+      <p><b>5.</b> Total today: 1,900 ms. The LLM is the largest term: a faster model or a cached system prompt might bring time to first token to 450 ms; a better end-of-turn model might bring endpointing to 250 ms. New total: \( 250 + 200 + 450 + 250 + 150 = 1{,}300 \) ms, still above one second. Streaming the transcription (so the text is ready almost as soon as the turn ends, say 30 ms) and co-locating services (network 80 ms) gives about \( 250 + 30 + 450 + 250 + 80 = 1{,}060 \) ms; the last 60 ms has to come from a faster TTS or a faster model. The exercise shows that every component must be optimized; no single fix suffices.</p>
+      <p><b>6.</b> One strong design: transcribe the voice note (with entity accuracy measured on dates, places and plate numbers) and extract a structured incident record; extract the estimate PDF into line items with code validation (sums, labor rates within ranges, VAT); have a vision model describe the damage per photo (location, severity) and check consistency between photos, estimate and statement (damage on the left front, estimate repairs the right rear?). Inconsistencies, high amounts and low-confidence fields route to an adjuster with all evidence side by side; the model never approves or denies a claim on its own. Evaluate on historical claims with adjuster outcomes, per field and per decision, and monitor straight-through rate and error rate by slice. Privacy: strip photo metadata, blur bystanders' faces and other plates, restrict access, set retention limits, and treat voice recordings as biometric-adjacent personal data. Fraud signals (reused photos, AI-generated images) need their own checks, such as reverse image search and provenance metadata.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale</span><span class="rl-meta">Dosovitskiy et al. · ICLR, 2021</span><span class="rl-why">The Vision Transformer paper.</span></li>
+    <li><span class="rl-title">Learning Transferable Visual Models From Natural Language Supervision</span><span class="rl-meta">Radford et al. (CLIP) · ICML, 2021</span><span class="rl-why">Contrastive image–text pre-training and zero-shot transfer.</span></li>
+    <li><span class="rl-title">Visual Instruction Tuning</span><span class="rl-meta">Liu et al. (LLaVA) · NeurIPS, 2023</span><span class="rl-why">A clear, open recipe for connecting a vision encoder to an LLM.</span></li>
+    <li><span class="rl-title">Robust Speech Recognition via Large-Scale Weak Supervision</span><span class="rl-meta">Radford et al. (Whisper) · 2022</span><span class="rl-why">The architecture and, more importantly, the data strategy behind robust ASR.</span></li>
+    <li><span class="rl-title">High-Resolution Image Synthesis with Latent Diffusion Models</span><span class="rl-meta">Rombach et al. · CVPR, 2022</span><span class="rl-why">Latent diffusion and cross-attention conditioning (Stable Diffusion).</span></li>
+    <li><span class="rl-title">Classifier-Free Diffusion Guidance</span><span class="rl-meta">Ho &amp; Salimans · 2022</span><span class="rl-why">The guidance trick in a short paper.</span></li>
+    <li><span class="rl-title">ColPali: Efficient Document Retrieval with Vision Language Models</span><span class="rl-meta">Faysse et al. · 2024</span><span class="rl-why">Retrieving document pages as images with late interaction.</span></li>
+    <li><span class="rl-title">Hugging Face Audio Course · Diffusion Models Course</span><span class="rl-meta">huggingface.co/learn (free)</span><span class="rl-why">Hands-on practice with speech and image generation models.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Pixels and sound waves, turned into tokens and back.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Patch tokens">An image is cut into P×P patches; each is flattened and linearly projected into one token. N = H·W / P².</div>
+    <div class="flash" data-front="CLIP">Image and text encoders trained contrastively on image–caption pairs, so both share one embedding space.</div>
+    <div class="flash" data-front="VLM architecture">Vision encoder → projector into the LLM's embedding space → image tokens interleaved with text tokens.</div>
+    <div class="flash" data-front="Image token cost">Grows with pixel area. Claude: ≈ (w × h) / 750 tokens; large images are downscaled first.</div>
+    <div class="flash" data-front="Log-mel spectrogram">Short-window frequency energies on a perceptual (mel) scale, log-compressed: the standard input to speech models.</div>
+    <div class="flash" data-front="Whisper">Encoder–decoder transformer on 30 s log-mel windows; robust thanks to 680k hours of weakly supervised data.</div>
+    <div class="flash" data-front="WER">(Substitutions + deletions + insertions) / reference words. Complement with entity accuracy.</div>
+    <div class="flash" data-front="Voice latency">Endpointing + ASR + LLM time to first token + TTS first audio + network. Stream every stage.</div>
+    <div class="flash" data-front="Latent diffusion">Denoise in an autoencoder's compressed latent space (e.g. 48× fewer values), then decode once.</div>
+    <div class="flash" data-front="Classifier-free guidance">ε̂ = ε(∅) + w·(ε(c) − ε(∅)). Higher w: closer to the prompt, less diverse.</div>
+    <div class="flash" data-front="Document AI">OCR + LLM, VLM on page images, or both. Validate in code; route failures to review.</div>
+    <div class="flash" data-front="Provenance">C2PA Content Credentials and watermarks mark generated media; get consent for voices and likenesses.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Send the same chart to a vision model at three resolutions and compare the values it reads back.</li>
+      <li>Transcribe five minutes of your own speech with an open Whisper model and compute WER against a careful manual transcript.</li>
+      <li>Build a tiny invoice extractor with a schema and three validation rules, and measure its straight-through rate on 20 invoices.</li>
+      <li>Generate one prompt at guidance scales 2, 5, 8 and 12 with a fixed seed, and describe what changes.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-01.js"></script>
+</body>
+</html>

@@ -204,7 +204,7 @@
     <div>
       <span class="badge">The Map of Middle-AI</span>
       <h2 style="margin-top:14px">Your journey</h2>
-      <p>Five books, fourteen phases. Each phase builds on the one before it, so going in order is the smoothest path. Your progress is saved in this browser.</p>
+      <p>Five books, fourteen phases, then three electives. Each phase builds on the one before it, so going in order is the smoothest path; the electives can be taken in any order once you've finished the phases they build on. Your progress is saved in this browser.</p>
     </div>
   </div>
 
@@ -263,7 +263,7 @@ OG.onReady(function () {
   var booksEl = document.getElementById("books");
   OG.BOOKS.forEach(function (b, bi) {
     var wrap = OG.el("div", { class: "book" });
-    wrap.innerHTML = '<div class="book-mark">' + ["I","II","III","IV","V"][bi] + '</div>' +
+    wrap.innerHTML = '<div class="book-mark">' + ["I","II","III","IV","V","VI"][bi] + '</div>' +
       '<div class="book-head"><small>' + b.name + ' · ' + b.theme + '</small><h3>' + b.theme + ' <span>— ' + b.realm + '</span></h3><p>' + b.line + '</p></div>';
     var grid = OG.el("div", { class: "phase-cards" });
     b.phases.forEach(function (id) {
@@ -273,7 +273,7 @@ OG.onReady(function () {
       if (p.ready) card.href = OG.phaseHref(p);
       var status = !p.ready ? "Coming soon" : pct >= 100 ? "✓ Complete" : pct > 0 ? pct + "% done" : "Ready";
       card.innerHTML =
-        '<div class="pcard-top"><span class="pcard-num">' + String(p.id).padStart(2, "0") + '</span><span class="pcard-ico">' + p.icon + '</span></div>' +
+        '<div class="pcard-top"><span class="pcard-num">' + OG.phaseLabel(p) + '</span><span class="pcard-ico">' + p.icon + '</span></div>' +
         '<h4>' + OG.esc(p.title) + '</h4><p>' + OG.esc(p.blurb) + '</p>' +
         '<div class="pcard-foot"><div class="pcard-bar"><i style="width:' + (p.ready ? pct : 0) + '%"></i></div><span class="pcard-status">' + status + '</span></div>';
       grid.appendChild(card);
@@ -283,18 +283,19 @@ OG.onReady(function () {
   });
 
   /* ---- Overall progress ---- */
-  var sum = 0; OG.PHASES.forEach(function (p) { sum += OG.phasePercent(p, prog, totals); });
-  var overall = Math.round(sum / OG.PHASES.length);
+  var CORE = OG.PHASES.filter(function (p) { return !p.elective; });
+  var sum = 0; CORE.forEach(function (p) { sum += OG.phasePercent(p, prog, totals); });
+  var overall = Math.round(sum / CORE.length);
   var started = OG.PHASES.some(function (p) { return OG.phasePercent(p, prog, totals) > 0; }) || !!last;
   setTimeout(function () { document.getElementById("pringArc").style.strokeDashoffset = 264 - 264 * overall / 100; }, 200);
   document.getElementById("pringPct").textContent = overall + "%";
   if (started) {
     document.getElementById("progTitle").textContent = overall >= 100 ? "The Ring is destroyed. You did it!" : "The road goes ever on…";
     document.getElementById("progText").textContent = overall >= 100 ? "You've completed every phase. Time to build something legendary." :
-      "You've completed " + overall + "% of the journey." + (last ? " Last seen: Phase " + last.phase + ", “" + last.title + "”." : "");
+      "You've completed " + overall + "% of the journey." + (last && OG.PHASES[last.phase] ? " Last seen: " + OG.phaseName(OG.PHASES[last.phase]) + ", “" + last.title + "”." : "");
     if (last && OG.PHASES[last.phase] && OG.PHASES[last.phase].ready) {
       var href = OG.phaseHref(OG.PHASES[last.phase]) + "#" + last.anchor;
-      var pb = document.getElementById("progBtn"); pb.href = href; pb.textContent = "Resume Phase " + last.phase + " →";
+      var pb = document.getElementById("progBtn"); pb.href = href; pb.textContent = "Resume " + OG.phaseName(OG.PHASES[last.phase]) + " →";
       var cb = document.getElementById("continueBtn"); cb.href = href; cb.hidden = false;
     }
   }

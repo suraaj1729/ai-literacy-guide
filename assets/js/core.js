@@ -38,15 +38,24 @@
     { id: 12, file: "phase-12-evals-safety.html",  title: "Evaluation, Safety & Security",  short: "Evals & Safety", rgb: "248,113,113", icon: "🛡️", ready: true, sections: 4,
       blurb: "Eval datasets, LLM-as-a-judge, RAG metrics, prompt injection, guardrails and the OWASP LLM Top 10." },
     { id: 13, file: "phase-13-llmops.html",        title: "LLMOps: Production & Deployment", short: "LLMOps",       rgb: "45,212,191",  icon: "🚀", ready: true, sections: 5,
-      blurb: "Model serving, Docker & Kubernetes, CI/CD for AI, observability, caching, cost control and Kafka-driven pipelines." }
+      blurb: "Model serving, Docker & Kubernetes, CI/CD for AI, observability, caching, cost control and Kafka-driven pipelines." },
+    { id: 14, label: "E1", elective: true, file: "elective-01-multimodal.html", title: "Multimodal & Generative Media", short: "Multimodal", rgb: "244,114,182", icon: "🖼️", ready: true, sections: 4,
+      blurb: "How images, documents and audio become tokens; vision-language models, speech recognition and synthesis, image generation, and building multimodal applications." },
+    { id: 15, label: "E2", elective: true, file: "elective-02-applied-ml.html", title: "Recommenders & Forecasting", short: "Applied ML", rgb: "129,140,248", icon: "📈", ready: false, sections: 4,
+      blurb: "The workhorses of industrial ML beyond LLMs: recommender systems, ranking, time-series forecasting and anomaly detection in production." },
+    { id: 16, label: "E3", elective: true, file: "elective-03-ai-product.html", title: "AI Product & Strategy", short: "AI Product", rgb: "250,204,21", icon: "🧭", ready: false, sections: 4,
+      blurb: "Choosing problems worth solving with AI, build vs. buy, estimating value and cost, designing for errors and oversight, and governance." }
   ];
+  function phaseLabel(p) { return p.label || String(p.id).padStart(2, "0"); }
+  function phaseName(p) { return p.elective ? "Elective " + p.label.slice(1) : "Phase " + p.id; }
 
   var BOOKS = [
     { name: "Book I",   realm: "The Shire",         theme: "Foundations",        phases: [0, 1, 2], line: "Every great journey begins at home: with Python, data and the first algorithms." },
     { name: "Book II",  realm: "The Mines of Moria", theme: "Deep Learning",      phases: [3, 4],    line: "We delve deeper, into neurons, layers and the language of machines." },
     { name: "Book III", realm: "Rivendell",          theme: "The Transformer",    phases: [5, 6],    line: "The council where the secret of attention is revealed." },
     { name: "Book IV",  realm: "The Forge",          theme: "Building with LLMs", phases: [7, 8, 9, 10, 11], line: "Where engineers forge real applications from raw model power." },
-    { name: "Book V",   realm: "Minas Tirith",       theme: "Production",         phases: [12, 13],  line: "Defend the realm: evaluation, safety and running AI at scale." }
+    { name: "Book V",   realm: "Minas Tirith",       theme: "Production",         phases: [12, 13],  line: "Defend the realm: evaluation, safety and running AI at scale." },
+    { name: "Book VI",  realm: "The Grey Havens",    theme: "Electives",          phases: [14, 15, 16], elective: true, line: "Beyond the main road: specialist paths for when your work leads there. Take any, in any order." }
   ];
 
   /* ------------------------------------------------------------------
@@ -129,8 +138,8 @@
       var a = el("a", {
         class: "og-phase-dot" + (p.id === PHASE_ID ? " is-current" : "") + (!p.ready ? " is-locked" : "") + (done ? " is-done" : ""),
         href: p.ready ? phaseHref(p) : "#",
-        "aria-label": "Phase " + p.id + ": " + p.title
-      }, String(p.id).padStart(2, "0") + '<span class="og-tip">' + p.icon + " " + esc(p.title) + (p.ready ? "" : " · coming soon") + "</span>");
+        "aria-label": phaseName(p) + ": " + p.title
+      }, phaseLabel(p) + '<span class="og-tip">' + p.icon + " " + esc(p.title) + (p.ready ? "" : " · coming soon") + "</span>");
       strip.appendChild(a);
     });
     var actions = el("div", { class: "og-actions" });
@@ -296,7 +305,7 @@
       if (!p) return el("a", { class: cls + " is-disabled", href: homeHref() }, "<small>" + label + "</small><b>—</b>").outerHTML;
       var ok = p.ready;
       return el("a", { class: cls + (ok ? "" : " is-disabled"), href: ok ? p.file : "#" },
-        "<small>" + label + (ok ? "" : " · coming soon") + "</small><b>" + p.icon + " Phase " + p.id + ": " + esc(p.title) + "</b>").outerHTML;
+        "<small>" + label + (ok ? "" : " · coming soon") + "</small><b>" + p.icon + " " + phaseName(p) + ": " + esc(p.title) + "</b>").outerHTML;
     }
     holder.innerHTML = link(prev, "prev", "← Previous") + link(next, "next", "Next →");
   }
@@ -561,7 +570,7 @@
   }
 
   window.OG = {
-    PHASES: PHASES, BOOKS: BOOKS, store: store,
+    PHASES: PHASES, BOOKS: BOOKS, store: store, phaseLabel: phaseLabel, phaseName: phaseName,
     keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
     $: $, $$: $$, el: el, esc: esc, cssVar: cssVar, rgbVar: rgbVar, clamp: clamp, fmt: fmt,
