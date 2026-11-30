@@ -43,7 +43,7 @@
       blurb: "How images, documents and audio become tokens; vision-language models, speech recognition and synthesis, image generation, and building multimodal applications." },
     { id: 15, label: "E2", elective: true, file: "elective-02-applied-ml.html", title: "Recommenders & Forecasting", short: "Applied ML", rgb: "129,140,248", icon: "📈", ready: true, sections: 4,
       blurb: "The workhorses of industrial ML beyond LLMs: recommender systems, ranking, time-series forecasting and anomaly detection in production." },
-    { id: 16, label: "E3", elective: true, file: "elective-03-ai-product.html", title: "AI Product & Strategy", short: "AI Product", rgb: "250,204,21", icon: "🧭", ready: false, sections: 4,
+    { id: 16, label: "E3", elective: true, file: "elective-03-ai-product.html", title: "AI Product & Strategy", short: "AI Product", rgb: "250,204,21", icon: "🧭", ready: true, sections: 4,
       blurb: "Choosing problems worth solving with AI, build vs. buy, estimating value and cost, designing for errors and oversight, and governance." }
   ];
   function phaseLabel(p) { return p.label || String(p.id).padStart(2, "0"); }

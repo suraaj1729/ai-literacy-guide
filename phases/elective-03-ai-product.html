@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 3 · AI Product &amp; Strategy — The One Guide</title>
+<meta name="description" content="Choosing problems worth solving with AI, build vs. buy, business cases with error costs, designing for errors and human oversight, and AI governance.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="16">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 3 · Book VI · The Grey Havens</span>
+      <h1>AI Product &amp; <span class="accent">Strategy</span></h1>
+      <p class="lede">Once you can build AI systems, the hardest questions stop being technical. <strong>Which problems are worth solving with AI? Should we build or buy? What will it really cost, and what is it worth? What happens when it's wrong, and who checks?</strong> This elective gives engineers the frameworks, arithmetic and vocabulary to answer those questions with product managers, finance, legal and leadership, and to avoid the most expensive mistakes in AI projects, which are rarely about models.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive tools</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 1, 12, 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Judge whether a problem suits AI, and prioritize a portfolio of use cases by value, feasibility and risk</li>
+      <li>Compare build, buy and hybrid options with a total-cost-of-ownership view</li>
+      <li>Build a business case that includes the cost of errors, and compute break-even accuracy</li>
+      <li>Design user experiences and human review that make errors survivable and catch them</li>
+      <li>Choose confidence thresholds that balance automation, review workload and error costs</li>
+      <li>Set up lightweight AI governance: inventory, risk tiers, vendor due diligence and regulation</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="choosing">
+  <div class="section-head">
+    <span class="section-num">E3.1</span>
+    <div><h2>Choosing Problems Worth Solving with AI</h2><p>Most failed AI projects failed at this step, long before any model was trained.</p></div>
+  </div>
+
+  <p class="lead-p">"Where can we use AI?" is the wrong question; it produces demos in search of a problem. The right question is the one any product investment starts with: <strong>which problems are costly, frequent and solvable, and is AI the best way to solve them?</strong> AI earns its place when the task involves judgment over unstructured input (text, images, speech), when rules can't be written down, or when doing it by hand doesn't scale. It's the wrong tool when the rules are known and exact answers are required, or when the volume is too small to repay the investment.</p>
+
+  <h3 id="fit">Signs of a good AI problem</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Question</th><th>Good sign</th><th>Warning sign</th></tr></thead>
+    <tbody>
+      <tr><td>Is there a real, measured pain?</td><td>"Agents spend 40% of their time on password-reset tickets"</td><td>"It would be cool if…"</td></tr>
+      <tr><td>Is the volume large enough?</td><td>Thousands of repetitions a week</td><td>A task done twice a month</td></tr>
+      <tr><td>How costly is an error?</td><td>Errors are cheap, visible or reversible (a draft, a suggestion)</td><td>Errors are expensive, silent and irreversible (payments, medical, legal decisions)</td></tr>
+      <tr><td>Can success be measured?</td><td>Clear outcome: resolved, correct, accepted</td><td>"Better", with no way to check</td></tr>
+      <tr><td>Is the needed information available?</td><td>The answer is in documents, data or the input itself</td><td>The answer depends on knowledge nobody has written down</td></tr>
+      <tr><td>Would simple software do?</td><td>No: input is unstructured or rules are unknowable</td><td>Yes: a form, a rule or a database query would solve it</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="automation-spectrum">Automate, augment or assist?</h3>
+  <p>Every AI feature sits somewhere on a spectrum, and choosing the position deliberately is one of the most important product decisions:</p>
+  <ol class="steps">
+    <li><strong>Assist</strong>The AI offers information or suggestions; a person decides and acts (search, summaries, "suggested reply"). Errors are cheap because a human is always in the loop.</li>
+    <li><strong>Augment</strong>The AI drafts and a person reviews before anything happens (drafted responses, pre-filled forms, code suggestions). Speed-up comes from editing rather than writing.</li>
+    <li><strong>Automate with oversight</strong>The AI acts on routine cases, and uncertain or high-stakes ones go to people (Section E3.3's confidence routing). Most of the economic value of AI lives here.</li>
+    <li><strong>Automate fully</strong>No person in the loop. Only for cases where errors are cheap, detectable and reversible, or where the AI is demonstrably more accurate than the alternative.</li>
+  </ol>
+  <p>A good default is to <strong>start one step further toward "assist" than you think you need</strong>, measure accuracy and user behavior in production, and move toward automation as evidence accumulates. Moving up the spectrum is a business decision supported by data; moving down after an incident is a crisis.</p>
+
+  <h3 id="prioritizing">Prioritizing a portfolio of use cases</h3>
+  <p>Organizations usually face a long list of ideas. A simple, transparent scoring discipline beats arguments: rate each candidate on <strong>value</strong> (frequency × cost of the problem × strategic importance), <strong>feasibility</strong> (data available, technical difficulty, integration effort, team skills) and <strong>risk</strong> (cost of errors, regulatory exposure, reputational sensitivity), then discuss the ranking, not the scores. The tool below lets you try it.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎯</span><h4>Use-Case Prioritizer: value, feasibility and risk</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-prior"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Prioritizing four ideas at an insurance company</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Claims-document extraction</strong> (value 5, feasibility 4, risk 2): high volume, documents contain the answers, errors caught by validation and review (Elective 1). A strong first project.</li>
+      <li><strong>Internal policy Q&amp;A assistant</strong> (value 3, feasibility 5, risk 1): modest value, very feasible with RAG (Phase 8), low risk because employees verify answers. A good quick win that builds skills.</li>
+      <li><strong>Automated claim approval</strong> (value 5, feasibility 3, risk 5): huge value but high stakes for customers, likely high-risk under regulation, and errors are costly. Approach later, as augmentation with human decisions.</li>
+      <li><strong>AI-generated marketing videos</strong> (value 2, feasibility 3, risk 3): uncertain value, brand and legal risks (Elective 1's provenance and likeness issues). Park it.</li>
+    </ol>
+    <div class="answer">Sequence matters as much as selection: start with a feasible, valuable, low-risk use case to build the platform, the evaluation discipline and organizational trust; then use those assets for the higher-value, higher-risk ideas. The worst portfolio starts with the highest-risk "moonshot".</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E3.1</span>
+    <ol>
+      <li>Place each on the assist–automate spectrum, with a reason: (a) summarizing a 40-page contract for a lawyer; (b) routing support tickets to teams; (c) rejecting loan applications.</li>
+      <li>A team proposes an LLM to compute employees' vacation-day balances from HR records. What would you suggest instead?</li>
+      <li>Why should the first AI project in an organization usually not be the one with the highest potential value?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) Assist or augment: the lawyer reads the summary as an aid and remains responsible. (b) Automate with oversight: misroutes are cheap and visible, and agents can re-route; monitor the misroute rate. (c) At most augment, with a human decision: errors harm people, are hard to detect and are regulated as high-risk in many jurisdictions.</p>
+      <p><b>2.</b> A database query or ordinary code: the rules are known and exact answers are required. An LLM could at most explain the result in natural language, using the computed number as input.</p>
+      <p><b>3.</b> High-value projects are usually high-risk and complex. A feasible, lower-risk first project builds the platform, the evaluation practice, the team's skills and stakeholders' trust, and delivers value quickly, all of which raise the success rate of the ambitious projects that follow.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Choosing problems">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which is the strongest sign that a task suits AI?</div>
+      <div class="q-opts"><button class="q-opt">Leadership wants an AI feature</button><button class="q-opt">The rules are fully known and answers must be exact</button><button class="q-opt">High volume, unstructured input, and errors that are cheap or easy to catch</button><button class="q-opt">The task happens once a quarter</button></div>
+      <div class="q-explain"><b>Volume, unstructured input, survivable errors.</b> That's where AI's flexibility pays and its mistakes are manageable.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is a sensible default position on the assist–automate spectrum for a new feature?</div>
+      <div class="q-opts"><button class="q-opt">One step closer to "assist" than you think you need, moving toward automation as production evidence accumulates</button><button class="q-opt">Full automation from day one</button><button class="q-opt">Never automate anything</button><button class="q-opt">Whatever the vendor recommends</button></div>
+      <div class="q-explain"><b>Earn automation with evidence.</b> Moving up is a data-driven decision; moving down is an incident.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="business-case">
+  <div class="section-head">
+    <span class="section-num">E3.2</span>
+    <div><h2>Build vs. Buy, and the Business Case</h2><p>What it really costs, what it's really worth, and how to tell before you're committed.</p></div>
+  </div>
+
+  <h3 id="build-buy">The options</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Option</th><th>Examples</th><th>When it fits</th><th>Watch out for</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Buy an AI-enabled product</strong></td><td>AI features in your CRM, help desk, IDE or office suite</td><td>Common problems, no differentiation, fast time to value</td><td>Data terms, limited customization, per-seat costs at scale, vendor lock-in</td></tr>
+      <tr><td><strong>Build on a model API</strong></td><td>Your application + RAG + tools on a frontier model API (Phases 7–10)</td><td>Your data, workflows or UX are the differentiator</td><td>Engineering and evaluation effort, token costs, provider dependency</td></tr>
+      <tr><td><strong>Fine-tune or self-host open models</strong></td><td>Distilled classifiers, on-premises deployments (Phases 11, 13)</td><td>High volume, strict data residency, latency or cost at scale</td><td>GPU operations, model maintenance, keeping up with new models</td></tr>
+      <tr><td><strong>Train your own foundation model</strong></td><td>Pre-training from scratch (Phase 6)</td><td>Almost never for application companies</td><td>Tens of millions of dollars and specialized teams, quickly overtaken by general models</td></tr>
+    </tbody>
+  </table></div>
+  <p>The decision usually comes down to <strong>where your differentiation lies</strong>. If the AI capability itself is commodity (meeting transcription, grammar checking), buy it. If your advantage is proprietary data, domain workflows or deep integration with your systems, build the application layer on top of a model API, which is where most engineering teams create value. Self-hosting and fine-tuning are optimizations you adopt when volume, cost or data constraints justify them, usually after the application has proven its value.</p>
+
+  <h3 id="tco">Total cost of ownership</h3>
+  <p>Token prices are the most visible cost and rarely the largest. A realistic budget includes:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🛠️</span>One-off</h5><p>Discovery and data preparation; building the application, integrations and guardrails; creating the evaluation set (Phase 12); security, privacy and legal review; user training and change management.</p></div>
+    <div class="card"><h5><span class="ico">🔁</span>Ongoing</h5><p>Model usage (tokens or GPUs); engineers maintaining prompts, retrieval and integrations; evaluation runs and human review; monitoring and incident response (Phase 13); human reviewers for routed cases; migrating to new model versions.</p></div>
+  </div>
+
+  <h3 id="value">Estimating value, including the cost of errors</h3>
+  <p>The benefit of an AI feature is not "tasks automated × cost per task". Some automated outcomes are wrong, and wrong outcomes have costs: rework, customer complaints, churn, compliance exposure. The <strong>expected value per decision</strong> makes this explicit:</p>
+  <div class="eq"><span class="eq-label">Expected value of automating one decision</span>
+    $$\mathbb{E}[V] = p\,B - (1 - p)\,C, \qquad \text{break-even accuracy } p^{*} = \frac{C}{B + C}$$
+    <dl class="eq-legend">
+      <dt>\( p \)</dt><dd>probability the automated decision is correct</dd>
+      <dt>\( B \)</dt><dd>benefit of a correct automated decision (for example, labor cost saved)</dd>
+      <dt>\( C \)</dt><dd>cost of a wrong automated decision</dd>
+    </dl>
+    <p class="eq-plain">Automation pays only if accuracy exceeds the ratio of the error cost to the total at stake.</p>
+  </div>
+  <div class="worked"><div class="w-head">Break-even accuracy for invoice approval</div><div class="w-body">
+    <p>Automatically approving an invoice saves $3 of clerk time. Approving a wrong invoice (wrong amount, duplicate, fraudulent) costs on average $200 to recover.</p>
+    <ol class="w-steps">
+      <li><strong>Break-even:</strong> \( p^* = 200/(3 + 200) \approx 98.5\% \).</li>
+      <li><strong>At 97% accuracy:</strong> \( \mathbb{E}[V] = 0.97 \times 3 - 0.03 \times 200 = 2.91 - 6.00 = -\$3.09 \) per invoice. Automation <em>loses</em> money, despite "97% accuracy".</li>
+      <li><strong>With confidence routing</strong> (Section E3.3): if the most confident 60% of invoices are 99.8% accurate, automating only those gives \( 0.998 \times 3 - 0.002 \times 200 = +\$2.59 \) each, and the rest go to people.</li>
+    </ol>
+    <div class="answer">Accuracy figures mean nothing without the cost of errors. When errors are expensive relative to the work saved, full automation needs near-perfect accuracy, and the economic answer is usually partial automation of the confident cases. This is Phase 1's threshold choice by expected cost, applied to a business decision.</div>
+  </div></div>
+
+  <div class="worked"><div class="w-head">A support-deflection business case</div><div class="w-body">
+    <p>50,000 support tickets a month at $6 each when handled by an agent. An AI assistant answers customers before a ticket is created. Assumptions to be validated in a pilot: 25% of tickets are resolved by the AI; 5% of those "resolutions" are wrong and cause a costly follow-up ($20 each); every conversation costs $0.03 in tokens; running the system costs $15,000 a month (engineers, evaluation, monitoring, review); building it costs $120,000.</p>
+    <ol class="w-steps">
+      <li><strong>Gross savings:</strong> \( 12{,}500 \times \$6 = \$75{,}000 \) per month.</li>
+      <li><strong>Costs:</strong> tokens \( 50{,}000 \times \$0.03 = \$1{,}500 \); wrong resolutions \( 625 \times \$20 = \$12{,}500 \); operations \( \$15{,}000 \).</li>
+      <li><strong>Net:</strong> \( 75{,}000 - 1{,}500 - 12{,}500 - 15{,}000 = \$46{,}000 \) per month; payback \( 120{,}000/46{,}000 \approx 2.6 \) months.</li>
+      <li><strong>Sensitivity:</strong> if only 10% of tickets are resolved, gross savings fall to $30,000, wrong resolutions to $5,000, and net to $8,500 per month: payback stretches to about 14 months.</li>
+    </ol>
+    <div class="answer">The case is dominated by one uncertain number, the resolution rate, and token costs barely matter. That tells you what the pilot must measure, and that the decision should be framed as "if the pilot shows at least X% resolution with at most Y% wrong answers, we scale". The calculator below lets you explore such cases.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>💹</span><h4>AI Business Case Calculator: savings, error costs and payback</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-roi"></div>
+  </div>
+
+  <h3 id="pilots">Pilots that produce decisions</h3>
+  <p>Many AI pilots end in a demo everyone liked and nobody can evaluate. A pilot that produces a decision has: a <strong>baseline</strong> measured before it starts (handling time, error rate, cost per case); a <strong>success criterion</strong> agreed in advance, tied to the business case's critical assumptions; a <strong>comparison group</strong> (an A/B split or a holdout team, Phase 13) so that seasonal effects or enthusiasm aren't mistaken for impact; a <strong>fixed duration</strong>; and <strong>a decision meeting</strong> scheduled at the end: scale, iterate or stop. Stopping a pilot that didn't meet its criterion is a success of the process, not a failure.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E3.2</span>
+    <ol>
+      <li>Automating a decision saves $8; an error costs $40. What accuracy is needed to break even? What is the expected value at 90% accuracy?</li>
+      <li>In the deflection case, by how much does net monthly benefit change if token costs triple? If wrong resolutions cost $60 instead of $20?</li>
+      <li>Your company wants meeting summaries for all employees. Build or buy, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( p^* = 40/48 \approx 83.3\% \). At 90%: \( 0.9 \times 8 - 0.1 \times 40 = 7.2 - 4 = \$3.20 \) per decision.</p>
+      <p><b>2.</b> Tripling tokens adds $3,000 a month: net falls from $46,000 to $43,000, barely relevant. Wrong resolutions at $60 cost \( 625 \times 60 = \$37{,}500 \), $25,000 more: net falls to $21,000, a major change. Answer quality matters far more than token price.</p>
+      <p><b>3.</b> Buy: meeting summarization is a commodity capability built into many collaboration tools, it isn't a differentiator, and the integration with calendars and meeting platforms is already done. Evaluate the vendors' data handling, then spend engineering effort where your data and workflows give you an advantage.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Business case">
+    <div class="q" data-answer="1">
+      <div class="q-text">A model is 95% accurate. Errors cost 30 times as much as the labor saved per correct decision. Should you fully automate?</div>
+      <div class="q-opts"><button class="q-opt">Yes, 95% is high</button><button class="q-opt">No: break-even accuracy is 30/31 ≈ 96.8%, so full automation loses money; automate only high-confidence cases</button><button class="q-opt">Yes, errors are rare</button><button class="q-opt">It doesn't matter</button></div>
+      <div class="q-explain"><b>p* = C/(B+C).</b> With C = 30B, p* = 30/31. Route uncertain cases to people.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What makes a pilot produce a decision rather than just a demo?</div>
+      <div class="q-opts"><button class="q-opt">A larger model</button><button class="q-opt">More stakeholders in the demo</button><button class="q-opt">A longer pilot</button><button class="q-opt">A measured baseline, success criteria agreed in advance, a comparison group and a scheduled decision</button></div>
+      <div class="q-explain"><b>Decide the criteria before seeing the results.</b> Otherwise every pilot "looks promising".</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="oversight">
+  <div class="section-head">
+    <span class="section-num">E3.3</span>
+    <div><h2>Designing for Errors and Human Oversight</h2><p>Every AI system makes mistakes. The product decides whether they're harmless or harmful.</p></div>
+  </div>
+
+  <p class="lead-p">Traditional software fails in ways you can enumerate and test. AI systems fail probabilistically, plausibly and sometimes confidently (Phase 6's hallucination). Good AI products are designed around that fact: they make errors <strong>visible</strong>, <strong>cheap to correct</strong> and <strong>unlikely to reach consequential actions unchecked</strong>.</p>
+
+  <h3 id="ux">User-experience patterns that make errors survivable</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Pattern</th><th>What it does</th><th>Example</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Show sources</strong></td><td>Lets users verify claims</td><td>Citations linking to the exact policy paragraph (Phase 8)</td></tr>
+      <tr><td><strong>Editable drafts</strong></td><td>Turns errors into quick edits</td><td>A drafted reply the agent can change before sending</td></tr>
+      <tr><td><strong>Confirm before acting</strong></td><td>Puts a person between the AI and consequences</td><td>"Cancel order 4812 for €89.00?" with the details shown (Phase 10's approval gates)</td></tr>
+      <tr><td><strong>Undo</strong></td><td>Makes actions reversible</td><td>A grace period before an email is sent or a change applied</td></tr>
+      <tr><td><strong>Signal uncertainty</strong></td><td>Calibrates trust</td><td>"I couldn't find this in the handbook" instead of a guess; highlighting low-confidence fields</td></tr>
+      <tr><td><strong>Graceful fallback</strong></td><td>Keeps users moving when AI fails</td><td>A clear path to a human or to the manual form</td></tr>
+      <tr><td><strong>Easy feedback</strong></td><td>Turns errors into evaluation data</td><td>Thumbs down with a reason, feeding the golden set (Phase 12)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="routing-threshold">Confidence routing: deciding what people review</h3>
+  <p>Most "automate with oversight" systems work the same way: the model produces an output and a confidence (a classifier probability, agreement between several samples, or validation checks passing, Elective 1). Above a threshold the output is used automatically; below it, a person reviews. The threshold sets three numbers at once: the <strong>automation rate</strong>, the <strong>error rate</strong> among automated cases and the <strong>review workload</strong>.</p>
+  <div class="worked"><div class="w-head">Choosing a threshold by total cost</div><div class="w-body">
+    <p>10,000 documents a day. A review takes 2 minutes and costs $0.80; an error that slips through costs $50 on average.</p>
+    <ol class="w-steps">
+      <li><strong>Threshold 0.90:</strong> 70% automated, with 0.8% of those wrong: 56 errors a day ($2,800) and 3,000 reviews ($2,400). Total <strong>$5,200</strong> a day, and 100 reviewer-hours.</li>
+      <li><strong>Threshold 0.97:</strong> 50% automated, 0.3% of those wrong: 15 errors ($750) and 5,000 reviews ($4,000). Total <strong>$4,750</strong> a day, but 167 reviewer-hours.</li>
+      <li><strong>Choice:</strong> 0.97 is cheaper overall, if the team can staff 167 review hours a day. If it can't, the realistic choice is 0.90 plus work to improve the model's accuracy in its confident band.</li>
+    </ol>
+    <div class="answer">The threshold is a business decision informed by measurement: error cost, review cost and review capacity. Confidence scores must be <em>calibrated</em> on held-out data (a stated 0.97 should be right about 97% of the time), and re-checked after every model or prompt change, because calibration drifts. The tool below shows the whole trade-off curve.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🚦</span><h4>Confidence Router: automation, errors and review workload</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-router"></div>
+  </div>
+
+  <h3 id="automation-bias">Making human review real</h3>
+  <p>Putting a person in the loop doesn't guarantee oversight. Research on decision aids has long documented <strong>automation bias</strong>: people over-trust automated suggestions, especially when they are usually right, under time pressure and when reviewing many cases in a row. A reviewer who approves 98% of AI suggestions in seconds each may be providing the appearance of oversight rather than the substance. Practical counter-measures:</p>
+  <ul>
+    <li><strong>Measure reviewer effectiveness</strong> by inserting known-wrong cases ("canaries") into the review queue and tracking how many are caught.</li>
+    <li><strong>Design the review screen for verification</strong>: show the source document next to the extracted values, highlight the fields the model was unsure about, and require an explicit action on those fields.</li>
+    <li><strong>Make disagreement easy and valued</strong>: one click to correct, and corrections feed evaluation sets and model improvements, so reviewers see their effect.</li>
+    <li><strong>Watch workload</strong>: review quality falls with fatigue and quotas. Size review capacity to the routed volume, not the other way round.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E3.3</span>
+    <ol>
+      <li>In the threshold example, suppose errors cost $100 instead of $50. Recompute both totals. Which threshold wins?</li>
+      <li>Reviewers caught 12 of 40 canary errors inserted last month. What does that tell you, and what would you change?</li>
+      <li>Which UX pattern would you add first to an AI feature that books meeting rooms automatically from email requests?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 0.90: \( 56 \times 100 + 2{,}400 = \$8{,}000 \). 0.97: \( 15 \times 100 + 4{,}000 = \$5{,}500 \). The higher threshold wins by a larger margin: the more errors cost, the more review is worth.</p>
+      <p><b>2.</b> Only 30% of real errors are likely being caught: the human check is weak. Redesign the review screen (show sources, highlight uncertain fields), reduce volume per reviewer, train reviewers with feedback on canaries, and treat review effectiveness as a monitored metric.</p>
+      <p><b>3.</b> Confirmation or undo with clear details ("Booked Room 4B, Tue 14:00–15:00, for 6 people. Undo"), because wrong bookings are cheap if caught immediately and annoying if discovered later. Showing what was understood from the email also makes misunderstandings visible.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Errors &amp; oversight">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does raising the confidence threshold for automatic processing usually do?</div>
+      <div class="q-opts"><button class="q-opt">Increases automation and errors</button><button class="q-opt">Has no effect on review workload</button><button class="q-opt">Lowers the automation rate and the error rate among automated cases, and increases review workload</button><button class="q-opt">Improves the model's accuracy</button></div>
+      <div class="q-explain"><b>A three-way trade-off.</b> Choose by total cost and review capacity.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is automation bias?</div>
+      <div class="q-opts"><button class="q-opt">People's tendency to over-trust automated suggestions, weakening human oversight</button><button class="q-opt">A bias in the training data</button><button class="q-opt">Automation's preference for popular items</button><button class="q-opt">A fairness metric</button></div>
+      <div class="q-explain"><b>Over-reliance.</b> Measure review effectiveness, for example with known-wrong canary cases.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="governance">
+  <div class="section-head">
+    <span class="section-num">E3.4</span>
+    <div><h2>Governance, Regulation and Organization</h2><p>Lightweight structures that let an organization move fast without losing control.</p></div>
+  </div>
+
+  <h3 id="ai-governance">AI governance that engineers can live with</h3>
+  <p>As AI features multiply, organizations need to know what AI they run, what could go wrong, and who is responsible. Governance doesn't have to mean bureaucracy; the essentials fit on a page:</p>
+  <ol class="steps">
+    <li><strong>Inventory</strong>A register of every AI system and AI-enabled vendor product: purpose, owner, models and providers used, data processed, users affected.</li>
+    <li><strong>Risk tiering</strong>Classify each system (for example low, medium, high) by the harm its errors could cause and by regulatory category. The tier decides the level of review, not a one-size-fits-all process.</li>
+    <li><strong>Proportionate controls</strong>Low risk: standard engineering review and evals. High risk: documented risk assessment, human oversight design, bias testing, logging and periodic audits (Phase 12).</li>
+    <li><strong>Clear ownership</strong>Every system has a named business owner and technical owner who answer for its behavior, monitoring and incidents.</li>
+    <li><strong>Incident handling</strong>AI incidents (harmful outputs, data leaks, prompt-injection exploits) go through the normal incident process, with post-mortems that feed the evaluation sets.</li>
+  </ol>
+  <p>Several frameworks provide structure to build on. The <strong>NIST AI Risk Management Framework</strong> (2023) organizes the work into four functions, Govern, Map, Measure and Manage. <strong>ISO/IEC 42001</strong> (2023) specifies an AI management system that organizations can be certified against, in the same family as ISO 27001 for information security. Your security and compliance teams probably already know how to work with frameworks like these.</p>
+
+  <h3 id="regulation">Regulation, in brief</h3>
+  <p>Phase 12 introduced the <strong>EU AI Act</strong>'s risk-based structure. For product and engineering leaders, the practical implications are: know which of your systems fall into which category; for <em>prohibited</em> practices (such as social scoring and manipulative systems that cause significant harm), don't build them; for <em>high-risk</em> systems (such as AI used in hiring, credit scoring, education and essential services), expect requirements for risk management, data governance, technical documentation, logging, transparency, human oversight, accuracy and robustness; for systems that interact with people or generate content, meet the <em>transparency</em> obligations (disclose that users are talking to an AI, label synthetic media). Obligations are being phased in over several years, and timelines and details have been subject to amendment, so check the current state with your legal team rather than relying on any summary, including this one. Other jurisdictions have their own rules, and sector regulators (finance, health, employment) increasingly publish AI-specific guidance.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>⚖️</span><h4>Risk-Tier Orientation: where might a use case fall?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-tier"></div>
+  </div>
+
+  <h3 id="vendors">Vendor due diligence</h3>
+  <p>Most organizations use more AI through vendors than they build. A practical checklist for any AI provider or AI-enabled product:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🗄️</span>Data</h5><p>Is our data used to train their models? How long are prompts and outputs retained? Where is data processed and stored? Can we delete it? Is there a data processing agreement?</p></div>
+    <div class="card"><h5><span class="ico">🔐</span>Security</h5><p>Certifications (SOC 2, ISO 27001), access controls, encryption, incident notification commitments, sub-processors.</p></div>
+    <div class="card"><h5><span class="ico">🔄</span>Change</h5><p>How are model changes communicated? Can we pin versions? What is the deprecation policy? (Phase 13's model lifecycle.)</p></div>
+    <div class="card"><h5><span class="ico">📏</span>Quality and accountability</h5><p>Can we evaluate it on our own data before buying? What happens contractually when outputs cause harm? Is there IP indemnification for generated content?</p></div>
+  </div>
+
+  <h3 id="org">Organizing teams and measuring success</h3>
+  <p>Successful organizations tend to converge on a similar structure. A small <strong>platform team</strong> provides shared capabilities: the AI gateway, approved models and providers, evaluation tooling, observability and guardrails (Phase 13). <strong>Product teams</strong> own individual AI features end to end, including their evaluation sets and outcomes. A <strong>governance group</strong> with legal, security, privacy and business representation reviews higher-risk systems against the tiering above. Engineers who understand both the technology and its economics, the subject of this whole guide, become the connective tissue between them.</p>
+  <p>Measure AI initiatives by <strong>outcomes</strong>, not activity: not "number of AI features shipped" or "tokens used", but cases resolved, hours saved, revenue gained, error rates, customer satisfaction and, for internal tools, adoption and retention after the novelty wears off. Report costs alongside, including the human review and maintenance effort. An initiative that can't show a measured outcome after its pilot is a candidate for stopping, which frees people and budget for one that can.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E3.4</span>
+    <ol>
+      <li>Your company uses an AI tool to rank job applicants. Which governance measures would you expect, and why?</li>
+      <li>A vendor's AI writing assistant is popular with employees. What three questions would you ask before approving it company-wide?</li>
+      <li>Give two outcome metrics and one cost metric for an internal AI coding assistant.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Hiring is a high-risk area under the EU AI Act and similar rules: a documented risk assessment; bias testing across protected groups (Phase 12's fairness metrics); human decision-making with meaningful review (no automatic rejection); transparency to candidates; logging for audit; vendor documentation of how the system was built and tested; and a named owner.</p>
+      <p><b>2.</b> For example: Is our content used to train their models, and how long is it retained? Where is it processed, and is there a data processing agreement? What security certifications and incident commitments do they have? (Also: can we pin versions, and is there IP indemnification?)</p>
+      <p><b>3.</b> Outcomes: change lead time or pull requests merged per engineer; defect or rollback rate of AI-assisted changes; engineer satisfaction and continued use after three months. Cost: license or token spend per active engineer, plus time spent reviewing generated code.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Governance">
+    <div class="q" data-answer="1">
+      <div class="q-text">What is the purpose of risk tiering in AI governance?</div>
+      <div class="q-opts"><button class="q-opt">To block all AI projects</button><button class="q-opt">To apply review and controls in proportion to the potential harm, instead of one heavy process for everything</button><button class="q-opt">To rank vendors by price</button><button class="q-opt">To decide which model to use</button></div>
+      <div class="q-explain"><b>Proportionality.</b> Low-risk tools move fast; high-risk systems get deeper scrutiny.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which is an outcome metric for an AI support assistant?</div>
+      <div class="q-opts"><button class="q-opt">Number of prompts written</button><button class="q-opt">Tokens consumed</button><button class="q-opt">Number of models evaluated</button><button class="q-opt">Share of customer issues resolved correctly without a ticket</button></div>
+      <div class="q-explain"><b>Outcomes over activity.</b> Measure what changed for customers and the business.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A correct automated decision saves $12; an error costs $108. What is the break-even accuracy?</li>
+      <li><span class="lvl e">warm-up</span>Classify each as buy, build on an API, or self-host/fine-tune, with one reason: (a) grammar checking in email; (b) a claims assistant using your policy documents and claims system; (c) classifying 20 million transactions a day under strict data residency.</li>
+      <li><span class="lvl m">core</span>A document pipeline processes 4,000 documents a day. At threshold A, 80% are automated with a 1.5% error rate; at threshold B, 60% with 0.4%. Reviews cost $1.20; errors cost $40. Which threshold is cheaper per day?</li>
+      <li><span class="lvl m">core</span>A business case assumes 30% task automation saving $10 per task on 20,000 tasks a month, operating costs of $25,000 a month and a build cost of $200,000. Compute payback. What automation rate makes the monthly net zero?</li>
+      <li><span class="lvl m">core</span>Write success criteria for a 6-week pilot of an AI assistant that drafts responses to customer emails.</li>
+      <li><span class="lvl h">challenge</span>Your CEO asks for "an AI strategy" in a 30-minute meeting next month. Outline what you would bring: the structure, the analysis behind it and the decisions you would ask for.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 108/(12 + 108) = 0.90 \): 90%.</p>
+      <p><b>2.</b> (a) Buy: a commodity capability built into email and office tools. (b) Build on an API: your documents, systems and workflows are the differentiator, using RAG and tools (Phases 8–10). (c) Self-host or fine-tune a small model: very high volume makes API costs large, and residency rules may forbid sending the data out (Phases 11 and 13).</p>
+      <p><b>3.</b> A: errors \( 4{,}000 \times 0.8 \times 0.015 = 48 \) × $40 = $1,920; reviews 800 × $1.20 = $960; total $2,880. B: errors \( 2{,}400 \times 0.004 \approx 9.6 \) × $40 = $384; reviews 1,600 × $1.20 = $1,920; total $2,304. B is cheaper by about $576 a day, if 1,600 reviews a day can be staffed.</p>
+      <p><b>4.</b> Savings \( 20{,}000 \times 0.30 \times \$10 = \$60{,}000 \); net \( 60{,}000 - 25{,}000 = \$35{,}000 \) a month; payback \( 200{,}000/35{,}000 \approx 5.7 \) months. Break-even rate: \( 20{,}000 \times r \times 10 = 25{,}000 \), so \( r = 12.5\% \). (This ignores error costs; adding them raises the break-even rate.)</p>
+      <p><b>5.</b> For example: baseline measured in the 2 weeks before the pilot; pilot group of agents versus a comparable control group; success if median handling time per email falls by at least 25%, customer satisfaction is not lower than control (within a pre-agreed margin), the rate of drafts sent with factual errors (audited on a weekly random sample of 100) stays below 2%, and at least 60% of pilot agents still use drafts in week 6. Decision meeting scheduled for the end of week 6: scale, iterate or stop.</p>
+      <p><b>6.</b> One strong structure: (1) <em>Where we are</em>: an inventory of current AI use, including shadow use of consumer tools, and its risks. (2) <em>Where value is</em>: a prioritized portfolio of 5–10 use cases scored on value, feasibility and risk (Section E3.1), with one or two quick wins and one strategic bet, each with a rough business case including error costs (Section E3.2). (3) <em>What we need</em>: platform capabilities (approved models, gateway, evaluation and observability), skills, data access and governance (risk tiers, vendor policy). (4) <em>How we'll know</em>: outcome metrics and pilot criteria. (5) <em>Decisions requested</em>: approve the first two pilots and their budgets, nominate owners, and approve the usage policy for AI tools. Bring numbers and decisions, not a list of technologies.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">People + AI Guidebook</span><span class="rl-meta">Google PAIR (free)</span><span class="rl-why">Practical design guidance for AI products: mental models, trust, feedback and errors.</span></li>
+    <li><span class="rl-title">Guidelines for Human-AI Interaction</span><span class="rl-meta">Amershi et al. (Microsoft) · CHI, 2019</span><span class="rl-why">Eighteen validated design guidelines, from "make clear what the system can do" to "support efficient correction".</span></li>
+    <li><span class="rl-title">AI Engineering</span><span class="rl-meta">Chip Huyen · O'Reilly, 2025</span><span class="rl-why">Building and evaluating AI applications, including product and organizational considerations.</span></li>
+    <li><span class="rl-title">NIST AI Risk Management Framework (AI RMF 1.0)</span><span class="rl-meta">NIST, 2023</span><span class="rl-why">A widely used structure for AI governance: Govern, Map, Measure, Manage.</span></li>
+    <li><span class="rl-title">ISO/IEC 42001: AI management systems</span><span class="rl-meta">ISO/IEC, 2023</span><span class="rl-why">The certifiable management-system standard for AI.</span></li>
+    <li><span class="rl-title">Regulation (EU) 2024/1689 (the AI Act)</span><span class="rl-meta">Official Journal of the EU, 2024</span><span class="rl-why">The primary source; read the articles on high-risk requirements and transparency with your legal team.</span></li>
+    <li><span class="rl-title">Prediction Machines</span><span class="rl-meta">Agrawal, Gans &amp; Goldfarb · Harvard Business Review Press, 2018 (updated 2022)</span><span class="rl-why">The economics of AI as cheap prediction, and what it does to decisions and organizations.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The decisions around the model that decide whether it succeeds.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Good AI problem">Real measured pain, high volume, unstructured input, measurable success, survivable errors.</div>
+    <div class="flash" data-front="Assist → automate">Assist, augment, automate with oversight, automate fully. Start one step toward assist; earn automation with evidence.</div>
+    <div class="flash" data-front="Portfolio">Score value, feasibility and risk; start feasible and low-risk to build platform and trust.</div>
+    <div class="flash" data-front="Build vs buy">Buy commodity capabilities; build the application layer where your data and workflows differentiate.</div>
+    <div class="flash" data-front="TCO">Tokens are rarely the biggest cost: engineering, evaluation, review, monitoring and migrations.</div>
+    <div class="flash" data-front="Break-even accuracy">p* = C / (B + C). Expensive errors demand near-perfect accuracy, or partial automation.</div>
+    <div class="flash" data-front="Decisive pilot">Baseline, criteria agreed in advance, comparison group, fixed duration, decision meeting.</div>
+    <div class="flash" data-front="Confidence routing">Threshold sets automation rate, error rate and review load. Choose by total cost and capacity; keep scores calibrated.</div>
+    <div class="flash" data-front="Automation bias">Reviewers over-trust AI. Measure with canary errors; design review screens for verification.</div>
+    <div class="flash" data-front="Governance essentials">Inventory, risk tiers, proportionate controls, named owners, incident handling.</div>
+    <div class="flash" data-front="Vendor checks">Training use and retention of data, residency, security certifications, version pinning, indemnification.</div>
+    <div class="flash" data-front="Measure outcomes">Cases resolved, hours saved, errors, satisfaction, adoption over time, with full costs.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>List five AI ideas from your own team, score them with the prioritizer, and write a one-paragraph case for the top one.</li>
+      <li>Build a business case for it with the calculator, identify its most sensitive assumption, and write the pilot criteria that would test it.</li>
+      <li>Draft a one-page AI usage policy for your team: approved tools, data rules, review requirements and who to ask.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">The road goes ever on</span><p>You've reached the end of the electives. The core phases gave you the foundations, the models and the engineering; these electives extended them to other modalities, to the machine learning that runs commerce, and to the decisions around AI products. The <a href="../map.html">Map of AI</a> shows what lies beyond, and where to go next.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-03.js"></script>
+</body>
+</html>
