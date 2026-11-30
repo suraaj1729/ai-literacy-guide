@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 2 · Recommenders &amp; Forecasting — The One Guide</title>
+<meta name="description" content="Recommender systems from collaborative filtering and matrix factorization to two-tower retrieval and bandits; time-series forecasting from exponential smoothing to gradient boosting; anomaly detection and operating these systems in production.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="15">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 2 · Book VI · The Grey Havens</span>
+      <h1>Recommenders &amp; <span class="accent">Forecasting</span></h1>
+      <p class="lede">Most machine learning that earns money in industry isn't a chatbot. It decides which products, articles and videos you see, how much stock a warehouse orders, how many servers to provision tomorrow, and which metric spike should wake someone up. This elective covers those workhorses: <strong>recommender systems</strong>, <strong>time-series forecasting</strong> and <strong>anomaly detection</strong>, with the same mix of theory, hand-worked examples and live demos as the core phases.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 1, 2, 8, 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Frame recommendation problems with explicit and implicit feedback, and build popularity, content-based and collaborative baselines</li>
+      <li>Derive and train matrix factorization, and explain two-tower retrieval and multi-stage ranking</li>
+      <li>Evaluate recommenders offline and online, and handle cold start, feedback loops and exploration with bandits</li>
+      <li>Decompose time series, compute exponential-smoothing forecasts by hand, and build lag-feature ML forecasters</li>
+      <li>Backtest forecasts properly and choose metrics (MAE, RMSE, MAPE, MASE, pinball loss) that don't mislead</li>
+      <li>Detect anomalies in seasonal metrics without drowning in false alarms, and avoid point-in-time leakage in features</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="recsys">
+  <div class="section-head">
+    <span class="section-num">E2.1</span>
+    <div><h2>Recommender Systems: the Fundamentals</h2><p>Predicting what someone will want, from what they and people like them have done.</p></div>
+  </div>
+
+  <p class="lead-p">A recommender ranks items (products, songs, articles, jobs) for a user in a context. It's machine learning (Phase 1) with three twists: the data is a huge, mostly empty <strong>user × item matrix</strong>; the labels are usually <strong>implicit</strong> (a click is not a rating); and the model's own recommendations change the data it will be trained on next.</p>
+
+  <h3 id="framing">Framing the problem</h3>
+  <p><strong>Explicit feedback</strong> is a stated preference: a 1–5 star rating, a thumbs up. It's clear but rare: most users rate almost nothing. <strong>Implicit feedback</strong> is inferred from behavior: views, clicks, purchases, watch time, add-to-cart, skips. It's plentiful but ambiguous. A click may be curiosity, not liking; the absence of a click usually means the user never <em>saw</em> the item, not that they disliked it. Most production recommenders learn from implicit feedback, and the central modeling difficulty is that unobserved does not mean negative.</p>
+  <p>The scale is what makes it hard. A retailer with 10 million users and 1 million products has a matrix of \( 10^{13} \) cells, of which perhaps a few hundred million are observed: well under 0.01%. Any method must generalize from extremely sparse observations, and must serve recommendations in tens of milliseconds.</p>
+
+  <h3 id="baselines">Three baselines everyone should beat</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🔥</span>Popularity</h5><p>Recommend the most popular items (overall, per category or per region, recently). Embarrassingly strong, especially for new users, and a mandatory baseline: many complex models barely beat it.</p></div>
+    <div class="card"><h5><span class="ico">🏷️</span>Content-based</h5><p>Recommend items similar to what the user liked, using item attributes or text embeddings (Phase 8). Works for brand-new items, but tends to recommend more of the same.</p></div>
+    <div class="card"><h5><span class="ico">👥</span>Collaborative filtering</h5><p>"People who liked what you liked also liked…". Uses only the interaction matrix, so it discovers non-obvious connections, but needs interaction history for every user and item.</p></div>
+  </div>
+
+  <h3 id="item-item">Neighborhood methods: item-item collaborative filtering</h3>
+  <p>Item-item collaborative filtering (popularized by Amazon in the early 2000s) represents each item by its column of ratings, measures similarity between items with cosine similarity (Phase 0) over the users who rated both, and predicts a user's rating of an item as a similarity-weighted average of their ratings of similar items:</p>
+  <div class="eq"><span class="eq-label">Item-item prediction</span>
+    $$\hat r_{ui} = \frac{\sum_{j \in N(i;u)} \text{sim}(i, j)\; r_{uj}}{\sum_{j \in N(i;u)} \lvert\text{sim}(i, j)\rvert}$$
+    <dl class="eq-legend">
+      <dt>\( r_{uj} \)</dt><dd>user \( u \)'s rating of item \( j \)</dd>
+      <dt>\( N(i;u) \)</dt><dd>the items most similar to \( i \) that user \( u \) has rated</dd>
+    </dl>
+    <p class="eq-plain">Your predicted rating for a new item is your ratings of the items most like it, weighted by how alike they are.</p>
+  </div>
+  <div class="worked"><div class="w-head">Predicting one rating by hand</div><div class="w-body">
+    <p>Three users rated items A, B and C: u₁ = (5, 4, 1), u₂ = (4, 5, 2), u₃ = (1, 2, 5). User u₄ rated B = 4 and C = 2. Predict u₄'s rating of A.</p>
+    <ol class="w-steps">
+      <li><strong>sim(A, B):</strong> columns A = (5, 4, 1), B = (4, 5, 2). Dot product 42; lengths \( \sqrt{42} = 6.48 \) and \( \sqrt{45} = 6.71 \); cosine 0.966.</li>
+      <li><strong>sim(A, C):</strong> C = (1, 2, 5). Dot product 18; length \( \sqrt{30} = 5.48 \); cosine 0.507.</li>
+      <li><strong>Prediction:</strong> \( (0.966 \times 4 + 0.507 \times 2)/(0.966 + 0.507) = 4.878/1.473 \approx 3.31 \).</li>
+    </ol>
+    <div class="answer">A is much more like B than like C, so u₄'s 4 for B dominates. In practice, ratings are first centered on each user's mean ("adjusted cosine"), because some people rate everything high, and item similarities are precomputed offline, so serving is a fast lookup. Neighborhood methods are simple, explainable ("because you bought X") and still competitive for many catalogs.</div>
+  </div></div>
+
+  <h3 id="mf">Matrix factorization</h3>
+  <p>The Netflix Prize (2006–2009) made <strong>matrix factorization</strong> the standard collaborative-filtering model. The idea is the same as Phase 2's PCA and Phase 11's LoRA: the huge rating matrix is approximately <em>low-rank</em>. Each user gets a vector \( \mathbf{p}_u \) and each item a vector \( \mathbf{q}_i \) of \( k \) latent factors (typically 20–200), learned so that their dot product predicts the interaction:</p>
+  <div class="eq"><span class="eq-label">Biased matrix factorization</span>
+    $$\hat r_{ui} = \mu + b_u + b_i + \mathbf{p}_u^{\top}\mathbf{q}_i, \qquad \min_{\mathbf{p}, \mathbf{q}, b} \sum_{(u,i)\,\in\,\text{observed}} \big(r_{ui} - \hat r_{ui}\big)^2 + \lambda\big(\lVert\mathbf{p}_u\rVert^2 + \lVert\mathbf{q}_i\rVert^2 + b_u^2 + b_i^2\big)$$
+    <dl class="eq-legend">
+      <dt>\( \mu \)</dt><dd>the global average rating</dd>
+      <dt>\( b_u, b_i \)</dt><dd>user bias (some people rate high) and item bias (some items are liked by everyone)</dd>
+      <dt>\( \mathbf{p}_u, \mathbf{q}_i \)</dt><dd>\( k \)-dimensional user and item factor vectors</dd>
+      <dt>\( \lambda \)</dt><dd>L2 regularization strength (Phase 1), essential because most users have few ratings</dd>
+    </dl>
+    <p class="eq-plain">Explain every rating as "average, plus how generous this user is, plus how good this item is, plus how well this user's tastes match this item's character", and learn all of those from the observed ratings only.</p>
+  </div>
+  <p>The factors are not designed by anyone, but they often become interpretable after training: one dimension might separate action from romance, another mainstream from niche. Training uses stochastic gradient descent over the observed entries (Phase 1), or <strong>alternating least squares</strong>: fix the item vectors and the problem for each user becomes ordinary regularized linear regression (Phase 2) with a closed-form solution, then swap. ALS parallelizes well and extends naturally to implicit feedback.</p>
+  <div class="worked"><div class="w-head">One prediction and one SGD update</div><div class="w-body">
+    <p>\( \mu = 3.5 \), \( b_u = 0.3 \), \( b_i = -0.2 \), \( \mathbf{p}_u = (1.2, -0.4) \), \( \mathbf{q}_i = (0.8, 0.5) \). The user's actual rating is 5. Learning rate \( \eta = 0.05 \), \( \lambda = 0.02 \).</p>
+    <ol class="w-steps">
+      <li><strong>Prediction:</strong> \( \mathbf{p}_u^\top\mathbf{q}_i = 0.96 - 0.20 = 0.76 \); \( \hat r = 3.5 + 0.3 - 0.2 + 0.76 = 4.36 \). Error \( e = 5 - 4.36 = 0.64 \).</li>
+      <li><strong>Bias updates</strong> (gradient of the loss, as in Phase 1): \( b_u \leftarrow b_u + \eta(e - \lambda b_u) = 0.3 + 0.05 \times 0.634 = 0.332 \); \( b_i \leftarrow -0.2 + 0.05 \times 0.644 = -0.168 \).</li>
+      <li><strong>Factor updates:</strong> \( \mathbf{p}_u \leftarrow \mathbf{p}_u + \eta(e\,\mathbf{q}_i - \lambda\mathbf{p}_u) = (1.224, -0.384) \); \( \mathbf{q}_i \leftarrow \mathbf{q}_i + \eta(e\,\mathbf{p}_u - \lambda\mathbf{q}_i) = (0.838, 0.487) \).</li>
+    </ol>
+    <div class="answer">Every update nudges the user toward the item and the item toward the user, by an amount proportional to the error. Repeated over hundreds of millions of observed ratings, users with similar histories end up near each other, as do items liked by similar users, and the dot product of any user–item pair, observed or not, becomes a prediction.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Matrix Factorization Trainer: fill in the missing ratings</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-mf"></div>
+  </div>
+
+  <h4>Implicit feedback</h4>
+  <p>With clicks and purchases instead of ratings, every unobserved cell is a possible negative, but a weak one. The standard formulation (Hu, Koren &amp; Volinsky, 2008) treats each cell as a binary preference \( p_{ui} \in \{0, 1\} \) (interacted or not) with a <strong>confidence weight</strong> \( c_{ui} = 1 + \alpha\, r_{ui} \) that grows with the amount of interaction (three purchases count more than one view), and minimizes \( \sum_{u,i} c_{ui}(p_{ui} - \mathbf{p}_u^\top\mathbf{q}_i)^2 \) plus regularization over <em>all</em> cells, which ALS can do efficiently. The alternative is to optimize ranking directly: <strong>BPR</strong> (Bayesian Personalized Ranking) samples triples (user, an item they interacted with, a random item they didn't) and trains the model to score the first above the second, the same pairwise idea as preference learning in Phase 6.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E2.1</span>
+    <ol>
+      <li>Why is "the user didn't click item X" weak evidence that they dislike X?</li>
+      <li>In the item-item example, u₄ rated B = 2 and C = 5 instead. Predict u₄'s rating of A.</li>
+      <li>With \( k = 64 \) factors, how many parameters does biased matrix factorization have for 2 million users and 500,000 items (including biases)?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Most likely they never saw it: it wasn't shown, or was shown below the fold. Unobserved mixes "unseen" with "seen and not wanted", which is why implicit models give unobserved cells low confidence rather than treating them as firm negatives.</p>
+      <p><b>2.</b> \( (0.966 \times 2 + 0.507 \times 5)/1.473 = (1.932 + 2.535)/1.473 \approx 3.03 \).</p>
+      <p><b>3.</b> \( (2{,}000{,}000 + 500{,}000) \times 64 = 160 \) million factor parameters, plus 2.5 million biases and one global mean: about 162.5 million.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Recommender fundamentals">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does matrix factorization assume about the user × item matrix?</div>
+      <div class="q-opts"><button class="q-opt">It has no missing values</button><button class="q-opt">It is approximately low-rank: a few latent factors explain most preferences</button><button class="q-opt">All users are similar</button><button class="q-opt">Items have text descriptions</button></div>
+      <div class="q-explain"><b>Low rank.</b> Users and items get k-dimensional vectors whose dot products reconstruct the observed entries.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which baseline is often surprisingly hard to beat, especially for new users?</div>
+      <div class="q-opts"><button class="q-opt">Popularity (overall, per segment or recent)</button><button class="q-opt">Random items</button><button class="q-opt">Alphabetical order</button><button class="q-opt">The least popular items</button></div>
+      <div class="q-explain"><b>Popularity.</b> Always measure it; a complex model must clearly beat it to be worth running.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="recsys-scale">
+  <div class="section-head">
+    <span class="section-num">E2.2</span>
+    <div><h2>Recommendation at Scale</h2><p>Retrieval, ranking, evaluation and exploration: how production systems are actually built.</p></div>
+  </div>
+
+  <h3 id="funnel">The multi-stage funnel</h3>
+  <p>No model can score millions of items for every request in 50 ms. Production recommenders therefore use a funnel, with cheap models on many candidates and expensive models on few, the same idea as Phase 8's retrieve-then-re-rank:</p>
+  <div class="text-figure">  10,000,000 items
+        │  candidate generation: several cheap retrievers in parallel
+        │  (two-tower ANN search, co-visitation, trending, the user's recent categories)
+        ▼
+      1,000 candidates
+        │  ranking: a rich model with hundreds of features (GBDT or deep network)
+        ▼
+        100 scored items
+        │  re-ranking: diversity, freshness, business rules, de-duplication, fairness
+        ▼
+         20 shown to the user</div>
+  <span class="fig-cap">Figure E2.1 · The multi-stage recommendation funnel.</span>
+
+  <h3 id="two-tower">Two-tower retrieval</h3>
+  <p>The dominant candidate generator is the <strong>two-tower model</strong>: one neural network (the user tower) maps user features (history, demographics, context such as time and device) to a vector; another (the item tower) maps item features (ID, category, text and image embeddings, price) to a vector in the same space. The score is their dot product, so it's matrix factorization generalized to arbitrary features, and also exactly Phase 8's bi-encoder. Because the item tower doesn't depend on the user, all item vectors are computed offline and indexed with ANN (HNSW, Phase 8); at request time, only the user vector is computed and the nearest items retrieved.</p>
+  <p>Training mirrors embedding-model training: each (user, interacted item) pair is a positive, and the other items in the batch serve as negatives with a softmax loss (Phase 8's InfoNCE). One subtlety is specific to recommendation. Popular items appear in many batches and are therefore over-used as negatives, so the model learns to under-rank them; production systems correct the logits by subtracting \( \log \) of each item's sampling probability (the "logQ correction", Yi et al., 2019).</p>
+
+  <h3 id="ranking">Ranking models</h3>
+  <p>The ranker sees only about a thousand candidates, so it can afford rich features and expensive models. It typically predicts the probability of each engagement type (click, add to cart, purchase, long watch, share, report) with a classifier trained on log loss (Phase 1's cross-entropy), and the final score is a weighted combination that encodes business priorities: \( \text{score} = w_1 P(\text{click}) + w_2 P(\text{purchase}) + w_3\,\mathbb{E}[\text{watch time}] - w_4 P(\text{report}) \). Gradient-boosted trees (Phase 2) were the workhorse rankers for years and remain strong; large platforms use deep networks that learn feature interactions and sequence models over the user's recent history.</p>
+  <p>Features are the heart of the ranker: user–item affinity (how often this user engaged with this category or creator), item statistics (recent click-through rate, freshness), context (hour, device, location), and cross features. Many of them are aggregates that change by the minute, which raises the serving and leakage problems of Section E2.4.</p>
+
+  <div class="worked"><div class="w-head">A latency budget for one recommendation request</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>User tower</strong> inference: 5 ms. <strong>ANN search</strong> over 10 million item vectors: 10 ms. Other retrievers run in parallel within the same window.</li>
+      <li><strong>Feature fetch</strong> for 1,000 candidates from an online feature store: 15 ms (batched key-value lookups).</li>
+      <li><strong>Ranking</strong> 1,000 candidates with a GBDT: 10 ms; with a large deep model on a GPU: 15–25 ms.</li>
+      <li><strong>Re-ranking</strong> and business rules: 3 ms. Total: roughly 45–60 ms before network overhead.</li>
+    </ol>
+    <div class="answer">Every stage has a budget, and each stage's candidate count is chosen to fit it: scoring 10,000 candidates instead of 1,000 would improve recall slightly and blow the ranking budget tenfold. This is the same latency-budget thinking as Phase 8's RAG pipeline and Phase 13's serving.</div>
+  </div></div>
+
+  <h3 id="rec-eval">Evaluating recommenders</h3>
+  <p><strong>Offline</strong>, hold out each user's most recent interactions (a time-based split; random splits leak the future, Phase 1) and measure whether the model ranks them highly: recall@k, NDCG@k and MAP, the same metrics as retrieval in Phase 8. Also measure <strong>coverage</strong> (what fraction of the catalog is ever recommended) and <strong>diversity</strong>, because a model that recommends the same 500 bestsellers to everyone can score well offline and still be bad for the business.</p>
+  <p><strong>Offline metrics are only a proxy</strong>, because the logged data was produced by the old system: users could only click what it showed them. A new model that would surface different, better items gets no credit for them offline. The decision therefore belongs to <strong>online A/B tests</strong> (Phase 13's rollout strategies) on the metrics the business cares about: click-through, conversion, revenue per session, retention over weeks. Short-term engagement and long-term satisfaction can disagree (clickbait wins clicks and loses users), so mature teams track both.</p>
+
+  <h3 id="loops">Feedback loops, popularity bias and cold start</h3>
+  <ul>
+    <li><strong>Feedback loops.</strong> The model recommends item X; X gets clicks because it was shown; the next model learns that X is popular and shows it more. Without counter-measures, the system concentrates on a shrinking set of items and can't learn about items it never shows.</li>
+    <li><strong>Position bias.</strong> Items shown first get clicked more regardless of quality. Log the position of every impression and model or correct for it, or a better item shown in position 8 looks worse than a mediocre one in position 1.</li>
+    <li><strong>Cold start.</strong> New users have no history: use popularity, context (region, device, referral source) and quick onboarding questions. New items have no interactions: use content features (text and image embeddings from Phase 8 and Elective 1) in the item tower, and give them some guaranteed exposure.</li>
+  </ul>
+
+  <h3 id="bandits">Exploration: multi-armed bandits</h3>
+  <p>Learning what works requires occasionally showing things you're not sure about. That's the <strong>exploration–exploitation trade-off</strong> from Phase 2's reinforcement learning, in its simplest form: the <strong>multi-armed bandit</strong>. Each "arm" (a recommendation, a headline, a layout) has an unknown reward rate; each round you choose one and observe a reward. Strategies:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>How it chooses</th><th>Behavior</th></tr></thead>
+    <tbody>
+      <tr><td><strong>ε-greedy</strong></td><td>With probability \( \varepsilon \) a random arm, otherwise the best so far</td><td>Simple; keeps exploring at a fixed rate forever, even after the answer is clear</td></tr>
+      <tr><td><strong>UCB</strong></td><td>The arm with the highest upper confidence bound: estimate + bonus that shrinks with the number of tries</td><td>Explores arms in proportion to remaining uncertainty</td></tr>
+      <tr><td><strong>Thompson sampling</strong></td><td>Keep a Beta distribution of each arm's click rate; sample one value from each; play the arm with the highest sample</td><td>Explores naturally and efficiently; the usual choice in practice</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">What exploration costs</div><div class="w-body">
+    <p>Two headlines with true click-through rates of 5.0% and 4.0%. ε-greedy with \( \varepsilon = 0.1 \) has already identified the better one.</p>
+    <ol class="w-steps">
+      <li><strong>Expected CTR:</strong> 90% of impressions get the best arm (5%), and the random 10% split evenly (average 4.5%): \( 0.9 \times 0.05 + 0.1 \times 0.045 = 0.0495 \).</li>
+      <li><strong>Regret</strong> versus always showing the best: \( 0.05 - 0.0495 = 0.0005 \) per impression, about <strong>500 clicks per million impressions</strong>, forever.</li>
+      <li><strong>Thompson sampling</strong> explores heavily at first and then almost never picks the worse arm once the evidence is strong, so its total regret grows much more slowly.</li>
+    </ol>
+    <div class="answer">Exploration is an investment: you pay a little reward now to learn something that pays later. A good strategy explores where uncertainty is high and stops paying for exploration once the answer is clear. Contextual bandits extend this to choices that depend on user features, bridging to full recommender models.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎰</span><h4>Bandit Simulator: ε-greedy vs. Thompson sampling</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-bandit"></div>
+  </div>
+
+  <h4>Where LLMs fit in recommendation</h4>
+  <p>Language models are entering recommender systems in specific roles rather than replacing them: generating rich item embeddings and attributes from descriptions and images (helping cold start), explaining recommendations in natural language, conversational recommendation ("something like this, but cheaper and less formal"), and generative retrieval research in which a sequence model predicts item identifiers directly. The two-stage funnel, the feature store and the A/B test remain the backbone, because the scale and latency constraints haven't changed.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E2.2</span>
+    <ol>
+      <li>Why can a two-tower model retrieve from 10 million items in milliseconds, while a ranking model with user–item cross features can't?</li>
+      <li>A new ranker improves offline NDCG@10 by 4% but loses an A/B test on revenue. Give two possible reasons.</li>
+      <li>With ε = 0.2 and arms at 5% and 4% CTR (best arm known), what is the expected CTR and the regret per million impressions?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The two-tower score is a dot product between a user vector and item vectors that don't depend on the user, so item vectors can be indexed in advance and searched with ANN. Cross features depend on the specific (user, item) pair, so each pair must be scored individually, which is affordable only for a short candidate list.</p>
+      <p><b>2.</b> Offline data only contains items the old system showed, so the metric can't credit better unseen items and may reward imitating the old system; NDCG on clicks may not track revenue (the new model may favor cheap, clickable items); or there is training–serving skew in features (Section E2.4), so the online model behaves differently from the offline one.</p>
+      <p><b>3.</b> \( 0.8 \times 0.05 + 0.2 \times 0.045 = 0.049 \); regret \( 0.001 \) per impression, 1,000 clicks per million impressions.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Recommendation at scale">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why do production recommenders use a multi-stage funnel?</div>
+      <div class="q-opts"><button class="q-opt">To show more items</button><button class="q-opt">Because deep models can't rank</button><button class="q-opt">Expensive, accurate models can only afford to score a few candidates within the latency budget</button><button class="q-opt">Regulations require it</button></div>
+      <div class="q-explain"><b>Cost per item.</b> Cheap retrieval narrows millions to thousands; the rich ranker scores those.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does Thompson sampling do on each round?</div>
+      <div class="q-opts"><button class="q-opt">Always plays the best arm so far</button><button class="q-opt">Plays arms in strict rotation</button><button class="q-opt">Plays a random arm 10% of the time</button><button class="q-opt">Samples a plausible reward rate for each arm from its posterior and plays the arm with the highest sample</button></div>
+      <div class="q-explain"><b>Probability matching.</b> Uncertain arms sometimes produce high samples and get explored; clearly worse arms rarely do.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="forecasting">
+  <div class="section-head">
+    <span class="section-num">E2.3</span>
+    <div><h2>Time-Series Forecasting</h2><p>Tomorrow's demand, next week's traffic, next quarter's capacity.</p></div>
+  </div>
+
+  <p class="lead-p">A time series is a sequence of measurements ordered in time: daily sales, hourly requests, monthly energy use. Forecasting predicts its future values, and it differs from ordinary supervised learning (Phase 1) in one fundamental way: <strong>the order of the data matters</strong>. Observations are correlated with their own past, random shuffling destroys the structure, and every evaluation must respect the arrow of time.</p>
+
+  <h3 id="components">Trend, seasonality and noise</h3>
+  <p>Most business series can be understood as a combination of three components. The <strong>trend</strong> is the long-run direction (growing user base). <strong>Seasonality</strong> is a pattern that repeats with a fixed period: daily (traffic peaks at 11:00), weekly (fewer orders on Sundays), yearly (December retail). The <strong>remainder</strong> is everything else: noise plus one-off events such as outages, promotions and holidays. In an <em>additive</em> decomposition, \( y_t = T_t + S_t + R_t \); when seasonal swings grow with the level of the series (December sales are 30% above average every year, whatever the size of the business), a <em>multiplicative</em> decomposition \( y_t = T_t \times S_t \times R_t \) fits better, which is equivalent to an additive one on the logarithm.</p>
+
+  <h3 id="ts-baselines">Baselines first</h3>
+  <p>As with recommenders, simple baselines are both strong and mandatory: the <strong>naive forecast</strong> (tomorrow equals today), the <strong>seasonal naive forecast</strong> (next Monday equals last Monday) and the <strong>moving average</strong>. For strongly seasonal operational data, seasonal naive is often embarrassingly hard to beat, and it defines the scale of the MASE metric below.</p>
+
+  <h3 id="ets">Exponential smoothing</h3>
+  <p><strong>Simple exponential smoothing</strong> forecasts with a weighted average of all past observations, with weights that decay exponentially into the past. It is written as a recursively updated <em>level</em>:</p>
+  <div class="eq"><span class="eq-label">Simple exponential smoothing</span>
+    $$\ell_t = \alpha\, y_t + (1 - \alpha)\, \ell_{t-1}, \qquad \hat y_{t+h \mid t} = \ell_t$$
+    <dl class="eq-legend">
+      <dt>\( \ell_t \)</dt><dd>the smoothed level after observing \( y_t \)</dd>
+      <dt>\( \alpha \)</dt><dd>smoothing parameter in (0, 1]: high values react quickly to change, low values smooth out noise</dd>
+      <dt>\( h \)</dt><dd>forecast horizon; SES forecasts the same value for every horizon</dd>
+    </dl>
+    <p class="eq-plain">Move your estimate a fraction α of the way toward each new observation.</p>
+  </div>
+  <div class="worked"><div class="w-head">Simple exponential smoothing by hand</div><div class="w-body">
+    <p>Daily orders: 100, 120, 110, 130. \( \alpha = 0.5 \), starting level \( \ell_1 = 100 \).</p>
+    <ol class="w-steps">
+      <li>\( \ell_2 = 0.5 \times 120 + 0.5 \times 100 = 110 \)</li>
+      <li>\( \ell_3 = 0.5 \times 110 + 0.5 \times 110 = 110 \)</li>
+      <li>\( \ell_4 = 0.5 \times 130 + 0.5 \times 110 = 120 \): the forecast for day 5, and for every later day.</li>
+    </ol>
+    <div class="answer">Expanding the recursion shows the weights: the latest observation gets \( \alpha \), the one before \( \alpha(1-\alpha) \), then \( \alpha(1-\alpha)^2 \), and so on, an exponentially fading memory. <strong>Holt's method</strong> adds a second smoothed state for the trend, and <strong>Holt–Winters</strong> adds a third for seasonality, each with its own smoothing parameter, fitted by minimizing one-step-ahead errors. These "ETS" models remain among the most reliable forecasters for business data.</div>
+  </div></div>
+
+  <h3 id="arima">ARIMA in brief</h3>
+  <p>ARIMA models describe a series by its own lagged values and lagged errors. The <strong>AR(p)</strong> part regresses \( y_t \) on \( y_{t-1}, \dots, y_{t-p} \); the <strong>MA(q)</strong> part on the last \( q \) forecast errors; and the <strong>I(d)</strong> part differences the series \( d \) times (\( y_t - y_{t-1} \)) to remove trends and make it <em>stationary</em> (statistical properties that don't change over time), which the AR and MA parts assume. Seasonal ARIMA adds the same terms at the seasonal lag. ARIMA and ETS are complementary classical families; well-tested implementations with automatic order selection (for example in the R <code>forecast</code> package and Python's <code>statsmodels</code> and <code>statsforecast</code>) make them easy baselines.</p>
+
+  <h3 id="ml-forecasting">Forecasting with machine learning</h3>
+  <p>Classical models forecast one series at a time. Businesses often have thousands of related series (sales per product per store), and the most successful approach in recent forecasting competitions, such as the M5 competition on Walmart sales (2020), was to train <strong>one global gradient-boosted model</strong> (Phase 2) across all series, turning forecasting into tabular regression with engineered features:</p>
+  <ul>
+    <li><strong>Lag features:</strong> the value 1, 7 and 28 days ago (only lags available at prediction time: to forecast 14 days ahead, the most recent usable lag is 14 days old).</li>
+    <li><strong>Rolling statistics:</strong> mean and standard deviation over the last 7 and 28 days, computed from data before the forecast origin.</li>
+    <li><strong>Calendar features:</strong> day of week, month, holidays, paydays, encoded cyclically where appropriate (Phase 1).</li>
+    <li><strong>Known future covariates:</strong> planned promotions, prices, scheduled events.</li>
+    <li><strong>Series identifiers and attributes:</strong> product category, store size, so the model shares strength across related series.</li>
+  </ul>
+  <p>Deep learning forecasters (DeepAR, N-BEATS, Temporal Fusion Transformer) and, more recently, pre-trained <strong>time-series foundation models</strong> (such as Google's TimesFM and Amazon's Chronos, which tokenize values much as LLMs tokenize text) are useful when there are many series or little history per series. None is universally best: always compare against seasonal naive and ETS on a proper backtest.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Forecasting Lab: baselines, smoothing and Holt–Winters</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-forecast"></div>
+  </div>
+
+  <h3 id="backtesting">Backtesting and forecast metrics</h3>
+  <p>A forecast is evaluated by pretending to stand at past points in time. <strong>Rolling-origin backtesting</strong> picks several forecast origins; at each, the model is trained only on data before the origin and evaluated on the following horizon. Averaging over origins gives a reliable estimate and shows whether accuracy degrades at certain times of year. Using any information from after the origin, including for feature scaling or hyperparameter tuning, is leakage (Phase 1), and in forecasting it is very easy to commit by accident.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Metric</th><th>Definition</th><th>Watch out for</th></tr></thead>
+    <tbody>
+      <tr><td><strong>MAE</strong></td><td>mean \( |y - \hat y| \)</td><td>In the series' units; can't compare across series of different scale</td></tr>
+      <tr><td><strong>RMSE</strong></td><td>\( \sqrt{\text{mean}(y - \hat y)^2} \)</td><td>Penalizes large errors more (Phase 1)</td></tr>
+      <tr><td><strong>MAPE</strong></td><td>mean \( |y - \hat y| / |y| \)</td><td>Explodes when actual values are near zero; penalizes over-forecasts more than under-forecasts</td></tr>
+      <tr><td><strong>MASE</strong></td><td>MAE divided by the in-sample MAE of the seasonal naive forecast</td><td>Scale-free and robust; below 1 means you beat seasonal naive</td></tr>
+      <tr><td><strong>Pinball loss</strong></td><td>Quantile loss for interval forecasts (below)</td><td>Evaluates uncertainty, not just the central forecast</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">How MAPE misleads</div><div class="w-body">
+    <p>Two days: actual sales 2 and 100; forecasts 4 and 98.</p>
+    <ol class="w-steps">
+      <li><strong>Absolute errors:</strong> 2 and 2. MAE = 2.</li>
+      <li><strong>Percentage errors:</strong> 100% and 2%. MAPE = 51%.</li>
+    </ol>
+    <div class="answer">MAPE says the forecast is terrible because of a 2-unit miss on a tiny day. For intermittent or low-volume series (spare parts, niche products), MAPE is unusable; use MAE, weighted MAPE (total absolute error divided by total actuals) or MASE, and choose the metric that matches the cost of errors in the business decision.</div>
+  </div></div>
+
+  <h4>Forecasting uncertainty: quantiles and the pinball loss</h4>
+  <p>Decisions usually need a range, not a single number: a warehouse stocks to the 90th percentile of demand so it runs out only one day in ten. A quantile forecast \( \hat q_\tau \) for quantile \( \tau \) is trained and evaluated with the <strong>pinball loss</strong>:</p>
+  <div class="eq"><span class="eq-label">Pinball (quantile) loss</span>
+    $$L_\tau(y, \hat q) = \begin{cases} \tau\,(y - \hat q) & y \ge \hat q \\ (1 - \tau)\,(\hat q - y) & y &lt; \hat q \end{cases}$$
+    <p class="eq-plain">For the 90th percentile, under-forecasting costs nine times as much as over-forecasting, so the best forecast sits where demand exceeds it only 10% of the time.</p>
+  </div>
+  <p>Example: with \( \tau = 0.9 \) and actual demand 100, a forecast of 90 costs \( 0.9 \times 10 = 9 \), while a forecast of 110 costs \( 0.1 \times 10 = 1 \). Gradient-boosting libraries support this loss directly, so one model per quantile (or one multi-quantile model) produces prediction intervals.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E2.3</span>
+    <ol>
+      <li>Continue the SES example with \( \alpha = 0.5 \): day 5's actual value is 100. What is the new forecast?</li>
+      <li>You must forecast 7 days ahead. Can you use "sales 1 day ago" as a feature? What lag features can you use?</li>
+      <li>For \( \tau = 0.8 \) and actual 50, compute the pinball loss of forecasts 40 and 60.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \ell_5 = 0.5 \times 100 + 0.5 \times 120 = 110 \).</p>
+      <p><b>2.</b> Not for the day-7 forecast: at the forecast origin, yesterday's sales relative to the target day (6 days after the origin) aren't known yet. Use lags of at least 7 days (7, 14, 28) and rolling statistics ending at the origin, or train separate models per horizon, each with the lags it legitimately has.</p>
+      <p><b>3.</b> Forecast 40 (under): \( 0.8 \times 10 = 8 \). Forecast 60 (over): \( 0.2 \times 10 = 2 \).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Forecasting">
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can't you evaluate a forecaster with random k-fold cross-validation?</div>
+      <div class="q-opts"><button class="q-opt">Random folds put future observations in training and past ones in testing, leaking information the forecaster wouldn't have</button><button class="q-opt">Time series are too short</button><button class="q-opt">k-fold only works for classification</button><button class="q-opt">It's too slow</button></div>
+      <div class="q-explain"><b>The arrow of time.</b> Use rolling-origin backtests that train only on the past of each origin.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What does a MASE below 1 tell you?</div>
+      <div class="q-opts"><button class="q-opt">The forecast is perfect</button><button class="q-opt">Errors are below 1 unit</button><button class="q-opt">The forecast beats the seasonal naive baseline's in-sample error</button><button class="q-opt">MAPE is below 1%</button></div>
+      <div class="q-explain"><b>Relative to a baseline.</b> MASE scales errors by a naive forecast's error, making it comparable across series.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="anomaly-ops">
+  <div class="section-head">
+    <span class="section-num">E2.4</span>
+    <div><h2>Anomaly Detection &amp; Operating These Systems</h2><p>Finding the spike that matters, and keeping features honest in production.</p></div>
+  </div>
+
+  <h3 id="metric-anomalies">Anomaly detection on operational metrics</h3>
+  <p>Phase 2 introduced anomaly detection on tabular data with Isolation Forest. For time series such as request rates, error counts, order volumes and payment declines, the dominant approach is to <strong>forecast what should happen and flag large deviations</strong>: an anomaly is a value outside its prediction interval. Seasonality is the crux. Traffic at 03:00 is normally a tenth of traffic at 11:00, so a static threshold either misses night-time outages or fires every morning.</p>
+  <ol class="steps">
+    <li><strong>Remove the expected pattern</strong>Subtract a seasonal baseline (the value at the same time last week, a seasonal decomposition, or a forecast), leaving residuals.</li>
+    <li><strong>Score the residual robustly</strong>Divide by a robust spread estimate: the median absolute deviation (MAD) scaled by 1.4826 approximates the standard deviation for normal data, but isn't inflated by the outliers you're trying to find.</li>
+    <li><strong>Threshold and debounce</strong>Flag residual scores beyond a threshold, and require persistence (for example 3 of the last 5 points) before alerting, to avoid flapping on single noisy points.</li>
+  </ol>
+
+  <div class="worked"><div class="w-head">Alert fatigue is a numbers problem</div><div class="w-body">
+    <p>A platform monitors 1,000 metrics, each checked every minute (1,440 checks a day). With a perfectly calibrated detector, the false-positive probability per check is \( p \).</p>
+    <ol class="w-steps">
+      <li><strong>At \( p = 0.001 \):</strong> \( 1{,}000 \times 1{,}440 \times 0.001 = 1{,}440 \) false alarms per day.</li>
+      <li><strong>A 3-sigma rule</strong> on normally distributed residuals has a two-sided \( p \approx 0.0027 \): about 3,900 false alarms per day.</li>
+      <li><strong>Debouncing</strong> (requiring several consecutive anomalous points) and alerting on <em>aggregates</em> (error rate per service, not per endpoint) reduce this by orders of magnitude, at the cost of slower detection.</li>
+    </ol>
+    <div class="answer">With many series and frequent checks, even a rare false-positive rate produces a constant stream of noise, and people stop reading alerts. This is the multiple-comparisons problem in operational form. Alert on symptoms that matter to users (Phase 13's SLOs), use anomaly detection to enrich dashboards and investigations, and measure precision: what fraction of alerts led to action?</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🚨</span><h4>Anomaly Detector Lab: static thresholds vs. seasonal residuals</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-anomaly"></div>
+  </div>
+
+  <h3 id="feature-stores">Features in production: point-in-time correctness and skew</h3>
+  <p>Recommenders, rankers and forecasters all live on aggregate features: "purchases in the last 30 days", "click-through rate of this item over the last hour", "average demand on the last four Mondays". Two failure modes dominate production incidents in these systems.</p>
+  <p><strong>Point-in-time leakage.</strong> Training rows must be built with feature values <em>as they were at the moment of each historical event</em>. Joining today's feature table onto last year's events quietly gives the model information from the future (a customer's "number of complaints" includes complaints made after the purchase being predicted), producing great offline metrics and a disappointing launch.</p>
+  <div class="worked"><div class="w-head">A leak hiding in a join</div><div class="w-body">
+    <p>A churn model's training data has one row per customer per month, with the label "churned in the next 30 days". The feature "support tickets in the last 90 days" is joined from a table refreshed nightly.</p>
+    <ol class="w-steps">
+      <li><strong>The bug:</strong> the join uses the <em>current</em> value of the feature for every historical row. For a customer who churned last March, it counts tickets filed in April, when they were complaining on the way out.</li>
+      <li><strong>The symptom:</strong> offline AUC of 0.94, online performance barely better than the old rules.</li>
+      <li><strong>The fix:</strong> store feature values with timestamps and join each training row to the latest value <em>at or before</em> its row timestamp (an "as-of" join). Feature stores such as Feast, Tecton and the feature stores of cloud ML platforms provide this as a core operation.</li>
+    </ol>
+    <div class="answer">Whenever an offline metric looks too good, look for time: is any feature, any normalization statistic or any label definition using information from after the prediction moment?</div>
+  </div></div>
+  <p><strong>Training–serving skew.</strong> The same feature computed by two different code paths, a batch SQL job for training and a streaming service for serving, will drift apart: different time windows, different handling of nulls, time-zone bugs. The model then sees inputs at serving time that differ systematically from training. Feature stores address this by defining each feature once and materializing it to both an offline store (for training, with history) and an online store (a low-latency key-value store for serving). In a Kafka-based architecture (Phase 13), streaming features are often computed by Kafka Streams or Flink jobs that write to the online store, with the same definitions backfilled for training.</p>
+
+  <h3 id="retraining">Retraining and monitoring</h3>
+  <p>Recommenders and forecasters decay quickly: new items appear daily, tastes shift, and a pandemic or a competitor's launch can change demand patterns overnight. Typical practice is to retrain on a schedule (daily for recommenders' embeddings, weekly for rankers and forecasters), update fast-moving features continuously, and monitor input drift (Phase 13's PSI), prediction distributions, online business metrics and forecast error by segment. Keep the previous model ready for rollback, and gate each retrained model on a backtest or offline evaluation against the current one, the same release discipline as Phase 13 applies to prompts.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E2.4</span>
+    <ol>
+      <li>Residuals from a seasonal baseline have median 0 and median absolute deviation 40. What robust z-score does a residual of 250 get, and is it anomalous at a threshold of 5?</li>
+      <li>You monitor 200 metrics every 5 minutes with a false-positive probability of 0.002 per check. How many false alarms per day?</li>
+      <li>Name the training–serving skew risk in this design: the training pipeline computes "orders in the last 7 days" in UTC from a data warehouse; the online service computes it in the customer's local time zone from a cache.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Robust standard deviation \( 1.4826 \times 40 \approx 59.3 \); z \( = 250/59.3 \approx 4.2 \): below 5, so not flagged at that threshold.</p>
+      <p><b>2.</b> 288 checks per metric per day: \( 200 \times 288 \times 0.002 \approx 115 \) false alarms per day.</p>
+      <p><b>3.</b> The two windows cover different 7-day periods (UTC versus local midnight), and the cache may be stale or computed with different rules, so the same customer gets different feature values in training and serving. Define the feature once, with an explicit time zone and window, and serve the same computation to both paths.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Anomalies & operations">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why is a static threshold a poor anomaly detector for website traffic?</div>
+      <div class="q-opts"><button class="q-opt">Thresholds are too slow to compute</button><button class="q-opt">Traffic is strongly seasonal, so one threshold misses off-peak drops and fires on normal peaks</button><button class="q-opt">Traffic can't be negative</button><button class="q-opt">Static thresholds can't be stored</button></div>
+      <div class="q-explain"><b>Seasonality.</b> Compare against what's expected at that time, then threshold the residual.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does a point-in-time ("as-of") join guarantee?</div>
+      <div class="q-opts"><button class="q-opt">Each training row only sees feature values that existed at its timestamp</button><button class="q-opt">Features are always fresh</button><button class="q-opt">Training is faster</button><button class="q-opt">Online and offline stores use the same database</button></div>
+      <div class="q-explain"><b>No future information.</b> It prevents leakage from features computed after the event being predicted.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A rating matrix has 50,000 users, 8,000 items and 2 million observed ratings. What is its density? How many parameters does a 32-factor biased matrix factorization have?</li>
+      <li><span class="lvl e">warm-up</span>Seasonal naive with a weekly period: last week's Monday–Sunday sales were 120, 130, 125, 140, 160, 90, 80. What is the forecast for next Thursday?</li>
+      <li><span class="lvl m">core</span>Compute one SGD step for biased matrix factorization: \( \mu = 3.0 \), \( b_u = 0 \), \( b_i = 0.5 \), \( \mathbf{p}_u = (1, 0) \), \( \mathbf{q}_i = (0.5, 1) \), actual rating 3, \( \eta = 0.1 \), \( \lambda = 0 \).</li>
+      <li><span class="lvl m">core</span>Run SES with \( \alpha = 0.3 \) on 50, 60, 55, 70, starting from \( \ell_1 = 50 \). What is the forecast for the next period?</li>
+      <li><span class="lvl m">core</span>A detector checks 500 metrics every minute. You can tolerate 5 false alarms a day. What per-check false-positive rate do you need, and roughly what z-threshold does that correspond to for normally distributed residuals (two-sided)?</li>
+      <li><span class="lvl h">challenge</span>Design a "recommended for you" module for a B2B spare-parts e-commerce site in Java/Spring: 300,000 parts, 20,000 business customers who reorder periodically, many new parts every month. Cover candidate generation, ranking features, cold start, evaluation and the serving architecture.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Density \( 2\times10^6/(5\times10^4 \times 8\times10^3) = 2\times10^6/4\times10^8 = 0.5\% \). Parameters: \( (50{,}000 + 8{,}000) \times 32 = 1{,}856{,}000 \) factors plus 58,000 biases plus 1: about 1.91 million, roughly one parameter per observed rating, which is why regularization matters.</p>
+      <p><b>2.</b> 140 (last Thursday's value).</p>
+      <p><b>3.</b> Prediction \( 3.0 + 0 + 0.5 + 0.5 = 4.0 \); error \( -1 \). \( b_u \leftarrow 0 + 0.1(-1) = -0.1 \); \( b_i \leftarrow 0.5 - 0.1 = 0.4 \); \( \mathbf{p}_u \leftarrow (1, 0) + 0.1(-1)(0.5, 1) = (0.95, -0.1) \); \( \mathbf{q}_i \leftarrow (0.5, 1) + 0.1(-1)(1, 0) = (0.4, 1) \). The new prediction is \( 3.0 - 0.1 + 0.4 + (0.38 - 0.1) = 3.58 \), closer to 3.</p>
+      <p><b>4.</b> \( \ell_2 = 0.3 \times 60 + 0.7 \times 50 = 53 \); \( \ell_3 = 0.3 \times 55 + 0.7 \times 53 = 53.6 \); \( \ell_4 = 0.3 \times 70 + 0.7 \times 53.6 = 58.52 \). Forecast 58.52: with a low α, the jump to 70 moves the forecast only partway.</p>
+      <p><b>5.</b> Checks per day: \( 500 \times 1{,}440 = 720{,}000 \). Required rate \( 5/720{,}000 \approx 7\times10^{-6} \). A two-sided normal tail of \( 7\times10^{-6} \) corresponds to \( |z| \approx 4.5 \). Real residuals have heavier tails than the normal distribution, so in practice combine a high threshold with debouncing and aggregation.</p>
+      <p><b>6.</b> One strong design: B2B reorders are highly predictable, so the strongest candidate source is each customer's own purchase history with a <em>replenishment</em> model (predict when each part is due again from past intervals); add item-item co-purchase candidates ("bought with"), category popularity among similar customers (by industry and fleet), and content similarity from part attributes and descriptions (embeddings, Phase 8) to cover new parts. Rank with a gradient-boosted model on features such as days since last purchase versus typical interval, quantity patterns, customer–category affinity, price tier and stock availability, trained on next-30-day purchases with point-in-time features. Cold start: new customers get industry and region popularity; new parts get attribute-based similarity and controlled exposure. Evaluate offline with recall@k on next purchases using a time split, then A/B test on revenue per customer and reorder rate. Serving: candidates and features precomputed nightly into Redis or the online feature store, a Spring Boot service that fetches and ranks within 50 ms (the GBDT can run in-process through a Java runtime for the model format, or behind a small model server), with Kafka events updating recency features in near real time.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Matrix Factorization Techniques for Recommender Systems</span><span class="rl-meta">Koren, Bell &amp; Volinsky · IEEE Computer, 2009</span><span class="rl-why">The Netflix Prize lessons in eight readable pages.</span></li>
+    <li><span class="rl-title">Collaborative Filtering for Implicit Feedback Datasets</span><span class="rl-meta">Hu, Koren &amp; Volinsky · ICDM, 2008</span><span class="rl-why">Confidence-weighted factorization for clicks and purchases.</span></li>
+    <li><span class="rl-title">Deep Neural Networks for YouTube Recommendations</span><span class="rl-meta">Covington, Adams &amp; Sargin · RecSys, 2016</span><span class="rl-why">The two-stage candidate generation and ranking architecture, from the inside.</span></li>
+    <li><span class="rl-title">Sampling-Bias-Corrected Neural Modeling for Large Corpus Item Recommendations</span><span class="rl-meta">Yi et al. · RecSys, 2019</span><span class="rl-why">Two-tower retrieval with in-batch negatives and the logQ correction.</span></li>
+    <li><span class="rl-title">Bandit Algorithms</span><span class="rl-meta">Lattimore &amp; Szepesvári · Cambridge University Press, 2020 (free)</span><span class="rl-why">The rigorous reference on exploration.</span></li>
+    <li><span class="rl-title">Forecasting: Principles and Practice</span><span class="rl-meta">Hyndman &amp; Athanasopoulos · 3rd ed. (free online)</span><span class="rl-why">The best practical forecasting textbook: decomposition, ETS, ARIMA, evaluation.</span></li>
+    <li><span class="rl-title">The M5 Accuracy Competition: Results, Findings and Conclusions</span><span class="rl-meta">Makridakis, Spiliotis &amp; Assimakopoulos · International Journal of Forecasting, 2022</span><span class="rl-why">What actually won on real retail data, and why.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The industrial ML that quietly runs the world.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Implicit feedback">Clicks, views, purchases: plentiful but ambiguous. Unobserved usually means unseen, not disliked.</div>
+    <div class="flash" data-front="Item-item CF">Predict a rating as a similarity-weighted average of the user's ratings of similar items.</div>
+    <div class="flash" data-front="Matrix factorization">r̂ = μ + b_u + b_i + p_u·q_i, fitted on observed entries with L2 regularization (SGD or ALS).</div>
+    <div class="flash" data-front="Two-tower">User and item encoders; dot-product score; item vectors indexed for ANN retrieval.</div>
+    <div class="flash" data-front="Funnel">Millions → thousands (retrieval) → hundreds (ranking) → tens (re-ranking with rules and diversity).</div>
+    <div class="flash" data-front="Offline vs online">Offline metrics only see what the old system showed; A/B tests decide.</div>
+    <div class="flash" data-front="Thompson sampling">Sample each arm's rate from its posterior; play the best sample. Efficient exploration.</div>
+    <div class="flash" data-front="SES">ℓ_t = α·y_t + (1−α)·ℓ_{t−1}. Holt adds trend; Holt–Winters adds seasonality.</div>
+    <div class="flash" data-front="Global GBDT forecaster">One model over many series with lags, rolling stats, calendar and known covariates.</div>
+    <div class="flash" data-front="Backtesting">Rolling origins; train only on the past of each origin.</div>
+    <div class="flash" data-front="MAPE vs MASE">MAPE explodes near zero; MASE scales by the seasonal-naive error and is comparable across series.</div>
+    <div class="flash" data-front="Point-in-time join">Each training row gets feature values as of its own timestamp, never later.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Train a matrix factorization model on the MovieLens 100K dataset with a time-based split, and compare recall@10 against popularity.</li>
+      <li>Forecast a public daily series (for example website traffic or electricity load) with seasonal naive, ETS and a LightGBM model with lag features, using a 5-origin backtest and MASE.</li>
+      <li>Add a seasonal-residual anomaly detector to one of your own service metrics, and count its alerts per week before letting it page anyone.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-02.js"></script>
+</body>
+</html>

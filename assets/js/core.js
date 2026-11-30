@@ -41,7 +41,7 @@
       blurb: "Model serving, Docker & Kubernetes, CI/CD for AI, observability, caching, cost control and Kafka-driven pipelines." },
     { id: 14, label: "E1", elective: true, file: "elective-01-multimodal.html", title: "Multimodal & Generative Media", short: "Multimodal", rgb: "244,114,182", icon: "🖼️", ready: true, sections: 4,
       blurb: "How images, documents and audio become tokens; vision-language models, speech recognition and synthesis, image generation, and building multimodal applications." },
-    { id: 15, label: "E2", elective: true, file: "elective-02-applied-ml.html", title: "Recommenders & Forecasting", short: "Applied ML", rgb: "129,140,248", icon: "📈", ready: false, sections: 4,
+    { id: 15, label: "E2", elective: true, file: "elective-02-applied-ml.html", title: "Recommenders & Forecasting", short: "Applied ML", rgb: "129,140,248", icon: "📈", ready: true, sections: 4,
       blurb: "The workhorses of industrial ML beyond LLMs: recommender systems, ranking, time-series forecasting and anomaly detection in production." },
     { id: 16, label: "E3", elective: true, file: "elective-03-ai-product.html", title: "AI Product & Strategy", short: "AI Product", rgb: "250,204,21", icon: "🧭", ready: false, sections: 4,
       blurb: "Choosing problems worth solving with AI, build vs. buy, estimating value and cost, designing for errors and oversight, and governance." }
