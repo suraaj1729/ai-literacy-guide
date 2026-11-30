@@ -207,6 +207,20 @@ print(next(b.text for b in response.content if b.type == "text"))</code></pre>
   <p>A microphone measures air pressure many times per second. Speech systems typically use <strong>16,000 samples per second</strong> (16 kHz), enough to capture the frequencies that matter for speech, so 30 seconds of audio is 480,000 numbers. Raw samples are hard to learn from directly, so most systems first compute a <strong>spectrogram</strong>: chop the signal into short overlapping windows (say 25 ms, moving 10 ms at a time), and for each window measure how much energy is present at each frequency with a Fourier transform. The result is an image-like grid: time along one axis, frequency along the other.</p>
   <p>Speech systems further warp the frequency axis onto the <strong>mel scale</strong>, which spaces frequencies the way human hearing perceives pitch (fine resolution at low frequencies, coarse at high ones), and take the logarithm of the energies, since loudness perception is roughly logarithmic. A <strong>log-mel spectrogram</strong> with 80 mel bands and a 10 ms hop turns each second of audio into a 100 × 80 grid, a compact, perceptually meaningful input.</p>
 
+  <details class="deep"><summary>The spectrogram, computed: Fourier transforms and the mel scale</summary><div class="deep-body">
+    <p>For one window of \( N \) samples \( x_0, \dots, x_{N-1} \), the <strong>discrete Fourier transform</strong> measures how strongly each frequency is present:</p>
+    <div class="eq"><span class="eq-label">Discrete Fourier transform of one window</span>
+      $$X_k = \sum_{n=0}^{N-1} x_n\, e^{-2\pi i\, k n / N}, \qquad f_k = \frac{k}{N} f_s, \qquad k = 0, 1, \dots, N/2$$
+      <dl class="eq-legend">
+        <dt>\( X_k \)</dt><dd>a complex number; its squared magnitude \( |X_k|^2 \) is the energy at frequency \( f_k \)</dd>
+        <dt>\( f_s \)</dt><dd>the sampling rate, for example 16,000 Hz</dd>
+      </dl>
+      <p class="eq-plain">Correlate the window with a sine and cosine wave at each frequency; a large correlation means that frequency is present.</p>
+    </div>
+    <p>With a 25 ms window at 16 kHz, \( N = 400 \), so frequency bins are spaced \( 16{,}000/400 = 40 \) Hz apart, up to 8,000 Hz (half the sampling rate, the Nyquist limit). Shorter windows give better time resolution and worse frequency resolution, and vice versa; 20–30 ms is the classic compromise for speech, because speech sounds change on that timescale. Each window is multiplied by a smooth taper (such as a Hann window) before the transform, to avoid artifacts at its edges.</p>
+    <p>The <strong>mel scale</strong> models perceived pitch. A common formula is \( m = 2595 \log_{10}(1 + f/700) \): 500 Hz maps to about 607 mel, 1,000 Hz to 1,000 mel, 2,000 Hz to 1,521, 4,000 Hz to 2,146 and 8,000 Hz to 2,840. Doubling the frequency from 4 to 8 kHz adds fewer mels than going from 500 Hz to 1 kHz did. Placing 80 triangular filters evenly on this scale therefore puts most of them in the low frequencies where speech carries the most information, and summarizes the 201 linear frequency bins into 80 perceptually meaningful bands.</p>
+  </div></details>
+
   <h3 id="asr">Speech recognition: how Whisper-style models work</h3>
   <p>OpenAI's <strong>Whisper</strong> (Radford et al., 2022) is the best-known open example, and its design is an encoder–decoder transformer, exactly the seq2seq structure of Phase 4, applied to audio:</p>
   <ol class="steps">
@@ -342,6 +356,17 @@ for chunk in result["chunks"]:
     <div class="demo-body" id="demo-cfg"></div>
   </div>
 
+  <details class="deep"><summary>Why guidance works: the training objective, the score, and Bayes' rule</summary><div class="deep-body">
+    <p><strong>Training.</strong> With a noise schedule \( \bar\alpha_t \) that falls from 1 to near 0, a noisy version of a training image \( \mathbf{x}_0 \) at step \( t \) is \( \mathbf{x}_t = \sqrt{\bar\alpha_t}\,\mathbf{x}_0 + \sqrt{1 - \bar\alpha_t}\,\boldsymbol\epsilon \) with \( \boldsymbol\epsilon \sim \mathcal{N}(0, I) \). The network is trained with the simple loss \( \lVert \boldsymbol\epsilon - \epsilon_\theta(\mathbf{x}_t, t) \rVert^2 \): look at the noisy image and guess the noise. Because any noise level can be sampled directly from this formula, training needs no simulation of the chain; each step is one random image, one random \( t \), one random noise draw.</p>
+    <p><strong>The score.</strong> For this Gaussian corruption, the best possible noise prediction is directly related to the gradient of the log-density of noisy images: \( \nabla_{\mathbf{x}_t} \log p(\mathbf{x}_t) = -\,\epsilon(\mathbf{x}_t, t)/\sqrt{1 - \bar\alpha_t} \). Removing predicted noise is the same as moving uphill on the data's probability, which is why diffusion sampling can be read as gradient ascent with noise (Langevin dynamics), exactly what the demo below simulates.</p>
+    <p><strong>Guidance from Bayes' rule.</strong> Bayes' rule (Phase 0) gives \( p(\mathbf{x} \mid c) \propto p(\mathbf{x})\, p(c \mid \mathbf{x}) \), so in terms of scores, \( \nabla \log p(\mathbf{x} \mid c) = \nabla \log p(\mathbf{x}) + \nabla \log p(c \mid \mathbf{x}) \). The second term is the gradient of a classifier: "which direction makes this look more like a \( c \)?" Classifier-free guidance scales that term by \( w \):</p>
+    <div class="eq"><span class="eq-label">What guidance samples from</span>
+      $$\nabla \log p(\mathbf{x}) + w\,\nabla \log p(c \mid \mathbf{x}) \;=\; \nabla \log\Big[p(\mathbf{x})\, p(c \mid \mathbf{x})^{w}\Big] \;\propto\; \nabla \log\Big[p(\mathbf{x} \mid c)\; p(c \mid \mathbf{x})^{\,w-1}\Big]$$
+      <p class="eq-plain">Sample from the class, but reweighted toward images that an implicit classifier is most confident are the class.</p>
+    </div>
+    <p>The "classifier-free" part is that \( \nabla \log p(c \mid \mathbf{x}) \) is never computed by a separate classifier: it's the difference between the conditional and unconditional predictions of the same network, which is exactly the bracket in the guidance equation. For \( w > 1 \), the factor \( p(c \mid \mathbf{x})^{w-1} \) suppresses ambiguous samples, those that could also belong to another class, and favors prototypical ones. That is why strong guidance improves prompt adherence and reduces diversity, and why, in the demo, guidance pushes samples away from the regions where clusters overlap.</p>
+  </div></details>
+
   <h3 id="gen-practice">Controlling generation in practice</h3>
   <div class="table-wrap"><table>
     <thead><tr><th>Technique</th><th>What it does</th></tr></thead>
@@ -437,6 +462,16 @@ image.save("datacenter.png")</code></pre>
     <li><strong>Shared-space embeddings.</strong> Embed images with a CLIP-like multimodal embedding model, and embed text queries with its text encoder, so a query vector can be compared directly with image vectors. Good for "find photos of damaged packaging"; weaker for reading fine text.</li>
     <li><strong>Page-image retrieval.</strong> Treat each document page as an image and retrieve pages directly. ColPali (Faysse et al., 2024) embeds each page into many patch-level vectors and scores pages against query tokens with late interaction (comparing every query token with every patch and summing the best matches), which retrieves visually rich pages such as tables and charts well without a separate OCR step, at the cost of storing many vectors per page.</li>
   </ul>
+  <div class="worked"><div class="w-head">Late-interaction scoring, by hand</div><div class="w-body">
+    <p>A ColPali-style system scores a page against a query with <strong>MaxSim</strong>: for each query-token vector, find its best-matching patch vector on the page, and add up those best matches: \( \text{score}(q, d) = \sum_i \max_j \mathbf{q}_i \cdot \mathbf{d}_j \).</p>
+    <ol class="w-steps">
+      <li><strong>Query</strong> "revenue table" has two token vectors, \( \mathbf{q}_1 = (1, 0) \) ("revenue") and \( \mathbf{q}_2 = (0, 1) \) ("table") (two dimensions, for illustration).</li>
+      <li><strong>Page A</strong> has three patch vectors: \( (0.9, 0.1) \), \( (0.2, 0.3) \), \( (0.1, 0.8) \). Best match for \( \mathbf{q}_1 \): 0.9; for \( \mathbf{q}_2 \): 0.8. Score <strong>1.7</strong>.</li>
+      <li><strong>Page B</strong> has patches \( (0.5, 0.5) \), \( (0.4, 0.4) \), \( (0.3, 0.2) \), all vaguely related to both words. Best matches 0.5 and 0.5. Score <strong>1.0</strong>.</li>
+    </ol>
+    <div class="answer">Page A wins because it has one region strongly about revenue and another strongly about a table; a single averaged page vector could not express that. Late interaction keeps fine-grained matches, at the cost of storing hundreds of vectors per page instead of one, which is why such systems compress the vectors and use a cheap first-stage retriever before MaxSim re-scoring.</div>
+  </div></div>
+
   <p>Whichever you choose, generation then sends the retrieved images or pages to a vision-capable model together with the question, so the answer can be grounded in the actual figure or table, with a citation to the page.</p>
 
   <h3 id="mm-eval">Evaluating multimodal systems</h3>
