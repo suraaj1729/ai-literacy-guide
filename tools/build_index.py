@@ -77,7 +77,7 @@ def cards_for(path, phase_id):
 
 
 def main():
-    pages = [("index.html", "index.html"), ("map.html", "map.html"), ("glossary.html", "glossary.html"), ("cheatsheet.html", "cheatsheet.html")]
+    pages = [("index.html", "index.html"), ("map.html", "map.html"), ("glossary.html", "glossary.html"), ("cheatsheet.html", "cheatsheet.html"), ("changes.html", "changes.html")]
     phase_files = sorted(f for f in os.listdir(os.path.join(ROOT, "phases")) if f.endswith(".html"))
     pages += [(os.path.join("phases", f), "phases/" + f) for f in phase_files]
     index, cards = [], []

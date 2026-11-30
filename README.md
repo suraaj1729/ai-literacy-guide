@@ -27,12 +27,16 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | 11 | Fine-tuning: LoRA and QLoRA |
 | 12 | Evaluation, safety and security |
 | 13 | LLMOps: serving, deployment, observability and cost |
+| E1 | Elective: multimodal and generative media (vision, speech, image generation) |
+| E2 | Elective: recommender systems and time-series forecasting |
+| E3 | Elective: AI product and strategy |
 
 ## Structure
 
 ```
 index.html          course hub and progress map
 glossary.html       searchable glossary
+changes.html        changelog and the register of time-sensitive facts
 map.html            Map of AI: the whole field and what this guide covers
 cheatsheet.html     decisions, metrics, formulas, defaults
 review.html         spaced-repetition review of all flashcards
@@ -52,6 +56,7 @@ The site has no build step for reading, but two data files are generated from th
 ```
 python tools/build_index.py   # rebuilds the search index and the flashcard deck
 python tools/check_links.py   # verifies every internal link and anchor
+python tools/check_facts.py   # lists where each time-sensitive fact is used; stamps "facts as of" dates
 ```
 
 Prices, model names and API details reflect late 2026 and will change; check provider documentation before relying on them.

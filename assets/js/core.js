@@ -289,7 +289,7 @@
   function buildFooter() {
     var f = el("footer", { class: "og-footer" },
       '<div class="quote">"All we have to decide is what to learn with the time that is given to us."</div>' +
-      '<div>The One Guide · AI Literacy Roadmap for Software Engineers · Press <kbd>T</kbd> to toggle theme' +
+      '<div>The One Guide · AI Literacy Roadmap for Software Engineers · <a href="' + (ROOT === "." ? "" : "../") + 'changes.html">What\'s changed</a> · Press <kbd>T</kbd> to toggle theme' +
       (PHASE ? ', <kbd>[</kbd> / <kbd>]</kbd> for previous / next phase' : "") + "</div>");
     body.appendChild(f);
   }
@@ -356,8 +356,8 @@
     });
     toc.innerHTML = '<div class="toc-title">On this page</div>';
     toc.appendChild(ol);
-    tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>Phase progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
-    toc.appendChild(tocProgressEl);
+    if (PHASE) tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>Phase progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
+    if (tocProgressEl) toc.appendChild(tocProgressEl);
     paintTocProgress();
 
     // Scrollspy
@@ -647,6 +647,12 @@
       body.style.setProperty("--phase", "rgb(" + PHASE.rgb + ")");
     }
     buildHeader();
+    var asof = body.getAttribute("data-asof"), meta = $(".phase-meta");
+    if (asof && meta) {
+      var mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][parseInt(asof.slice(5, 7), 10) - 1] || "";
+      meta.appendChild(el("a", { class: "meta-chip", href: (ROOT === "." ? "" : "../") + "changes.html#facts", title: "Prices, model names and other time-sensitive facts on this page were checked at this date. See what's changed." },
+        "🗓️ Facts as of <b>" + mo + " " + asof.slice(0, 4) + "</b>"));
+    }
     initCode();
     initTabs();
     initQuizzes();
