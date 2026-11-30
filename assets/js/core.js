@@ -101,6 +101,7 @@
   var ICONS = {
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
     book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/><path d="M9 7h7M9 11h5"/></svg>',
+    map: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg>',
     sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
     up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>'
@@ -134,12 +135,17 @@
     });
     var actions = el("div", { class: "og-actions" });
     var onGlossary = /glossary\.html$/i.test(location.pathname);
-    if (ROOT !== "." || onGlossary) {
+    var onMap = /map\.html$/i.test(location.pathname);
+    var up = ROOT === "." ? "" : "../";
+    if (ROOT !== "." || onGlossary || onMap) {
       var home = el("a", { class: "og-icon-btn", href: homeHref(), title: "Home", "aria-label": "Home" }, ICONS.home);
       actions.appendChild(home);
     }
+    if (!onMap) {
+      actions.appendChild(el("a", { class: "og-icon-btn", href: up + "map.html", title: "Map of AI (M)", "aria-label": "Map of AI" }, ICONS.map));
+    }
     if (!onGlossary) {
-      var gloss = el("a", { class: "og-icon-btn", href: (ROOT === "." ? "" : "../") + "glossary.html", title: "Glossary (G)", "aria-label": "Glossary" }, ICONS.book);
+      var gloss = el("a", { class: "og-icon-btn", href: up + "glossary.html", title: "Glossary (G)", "aria-label": "Glossary" }, ICONS.book);
       actions.appendChild(gloss);
     }
     var themeBtn = el("button", { class: "og-icon-btn", type: "button", title: "Toggle theme (T)", "aria-label": "Toggle theme" });
@@ -169,7 +175,8 @@
       var t = e.target.tagName;
       if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "t" || e.key === "T") { toggleTheme(); paintThemeBtn(); }
-      if ((e.key === "g" || e.key === "G") && !onGlossary) { location.href = (ROOT === "." ? "" : "../") + "glossary.html"; }
+      if ((e.key === "g" || e.key === "G") && !onGlossary) { location.href = up + "glossary.html"; }
+      if ((e.key === "m" || e.key === "M") && !onMap) { location.href = up + "map.html"; }
       if (PHASE && (e.key === "]" || e.key === "[")) {
         var target = PHASES[PHASE.id + (e.key === "]" ? 1 : -1)];
         if (target && target.ready) location.href = target.file;
