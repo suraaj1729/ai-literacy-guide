@@ -110,6 +110,7 @@
   var ICONS = {
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
     book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/><path d="M9 7h7M9 11h5"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     map: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg>',
     sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
@@ -150,6 +151,9 @@
       var home = el("a", { class: "og-icon-btn", href: homeHref(), title: "Home", "aria-label": "Home" }, ICONS.home);
       actions.appendChild(home);
     }
+    var searchBtn = el("button", { class: "og-icon-btn", type: "button", title: "Search the guide (Ctrl+K)", "aria-label": "Search the guide" }, ICONS.search);
+    searchBtn.addEventListener("click", function () { openSearch(); });
+    actions.appendChild(searchBtn);
     if (!onMap) {
       actions.appendChild(el("a", { class: "og-icon-btn", href: up + "map.html", title: "Map of AI (M)", "aria-label": "Map of AI" }, ICONS.map));
     }
@@ -181,8 +185,10 @@
 
     // Keyboard shortcuts
     document.addEventListener("keydown", function (e) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); openSearch(); return; }
       var t = e.target.tagName;
       if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "/" && !document.querySelector(".gloss-search")) { e.preventDefault(); openSearch(); return; }
       if (e.key === "t" || e.key === "T") { toggleTheme(); paintThemeBtn(); }
       if ((e.key === "g" || e.key === "G") && !onGlossary) { location.href = up + "glossary.html"; }
       if ((e.key === "m" || e.key === "M") && !onMap) { location.href = up + "map.html"; }
@@ -192,6 +198,93 @@
       }
     });
   }
+
+  /* ------------------------------------------------------------------
+     6b. Site-wide search (index prebuilt by tools/build_index.py, loaded on demand)
+     ------------------------------------------------------------------ */
+  var searchUI = null;
+  function openSearch() {
+    var up = ROOT === "." ? "" : "../";
+    if (!searchUI) {
+      var ov = el("div", { class: "og-search", role: "dialog", "aria-modal": "true", "aria-label": "Search the guide" },
+        '<div class="og-search-box"><div class="og-search-in">' + ICONS.search + '<input type="search" placeholder="Search every page: attention, BM25, LoRA rank, Kafka…" aria-label="Search query" autocomplete="off"><kbd>Esc</kbd></div>' +
+        '<div class="og-search-res" role="listbox"></div><div class="og-search-foot"><span>↑ ↓ to move · Enter to open</span><span class="og-search-count"></span></div></div>');
+      body.appendChild(ov);
+      var input = $("input", ov), res = $(".og-search-res", ov), count = $(".og-search-count", ov), active = 0, hits = [];
+      searchUI = { ov: ov, input: input };
+      ov.addEventListener("click", function (e) { if (e.target === ov) closeSearch(); });
+      function terms(q) { return q.toLowerCase().split(/[^a-z0-9À-ɏ+#.]+/).filter(function (w) { return w.length > 1; }); }
+      function hrefOf(it) {
+        if (it.g) { var p = PHASES[it.g[0]]; if (p) return up + "phases/" + p.file + (it.g[1] ? "#" + it.g[1] : ""); }
+        return up + it.u;
+      }
+      function snippet(text, ts) {
+        var low = text.toLowerCase(), pos = -1;
+        ts.forEach(function (w) { var i = low.indexOf(w); if (i >= 0 && (pos < 0 || i < pos)) pos = i; });
+        var start = Math.max(0, pos - 70), s = (start ? "…" : "") + text.slice(start, start + 220) + (text.length > start + 220 ? "…" : "");
+        s = esc(s);
+        ts.forEach(function (w) { s = s.replace(new RegExp("(" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi"), "<mark>$1</mark>"); });
+        return s;
+      }
+      function run() {
+        var q = input.value.trim(), ts = terms(q);
+        if (!window.OG_SEARCH) { res.innerHTML = '<p class="og-search-msg">Loading the index…</p>'; return; }
+        if (!ts.length) { res.innerHTML = '<p class="og-search-msg">Type at least two letters. Results come from every phase, elective and the glossary.</p>'; count.textContent = ""; hits = []; return; }
+        var ql = q.toLowerCase(), scored = [];
+        window.OG_SEARCH.forEach(function (it) {
+          var tl = it.t.toLowerCase(), xl = it.x.toLowerCase(), s = 0;
+          for (var i = 0; i < ts.length; i++) {
+            var w = ts[i], inT = tl.indexOf(w) >= 0, c = 0, k = -1;
+            while ((k = xl.indexOf(w, k + 1)) >= 0 && c < 6) c++;
+            if (!inT && !c) return;
+            s += (inT ? 8 : 0) + c;
+          }
+          if (tl === ql) s += 30; else if (tl.indexOf(ql) === 0) s += 12;
+          if (ts.length > 1 && xl.indexOf(ql) >= 0) s += 10;
+          if (it.g) s += 2;
+          scored.push([s, it]);
+        });
+        scored.sort(function (a, b) { return b[0] - a[0]; });
+        hits = scored.slice(0, 40).map(function (x) { return x[1]; });
+        active = 0;
+        count.textContent = scored.length ? scored.length + " matches" : "";
+        res.innerHTML = hits.length ? hits.map(function (it, i) {
+          return '<a class="og-hit' + (i === 0 ? " is-active" : "") + '" role="option" href="' + hrefOf(it) + '"><small>' + esc(it.g ? "Glossary" : it.p) + "</small><b>" + esc(it.t) + "</b><span>" + snippet(it.x, ts) + "</span></a>";
+        }).join("") : '<p class="og-search-msg">No matches. Try fewer or different words.</p>';
+      }
+      function move(d) {
+        var items = $$(".og-hit", res); if (!items.length) return;
+        items[active].classList.remove("is-active"); active = (active + d + items.length) % items.length;
+        items[active].classList.add("is-active"); items[active].scrollIntoView({ block: "nearest" });
+      }
+      input.addEventListener("input", run);
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+        else if (e.key === "Enter") { var a = $$(".og-hit", res)[active]; if (a) { e.preventDefault(); closeSearch(); location.href = a.href; } }
+        else if (e.key === "Escape") closeSearch();
+      });
+      res.addEventListener("click", function (e) { if (e.target.closest(".og-hit")) closeSearch(); });
+      searchUI.run = run;
+      if (!window.OG_SEARCH) {
+        var s = document.createElement("script");
+        s.src = up + "assets/js/search-index.js";
+        s.onload = run;
+        s.onerror = function () { res.innerHTML = '<p class="og-search-msg">The search index is missing. Run <code>python tools/build_index.py</code>.</p>'; };
+        document.head.appendChild(s);
+      }
+    }
+    searchUI.ov.classList.add("is-open");
+    document.documentElement.classList.add("og-noscroll");
+    searchUI.input.focus(); searchUI.input.select();
+    searchUI.run();
+  }
+  function closeSearch() {
+    if (!searchUI) return;
+    searchUI.ov.classList.remove("is-open");
+    document.documentElement.classList.remove("og-noscroll");
+  }
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && searchUI && searchUI.ov.classList.contains("is-open")) closeSearch(); });
 
   function buildFooter() {
     var f = el("footer", { class: "og-footer" },
@@ -570,7 +663,7 @@
   }
 
   window.OG = {
-    PHASES: PHASES, BOOKS: BOOKS, store: store, phaseLabel: phaseLabel, phaseName: phaseName,
+    PHASES: PHASES, BOOKS: BOOKS, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); },
     keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
     $: $, $$: $$, el: el, esc: esc, cssVar: cssVar, rgbVar: rgbVar, clamp: clamp, fmt: fmt,

@@ -33,12 +33,25 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 ```
 index.html          course hub and progress map
 glossary.html       searchable glossary
+map.html            Map of AI: the whole field and what this guide covers
+cheatsheet.html     decisions, metrics, formulas, defaults
+review.html         spaced-repetition review of all flashcards
+tools/              index builder and link checker
 phases/             one page per phase
 assets/css/         theme
 assets/js/          shared runtime and interactive demos
 assets/vendor/      KaTeX (bundled for offline use)
 ```
 
-Progress (sections marked complete, quiz results) is stored in your browser's local storage only.
+Progress (sections marked complete, quiz results, spaced-review schedule) is stored in your browser's local storage only.
+
+## Maintaining the guide
+
+The site has no build step for reading, but two data files are generated from the pages. After editing content, run:
+
+```
+python tools/build_index.py   # rebuilds the search index and the flashcard deck
+python tools/check_links.py   # verifies every internal link and anchor
+```
 
 Prices, model names and API details reflect late 2026 and will change; check provider documentation before relying on them.

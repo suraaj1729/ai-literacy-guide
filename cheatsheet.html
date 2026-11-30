@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cheat Sheet — The One Guide</title>
+<meta name="description" content="Decision tables, metrics, key formulas, sensible defaults and numbers worth knowing, each linked to the section of The One Guide that explains it.">
+<link rel="stylesheet" href="assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="assets/css/theme.css">
+<script src="assets/js/core.js"></script>
+<style>
+  .cs td:first-child { font-weight: 650; color: var(--text); }
+  .cs td a { white-space: nowrap; font: 600 12.5px/1.3 var(--font-mono); }
+  .cs-formulas { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin: 18px 0; }
+  .cs-f { padding: 14px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
+  .cs-f h5 { margin: 0 0 4px; font-size: 14.5px; color: var(--text); display: flex; justify-content: space-between; gap: 8px; }
+  .cs-f h5 a { font: 600 12px/1.4 var(--font-mono); white-space: nowrap; }
+  .cs-f .katex-display { margin: 8px 0 4px; }
+  .cs-f p { margin: 0; font-size: 13.5px; color: var(--text-2); }
+  @media print { .cs-formulas { grid-template-columns: 1fr 1fr; } .cs-f { break-inside: avoid; } }
+</style>
+</head>
+<body data-root=".">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Reference · The Red Book of Westmarch</span>
+      <h1>The <span class="accent">Cheat Sheet</span></h1>
+      <p class="lede">The decisions, metrics, formulas, defaults and numbers you reach for most often, on one printable page. Every row links to the section that explains it properly; a cheat sheet is a reminder, not a substitute for understanding.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">🧭 <b>Decisions</b></span>
+        <span class="meta-chip">📏 <b>Metrics</b></span>
+        <span class="meta-chip">∑ <b>Formulas</b></span>
+        <span class="meta-chip">⚙️ <b>Defaults</b></span>
+        <span class="meta-chip">🖨️ Prints cleanly</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<section class="section" id="cs-approach">
+  <div class="section-head"><span class="section-num">1</span><div><h2>Which approach?</h2><p>Start from the problem, not the technology.</p></div></div>
+  <div class="table-wrap"><table class="cs">
+    <thead><tr><th>If you need to…</th><th>Start with</th><th>Escalate to</th><th>Learn it</th></tr></thead>
+    <tbody>
+      <tr><td>Answer from private or changing knowledge</td><td>RAG with hybrid search and citations</td><td>Re-ranking, contextual retrieval, agentic RAG</td><td><a href="phases/phase-08-rag.html#pipeline">P8</a></td></tr>
+      <tr><td>Get a consistent output format</td><td>Clear instructions, examples, structured outputs</td><td>Fine-tuning (LoRA) if a measured gap remains</td><td><a href="phases/phase-07-using-llms.html#structured">P7</a> · <a href="phases/phase-11-fine-tuning.html#ft-kinds">P11</a></td></tr>
+      <tr><td>Run a task with known steps</td><td>A workflow: prompt chain or routing, with gates</td><td>Evaluator–optimizer loop</td><td><a href="phases/phase-10-agents.html#patterns">P10</a></td></tr>
+      <tr><td>Run a task whose steps can't be predicted</td><td>An agent with a few well-described tools and a step limit</td><td>Orchestrator–workers, sub-agents</td><td><a href="phases/phase-10-agents.html#react">P10</a></td></tr>
+      <tr><td>Classify or extract at very high volume</td><td>A small model with a good prompt</td><td>Distill into a fine-tuned small model</td><td><a href="phases/phase-11-fine-tuning.html#ft-kinds">P11</a></td></tr>
+      <tr><td>Predict from tabular business data</td><td>Gradient-boosted trees</td><td>Feature engineering, careful validation</td><td><a href="phases/phase-02-classical-ml.html#boosting">P2</a></td></tr>
+      <tr><td>Recommend items</td><td>Popularity and item-item baselines</td><td>Two-tower retrieval + ranker, bandits</td><td><a href="elective-link" data-e="15#recsys">E2</a></td></tr>
+      <tr><td>Forecast a time series</td><td>Seasonal naive and ETS baselines</td><td>Global GBDT with lag features</td><td><a href="elective-link" data-e="15#forecasting">E2</a></td></tr>
+      <tr><td>Read documents, screenshots or images</td><td>A vision-language model with code validation</td><td>Confidence routing to human review</td><td><a href="elective-link" data-e="14#document-ai">E1</a></td></tr>
+      <tr><td>Decide whether to automate a decision</td><td>Break-even accuracy \( C/(B+C) \)</td><td>Automate only high-confidence cases</td><td><a href="elective-link" data-e="16#value">E3</a></td></tr>
+      <tr><td>Choose API or self-hosting</td><td>A managed API</td><td>Self-host at high, steady volume or strict residency</td><td><a href="phases/phase-13-llmops.html#selfhost">P13</a></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="section" id="cs-metrics">
+  <div class="section-head"><span class="section-num">2</span><div><h2>Which metric?</h2><p>The right measurement for the job, and its trap.</p></div></div>
+  <div class="table-wrap"><table class="cs">
+    <thead><tr><th>Task</th><th>Measure</th><th>Watch out for</th><th>Learn it</th></tr></thead>
+    <tbody>
+      <tr><td>Imbalanced classification</td><td>Precision and recall at a threshold, PR-AUC</td><td>Accuracy looks great by predicting the majority class</td><td><a href="phases/phase-01-ml-concepts.html#clf-metrics">P1</a></td></tr>
+      <tr><td>Regression</td><td>MAE, RMSE</td><td>RMSE is dominated by a few large errors</td><td><a href="phases/phase-01-ml-concepts.html#reg-metrics">P1</a></td></tr>
+      <tr><td>Retrieval and ranking</td><td>Recall@k, MRR, NDCG</td><td>Offline logs only contain what the old system showed</td><td><a href="phases/phase-08-rag.html#augment">P8</a></td></tr>
+      <tr><td>LLM application quality</td><td>Pass rate on a golden set, per slice, with a confidence interval</td><td>Generic 1–10 "quality" judges; tiny test sets</td><td><a href="phases/phase-12-evals-safety.html#golden">P12</a></td></tr>
+      <tr><td>Comparing two versions</td><td>Paired test on the same cases (McNemar)</td><td>Comparing two percentages from different samples</td><td><a href="phases/phase-12-evals-safety.html#variance">P12</a></td></tr>
+      <tr><td>RAG</td><td>Context recall and precision; faithfulness</td><td>Fluent answers that aren't grounded in the sources</td><td><a href="phases/phase-12-evals-safety.html#tools">P12</a></td></tr>
+      <tr><td>Agents</td><td>pass^k, cost and steps per task, end-state checks</td><td>Grading the final message instead of the end state</td><td><a href="phases/phase-10-agents.html#multi">P10</a></td></tr>
+      <tr><td>Forecasts</td><td>MASE, pinball loss for intervals</td><td>MAPE near zero values; random-split validation</td><td><a href="elective-link" data-e="15#backtesting">E2</a></td></tr>
+      <tr><td>Speech recognition</td><td>WER plus entity accuracy</td><td>Unnormalized text; all words weighted equally</td><td><a href="elective-link" data-e="14#asr">E1</a></td></tr>
+      <tr><td>Confidence scores</td><td>Reliability diagram, ECE</td><td>Over-confidence in the band you automate</td><td><a href="elective-link" data-e="16#routing-threshold">E3</a></td></tr>
+      <tr><td>Guardrails</td><td>Attack success rate and false refusal rate</td><td>Reporting only one of the two</td><td><a href="phases/phase-12-evals-safety.html#defenses">P12</a></td></tr>
+      <tr><td>Serving</td><td>p95 TTFT and time per output token, goodput</td><td>Averages that hide the slow tail</td><td><a href="phases/phase-13-llmops.html#latency-metrics">P13</a></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="section" id="cs-formulas">
+  <div class="section-head"><span class="section-num">3</span><div><h2>Key formulas</h2><p>The equations that come up again and again.</p></div></div>
+  <div class="cs-formulas">
+    <div class="cs-f"><h5>Softmax with temperature <a href="phases/phase-00-foundations.html#softmax">P0</a></h5>$$p_i = \frac{e^{z_i/T}}{\sum_j e^{z_j/T}}$$<p>Subtract \( \max z \) first for numerical stability.</p></div>
+    <div class="cs-f"><h5>Cross-entropy <a href="phases/phase-01-ml-concepts.html#cross-entropy">P1</a></h5>$$\mathcal{L} = -\frac{1}{N}\sum_{n} \log p_\theta(y_n \mid x_n)$$<p>The loss of classifiers and of language models.</p></div>
+    <div class="cs-f"><h5>Gradient descent <a href="phases/phase-01-ml-concepts.html#loss">P1</a></h5>$$\theta \leftarrow \theta - \eta\,\nabla_\theta \mathcal{L}$$<p>Adam adapts \( \eta \) per parameter.</p></div>
+    <div class="cs-f"><h5>Cosine similarity <a href="phases/phase-00-foundations.html#vectors">P0</a></h5>$$\cos(\mathbf{a},\mathbf{b}) = \frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\,\lVert\mathbf{b}\rVert}$$<p>For unit vectors, \( \lVert\mathbf{a}-\mathbf{b}\rVert^2 = 2 - 2\cos \).</p></div>
+    <div class="cs-f"><h5>Scaled dot-product attention <a href="phases/phase-05-transformer.html#sdpa">P5</a></h5>$$\mathrm{Attention}(Q,K,V) = \mathrm{softmax}\!\Big(\frac{QK^\top}{\sqrt{d_k}}\Big)V$$<p>Add a causal mask for decoders.</p></div>
+    <div class="cs-f"><h5>Training compute <a href="phases/phase-06-llm-training.html#compute">P6</a></h5>$$C \approx 6\,N\,D$$<p>About 20 tokens per parameter is compute-optimal (Chinchilla); LoRA fine-tuning costs about \( 4N \) per token.</p></div>
+    <div class="cs-f"><h5>KV cache per token <a href="phases/phase-13-llmops.html#batching">P13</a></h5>$$2 \times L \times h_{kv} \times d_{head} \times \text{bytes}$$<p>32 layers, 8 KV heads of 128, bf16: 128 KiB per token.</p></div>
+    <div class="cs-f"><h5>LoRA <a href="phases/phase-11-fine-tuning.html#lora-math">P11</a></h5>$$W' = W_0 + \tfrac{\alpha}{r} BA, \quad \#\text{params} = r(d + k)$$<p>\( B \) starts at zero; merge after training.</p></div>
+    <div class="cs-f"><h5>Reciprocal Rank Fusion <a href="phases/phase-08-rag.html#advanced">P8</a></h5>$$\mathrm{RRF}(d) = \sum_{r} \frac{1}{k + \mathrm{rank}_r(d)}, \quad k = 60$$<p>Fuses keyword and vector rankings.</p></div>
+    <div class="cs-f"><h5>Break-even accuracy <a href="elective-link" data-e="16#value">E3</a></h5>$$p^{*} = \frac{C}{B + C}$$<p>\( B \): benefit of a right automated decision; \( C \): cost of a wrong one.</p></div>
+    <div class="cs-f"><h5>Population Stability Index <a href="phases/phase-13-llmops.html#mlops">P13</a></h5>$$\mathrm{PSI} = \sum_i (a_i - e_i)\ln\frac{a_i}{e_i}$$<p>&lt; 0.1 stable · 0.1–0.25 moderate · &gt; 0.25 significant.</p></div>
+    <div class="cs-f"><h5>McNemar's test <a href="phases/phase-12-evals-safety.html#variance">P12</a></h5>$$\chi^2 = \frac{(\lvert b - c\rvert - 1)^2}{b + c} \;&gt;\; 3.84$$<p>\( b, c \): cases only one of the two versions gets right.</p></div>
+    <div class="cs-f"><h5>Word error rate <a href="elective-link" data-e="14#asr">E1</a></h5>$$\mathrm{WER} = \frac{S + D + I}{N}$$<p>From the minimum-edit word alignment.</p></div>
+    <div class="cs-f"><h5>Little's law <a href="phases/phase-13-llmops.html#selfhost">P13</a></h5>$$L = \lambda\,W$$<p>Requests in flight = arrival rate × time in system.</p></div>
+  </div>
+</section>
+
+<section class="section" id="cs-defaults">
+  <div class="section-head"><span class="section-num">4</span><div><h2>Defaults that work</h2><p>Sensible starting points. Tune every one of them with evals.</p></div></div>
+  <div class="table-wrap"><table class="cs">
+    <thead><tr><th>Setting</th><th>Starting point</th><th>Learn it</th></tr></thead>
+    <tbody>
+      <tr><td>Chunk size</td><td>300–800 tokens, 10–15% overlap; carry the heading path</td><td><a href="phases/phase-08-rag.html#chunking">P8</a></td></tr>
+      <tr><td>Retrieval</td><td>Hybrid search, 20–50 candidates, re-rank to 3–8 in the prompt</td><td><a href="phases/phase-08-rag.html#advanced">P8</a></td></tr>
+      <tr><td>First evaluation set</td><td>50–200 real cases, tagged by slice; grow it from every bug</td><td><a href="phases/phase-12-evals-safety.html#golden">P12</a></td></tr>
+      <tr><td>Agent limits</td><td>A step limit, a token or cost budget, approval for writes</td><td><a href="phases/phase-10-agents.html#hitl">P10</a></td></tr>
+      <tr><td>LoRA</td><td>r = 16 on all linear layers, α = 2r, learning rate 1–2 × 10⁻⁴, 1–3 epochs, warm-up 3–10%</td><td><a href="phases/phase-11-fine-tuning.html#training">P11</a></td></tr>
+      <tr><td>DPO</td><td>β ≈ 0.1, learning rate around 5 × 10⁻⁷ to 5 × 10⁻⁶, one epoch, from the SFT checkpoint</td><td><a href="phases/phase-11-fine-tuning.html#ft-eval">P11</a></td></tr>
+      <tr><td>Similarity thresholds</td><td>None by default: tune per embedding model on labeled pairs</td><td><a href="phases/phase-08-rag.html#similarity">P8</a></td></tr>
+      <tr><td>Retries</td><td>Exponential backoff with jitter, honor retry-after, cap attempts</td><td><a href="phases/phase-13-llmops.html#resilience">P13</a></td></tr>
+      <tr><td>Matrix factorization</td><td>k = 20–200 factors, L2 regularization tuned on a time-based split</td><td><a href="elective-link" data-e="15#mf">E2</a></td></tr>
+      <tr><td>Exponential smoothing</td><td>α ≈ 0.1–0.3 for noisy series; always compare with seasonal naive</td><td><a href="elective-link" data-e="15#ets">E2</a></td></tr>
+      <tr><td>Image generation</td><td>Guidance scale 5–8, 20–30 steps, fixed seed for reproducibility</td><td><a href="elective-link" data-e="14#cfg">E1</a></td></tr>
+      <tr><td>Anomaly alerts</td><td>Seasonal baseline, robust (MAD) z-score, persistence before paging</td><td><a href="elective-link" data-e="15#metric-anomalies">E2</a></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="section" id="cs-numbers">
+  <div class="section-head"><span class="section-num">5</span><div><h2>Numbers worth knowing</h2><p>Rules of thumb for estimates on a whiteboard.</p></div></div>
+  <div class="table-wrap"><table class="cs">
+    <thead><tr><th>Quantity</th><th>Rule of thumb</th><th>Learn it</th></tr></thead>
+    <tbody>
+      <tr><td>Words per token (English)</td><td>About 0.75; code and many other languages need more tokens per word</td><td><a href="phases/phase-04-nlp.html#tokens-matter">P4</a></td></tr>
+      <tr><td>Image tokens (Claude)</td><td>About (width × height) / 750, after downscaling large images</td><td><a href="elective-link" data-e="14#image-cost">E1</a></td></tr>
+      <tr><td>Model weights in memory</td><td>2 bytes per parameter in bf16, 1 in 8-bit, 0.5 in 4-bit</td><td><a href="phases/phase-06-llm-training.html#quantization">P6</a></td></tr>
+      <tr><td>Full fine-tuning memory</td><td>About 16 bytes per parameter before activations</td><td><a href="phases/phase-11-fine-tuning.html#full-ft">P11</a></td></tr>
+      <tr><td>Decoding speed limit</td><td>Weights bytes ÷ memory bandwidth per step: batching is what makes serving efficient</td><td><a href="phases/phase-13-llmops.html#batching">P13</a></td></tr>
+      <tr><td>Long agent runs</td><td>Per-step reliability compounds: 0.95²⁰ ≈ 0.36</td><td><a href="phases/phase-10-agents.html#when-agents">P10</a></td></tr>
+      <tr><td>Eval noise</td><td>±1.96 √(p(1−p)/n): 200 cases near 90% → about ±4 points</td><td><a href="phases/phase-12-evals-safety.html#variance">P12</a></td></tr>
+      <tr><td>Availability</td><td>99.9% allows 43 minutes of downtime a month</td><td><a href="phases/phase-13-llmops.html#further-reading">P13 problems</a></td></tr>
+      <tr><td>Conversational latency</td><td>People reply within a few hundred ms; pauses over ~1 s feel awkward</td><td><a href="elective-link" data-e="14#voice-agents">E1</a></td></tr>
+      <tr><td>Model prices (late 2026)</td><td>Claude Opus 5.5 $4 / $20, Sonnet 5.5 $2 / $10, Haiku 5.5 $0.10 / $0.50 per million input / output tokens; prompt-cache reads a small fraction of input; batch 50% off. <em>Check current pricing.</em></td><td><a href="phases/phase-07-using-llms.html#tokens-cost">P7</a></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="assets/vendor/katex/katex.min.js"></script>
+<script src="assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script>
+  // Resolve elective links from the registry, so file names live in one place (core.js).
+  (function () {
+    document.querySelectorAll('a[href="elective-link"]').forEach(function (a) {
+      var parts = a.getAttribute("data-e").split("#"), p = OG.PHASES[+parts[0]];
+      if (p) a.href = "phases/" + p.file + "#" + parts[1];
+    });
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Review — The One Guide</title>
+<meta name="description" content="Spaced-repetition review of every flashcard in The One Guide: cards you know come back less often, cards you miss come back soon.">
+<link rel="stylesheet" href="assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="assets/css/theme.css">
+<script src="assets/js/core.js"></script>
+<style>
+  .rv-wrap { max-width: 820px; }
+  .rv-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 8px 0 18px; }
+  .rv-stats div { padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+  .rv-stats b { display: block; font: 800 24px/1.1 var(--font-display, inherit); color: var(--text); }
+  .rv-stats span { font: 600 11px/1.3 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .rv-card { position: relative; min-height: 260px; padding: 28px 30px 22px; border-radius: 18px; background: linear-gradient(180deg, rgba(var(--phase-rgb), .08), var(--surface) 160px); border: 1px solid var(--border-strong); box-shadow: 0 18px 50px rgba(0, 0, 0, .25); }
+  .rv-src { font: 600 11.5px/1 var(--font-mono); letter-spacing: .06em; color: var(--phase); text-transform: uppercase; }
+  .rv-front { margin: 18px 0 10px; font: 750 28px/1.25 var(--font-display, inherit); color: var(--text); }
+  .rv-back { margin: 8px 0 0; padding-top: 16px; border-top: 1px dashed var(--border-strong); font-size: 17px; line-height: 1.65; color: var(--text-2); }
+  .rv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .rv-actions .btn small { display: block; font: 600 10.5px/1.2 var(--font-mono); opacity: .75; margin-top: 2px; }
+  .rv-bar { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin: 12px 0 0; }
+  .rv-bar i { display: block; height: 100%; background: var(--phase); transition: width .3s; }
+  .rv-done { text-align: center; padding: 40px 20px; }
+  .rv-done h3 { margin: 0 0 8px; }
+  .rv-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 6px; }
+  @media (max-width: 720px) { .rv-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rv-front { font-size: 23px; } .rv-card { padding: 22px 18px 18px; } }
+</style>
+</head>
+<body data-root=".">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Reference · The Long Remembrance</span>
+      <h1>Spaced <span class="accent">Review</span></h1>
+      <p class="lede">Every flashcard from every phase and elective, scheduled so you review each one just before you would forget it. Recall the answer before you reveal it, then rate yourself honestly: cards you know come back after longer and longer gaps, and cards you miss come back soon. A few minutes a day beats a long session once a month.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">🃏 <b id="rv-total">0</b> cards</span>
+        <span class="meta-chip">⌨️ <b>Space</b> reveal · <b>1–4</b> rate</span>
+        <span class="meta-chip">💾 Saved in this browser only</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="layout" style="display:block">
+  <main class="content rv-wrap">
+    <div class="rv-tools"><span class="lbl" style="margin:0">Cards from</span><div class="chips" id="rv-scope"></div></div>
+    <div class="rv-tools"><span class="lbl" style="margin:0">New cards per session</span><div class="chips" id="rv-new"></div></div>
+    <div class="rv-stats"><div><b id="rv-due">0</b><span>due now</span></div><div><b id="rv-newc">0</b><span>new available</span></div><div><b id="rv-learn">0</b><span>well learned</span></div><div><b id="rv-seen">0</b><span>reviewed so far</span></div></div>
+    <div id="rv-stage"></div>
+    <div class="rv-bar"><i id="rv-prog" style="width:0"></i></div>
+    <p class="small muted" style="margin-top:18px">How the schedule works: each card sits in a box from 0 to 6. <b>Good</b> moves it up one box, <b>Easy</b> two; <b>Hard</b> keeps it in place with a shorter wait; <b>Again</b> sends it back to box 1 and shows it again this session. Waits by box: 1, 3, 7, 14, 30 and 60 days. This is the Leitner system, a simple version of the spaced-repetition schedules used by tools such as Anki. <button class="btn" id="rv-reset" type="button" style="margin-left:6px;padding:4px 10px;font-size:12px">Reset my progress</button></p>
+  </main>
+</div>
+
+<script src="assets/vendor/katex/katex.min.js"></script>
+<script src="assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="assets/js/cards-data.js"></script>
+<script>
+OG.onReady(function () {
+  var CARDS = window.OG_CARDS || [], KEY = "og.srs.v1", DAY = 86400000, WAIT = [0, 1, 3, 7, 14, 30, 60];
+  var state = OG.store.get(KEY, {}), scope = "all", newPer = 20, queue = [], done = 0, total = 0, cur = null, flipped = false;
+  document.getElementById("rv-total").textContent = CARDS.length;
+  function inScope(c) { var p = OG.PHASES[c.p]; if (scope === "all") return true; if (scope === "core") return p && !p.elective; if (scope === "electives") return p && p.elective; return String(c.p) === scope; }
+  function stats() {
+    var now = Date.now(), due = 0, fresh = 0, learned = 0, seen = 0;
+    CARDS.forEach(function (c) { if (!inScope(c)) return; var s = state[c.id]; if (!s) fresh++; else { seen++; if (s.due <= now) due++; if (s.b >= 3) learned++; } });
+    document.getElementById("rv-due").textContent = due; document.getElementById("rv-newc").textContent = fresh;
+    document.getElementById("rv-learn").textContent = learned; document.getElementById("rv-seen").textContent = seen;
+  }
+  function build() {
+    var now = Date.now(), due = [], fresh = [];
+    CARDS.forEach(function (c) { if (!inScope(c)) return; var s = state[c.id]; if (!s) fresh.push(c); else if (s.due <= now) due.push(c); });
+    due.sort(function (a, b) { return state[a.id].due - state[b.id].due; });
+    queue = due.concat(fresh.slice(0, newPer)); done = 0; total = queue.length; next();
+  }
+  function save() { OG.store.set(KEY, state); }
+  function label(c) { var p = OG.PHASES[c.p]; return p ? OG.phaseName(p) + " · " + p.title : ""; }
+  function render() {
+    var st = document.getElementById("rv-stage");
+    document.getElementById("rv-prog").style.width = total ? (100 * done / total) + "%" : "0";
+    stats();
+    if (!cur) {
+      st.innerHTML = '<div class="rv-card rv-done"><h3>' + (total ? "Session complete 🎉" : "Nothing due right now") + "</h3><p>" +
+        (total ? "You reviewed " + done + " card" + (done === 1 ? "" : "s") + ". Come back tomorrow for the next batch." : "All cards in this selection are scheduled for later. Choose another selection, allow more new cards, or come back tomorrow.") +
+        '</p><button class="btn primary" id="rv-again" type="button">Start another session</button></div>';
+      document.getElementById("rv-again").onclick = build;
+      return;
+    }
+    var p = OG.PHASES[cur.p], href = p ? "phases/" + p.file : "#";
+    st.innerHTML = '<div class="rv-card"><span class="rv-src">' + OG.esc(label(cur)) + "</span>" +
+      '<div class="rv-front">' + OG.esc(cur.f) + "</div>" +
+      (flipped ? '<div class="rv-back">' + OG.esc(cur.b) + ' <a href="' + href + '" style="font-size:13px;white-space:nowrap">review the phase →</a></div>' +
+        '<div class="rv-actions">' + [["1", "Again", "now"], ["2", "Hard", ""], ["3", "Good", ""], ["4", "Easy", ""]].map(function (r) {
+          var s = state[cur.id] || { b: 0 }, nb = r[1] === "Again" ? 1 : r[1] === "Hard" ? Math.max(1, s.b) : r[1] === "Good" ? Math.min(6, s.b + 1) : Math.min(6, s.b + 2);
+          var wait = r[1] === "Again" ? "this session" : r[1] === "Hard" ? Math.max(1, Math.round(WAIT[nb] / 2)) + " d" : WAIT[nb] + " d";
+          return '<button class="btn' + (r[1] === "Good" ? " primary" : "") + '" data-r="' + r[1] + '" type="button">' + r[0] + " · " + r[1] + "<small>" + wait + "</small></button>";
+        }).join("") + "</div>"
+        : '<div class="rv-actions"><button class="btn primary" id="rv-flip" type="button">Show answer <small>space</small></button></div>') + "</div>";
+    var f = document.getElementById("rv-flip"); if (f) f.onclick = function () { flipped = true; render(); };
+    OG.$$("[data-r]", st).forEach(function (b) { b.onclick = function () { rate(b.getAttribute("data-r")); }; });
+  }
+  function rate(r) {
+    var s = state[cur.id] || { b: 0, n: 0 }, now = Date.now();
+    if (r === "Again") { s.b = 1; s.due = now; queue.push(cur); total++; }
+    else if (r === "Hard") { s.b = Math.max(1, s.b); s.due = now + Math.max(1, Math.round(WAIT[s.b] / 2)) * DAY; }
+    else if (r === "Good") { s.b = Math.min(6, s.b + 1); s.due = now + WAIT[s.b] * DAY; }
+    else { s.b = Math.min(6, s.b + 2); s.due = now + WAIT[s.b] * DAY; }
+    s.n = (s.n || 0) + 1; state[cur.id] = s; save(); done++; next();
+  }
+  function next() { cur = queue.shift() || null; flipped = false; render(); }
+  document.addEventListener("keydown", function (e) {
+    if (!cur || e.target.tagName === "INPUT") return;
+    if (e.key === " " && !flipped) { e.preventDefault(); flipped = true; render(); }
+    else if (flipped && /^[1-4]$/.test(e.key)) rate(["Again", "Hard", "Good", "Easy"][+e.key - 1]);
+  });
+  var scopes = [{ label: "All", value: "all" }, { label: "Core phases", value: "core" }, { label: "Electives", value: "electives" }].concat(OG.PHASES.map(function (p) { return { label: OG.phaseLabel(p), value: String(p.id) }; }));
+  MK_chips(document.getElementById("rv-scope"), scopes, "all", function (v) { scope = v; build(); });
+  MK_chips(document.getElementById("rv-new"), [10, 20, 50].map(function (n) { return { label: String(n), value: n }; }), 20, function (v) { newPer = v; build(); });
+  document.getElementById("rv-reset").onclick = function () { if (confirm("Reset all review progress stored in this browser?")) { state = {}; save(); build(); } };
+  function MK_chips(holder, items, current, onPick) {
+    holder.innerHTML = "";
+    items.forEach(function (it) {
+      var b = OG.el("button", { class: "chip" + (it.value === current ? " is-on" : ""), type: "button" }, it.label);
+      b.addEventListener("click", function () { OG.$$(".chip", holder).forEach(function (c) { c.classList.toggle("is-on", c === b); }); onPick(it.value); });
+      holder.appendChild(b);
+    });
+  }
+  build();
+});
+</script>
+</body>
+</html>
