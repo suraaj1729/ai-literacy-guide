@@ -1,0 +1,44 @@
+# The One Guide: AI Literacy for Software Engineers
+
+An interactive, textbook-depth course that takes an experienced software engineer from Python and linear algebra to transformers, RAG, agents and production LLM systems, in 14 phases.
+
+Every phase combines detailed theory, properly typeset equations (KaTeX), worked examples, in-browser interactive demos, a "check your understanding" exercise and a quiz for each section, an end-of-chapter problem set with full solutions, and curated further reading. A searchable glossary links over 200 terms to the sections that teach them.
+
+## Read it
+
+- **Online:** open the GitHub Pages site for this repository.
+- **Offline:** download or clone the repository and open `index.html` in any modern browser. Everything works from the local file system, with no build step, server or internet connection.
+
+## Contents
+
+| Phase | Topic |
+|---|---|
+| 0 | Foundations & tooling: Python for Java developers, NumPy, Pandas, essential math |
+| 1 | Core machine learning concepts |
+| 2 | Classical ML algorithms |
+| 3 | Deep learning fundamentals |
+| 4 | NLP foundations |
+| 5 | The transformer architecture |
+| 6 | How LLMs are built and trained |
+| 7 | Working with LLMs: APIs, prompting, local models |
+| 8 | Embeddings, vector databases and RAG |
+| 9 | LLM frameworks: LangChain, LlamaIndex, LangGraph, Spring AI, LangChain4j |
+| 10 | AI agents and the Model Context Protocol |
+| 11 | Fine-tuning: LoRA and QLoRA |
+| 12 | Evaluation, safety and security |
+| 13 | LLMOps: serving, deployment, observability and cost |
+
+## Structure
+
+```
+index.html          course hub and progress map
+glossary.html       searchable glossary
+phases/             one page per phase
+assets/css/         theme
+assets/js/          shared runtime and interactive demos
+assets/vendor/      KaTeX (bundled for offline use)
+```
+
+Progress (sections marked complete, quiz results) is stored in your browser's local storage only.
+
+Prices, model names and API details reflect late 2026 and will change; check provider documentation before relying on them.

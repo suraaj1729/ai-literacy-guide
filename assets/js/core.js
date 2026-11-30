@@ -1,0 +1,569 @@
+/* ==========================================================================
+   THE ONE GUIDE — core.js
+   Shared runtime for every page: header, navigation, progress, TOC,
+   quizzes, flashcards, tabs, code highlighting, math, canvas helpers.
+   Plain classic script (no modules) so it works from file:// after unzipping.
+   ========================================================================== */
+(function () {
+  "use strict";
+
+  /* ------------------------------------------------------------------
+     1. Phase registry — single source of truth for navigation & hub
+     ------------------------------------------------------------------ */
+  var PHASES = [
+    { id: 0,  file: "phase-00-foundations.html",   title: "Foundations & Tooling",          short: "Foundations",   rgb: "245,196,81",  icon: "🐍", ready: true,  sections: 3,
+      blurb: "Python for Java developers, NumPy & Pandas, and just-enough math intuition: vectors, matrices, gradients, probability and softmax." },
+    { id: 1,  file: "phase-01-ml-concepts.html",   title: "Core Machine Learning Concepts", short: "ML Concepts",   rgb: "255,138,61",  icon: "🧭", ready: true, sections: 6,
+      blurb: "The vocabulary of ML: features, labels, loss, gradient descent, overfitting, regularization, cross-validation and evaluation metrics." },
+    { id: 2,  file: "phase-02-classical-ml.html",  title: "Classical ML Algorithms",        short: "Classical ML",  rgb: "255,111,174", icon: "🌲", ready: true, sections: 5,
+      blurb: "Regression, classification, ensembles (Random Forest, XGBoost), clustering, PCA, anomaly detection and RL concepts." },
+    { id: 3,  file: "phase-03-deep-learning.html", title: "Deep Learning Fundamentals",     short: "Deep Learning", rgb: "139,124,255", icon: "🧠", ready: true, sections: 4,
+      blurb: "Neurons, backpropagation, optimizers, CNNs, RNNs/LSTMs, autoencoders, GANs and diffusion models." },
+    { id: 4,  file: "phase-04-nlp.html",           title: "NLP Foundations",                short: "NLP",           rgb: "90,169,255",  icon: "🔤", ready: true, sections: 4,
+      blurb: "How text becomes numbers: Bag of Words, TF-IDF, tokenization (BPE), word embeddings and language modeling." },
+    { id: 5,  file: "phase-05-transformer.html",   title: "The Transformer Architecture",   short: "Transformer",   rgb: "61,214,208",  icon: "⚡", ready: true, sections: 4,
+      blurb: "Self-attention, Q/K/V, multi-head attention, positional encoding, encoder/decoder blocks and how LLMs generate text." },
+    { id: 6,  file: "phase-06-llm-training.html",  title: "How LLMs Are Built & Trained",   short: "LLM Training",  rgb: "52,211,153",  icon: "🏗️", ready: true, sections: 4,
+      blurb: "Pre-training, scaling laws, instruction tuning, RLHF & alignment, reasoning models, MoE, quantization and limitations." },
+    { id: 7,  file: "phase-07-using-llms.html",    title: "Working With LLMs",              short: "Using LLMs",    rgb: "163,230,53",  icon: "💬", ready: true, sections: 4,
+      blurb: "LLM APIs, tokens & pricing, streaming, structured outputs, prompt engineering, local models and Hugging Face." },
+    { id: 8,  file: "phase-08-rag.html",           title: "Embeddings, Vector DBs & RAG",   short: "RAG",           rgb: "251,191,36",  icon: "📚", ready: true, sections: 3,
+      blurb: "Semantic search, vector databases, the RAG pipeline, chunking, hybrid search, re-ranking and GraphRAG." },
+    { id: 9,  file: "phase-09-frameworks.html",    title: "LLM Frameworks & App Building",  short: "Frameworks",    rgb: "255,107,107", icon: "🧩", ready: true, sections: 3,
+      blurb: "LangChain, LlamaIndex, LangGraph, Spring AI, LangChain4j and tool / function calling." },
+    { id: 10, file: "phase-10-agents.html",        title: "AI Agents",                      short: "Agents",        rgb: "192,132,252", icon: "🤖", ready: true, sections: 4,
+      blurb: "The agent loop, ReAct, planning, memory, Model Context Protocol (MCP), multi-agent systems and human-in-the-loop." },
+    { id: 11, file: "phase-11-fine-tuning.html",   title: "Fine-Tuning",                    short: "Fine-Tuning",   rgb: "56,189,248",  icon: "🎛️", ready: true, sections: 3,
+      blurb: "When to fine-tune, PEFT, LoRA & QLoRA, dataset preparation and fine-tuning embedding models." },
+    { id: 12, file: "phase-12-evals-safety.html",  title: "Evaluation, Safety & Security",  short: "Evals & Safety", rgb: "248,113,113", icon: "🛡️", ready: true, sections: 4,
+      blurb: "Eval datasets, LLM-as-a-judge, RAG metrics, prompt injection, guardrails and the OWASP LLM Top 10." },
+    { id: 13, file: "phase-13-llmops.html",        title: "LLMOps: Production & Deployment", short: "LLMOps",       rgb: "45,212,191",  icon: "🚀", ready: true, sections: 5,
+      blurb: "Model serving, Docker & Kubernetes, CI/CD for AI, observability, caching, cost control and Kafka-driven pipelines." }
+  ];
+
+  var BOOKS = [
+    { name: "Book I",   realm: "The Shire",         theme: "Foundations",        phases: [0, 1, 2], line: "Every great journey begins at home: with Python, data and the first algorithms." },
+    { name: "Book II",  realm: "The Mines of Moria", theme: "Deep Learning",      phases: [3, 4],    line: "We delve deeper, into neurons, layers and the language of machines." },
+    { name: "Book III", realm: "Rivendell",          theme: "The Transformer",    phases: [5, 6],    line: "The council where the secret of attention is revealed." },
+    { name: "Book IV",  realm: "The Forge",          theme: "Building with LLMs", phases: [7, 8, 9, 10, 11], line: "Where engineers forge real applications from raw model power." },
+    { name: "Book V",   realm: "Minas Tirith",       theme: "Production",         phases: [12, 13],  line: "Defend the realm: evaluation, safety and running AI at scale." }
+  ];
+
+  /* ------------------------------------------------------------------
+     2. Safe storage
+     ------------------------------------------------------------------ */
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
+  var K_PROGRESS = "og.progress.v1", K_TOTALS = "og.totals.v1", K_LAST = "og.last.v1", K_THEME = "og.theme.v1", K_QUIZ = "og.quiz.v1";
+
+  /* ------------------------------------------------------------------
+     3. Theme (applied immediately to avoid flash)
+     ------------------------------------------------------------------ */
+  var root = document.documentElement;
+  var savedTheme = store.get(K_THEME, null);
+  root.setAttribute("data-theme", savedTheme || "dark");
+
+  function toggleTheme() {
+    var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+    root.setAttribute("data-theme", next);
+    store.set(K_THEME, next);
+    window.dispatchEvent(new CustomEvent("og:theme", { detail: next }));
+  }
+
+  /* ------------------------------------------------------------------
+     4. Helpers
+     ------------------------------------------------------------------ */
+  function $(sel, ctx) { return (ctx || document).querySelector(sel); }
+  function $$(sel, ctx) { return Array.prototype.slice.call((ctx || document).querySelectorAll(sel)); }
+  function el(tag, attrs, html) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) { if (k === "class") n.className = attrs[k]; else n.setAttribute(k, attrs[k]); }
+    if (html != null) n.innerHTML = html;
+    return n;
+  }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function cssVar(name) { return getComputedStyle(document.body || root).getPropertyValue(name).trim(); }
+  function rgbVar(name, a) { return "rgba(" + cssVar(name) + "," + (a == null ? 1 : a) + ")"; }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function fmt(n, d) { if (!isFinite(n)) return "∞"; d = d == null ? 2 : d; var s = Number(n).toFixed(d); return s === "-0" + (d ? "." + "0".repeat(d) : "") ? s.slice(1) : s; }
+
+  var toastEl, toastTimer;
+  function toast(msg) {
+    if (!toastEl) { toastEl = el("div", { class: "toast", role: "status" }); document.body.appendChild(toastEl); }
+    toastEl.textContent = msg;
+    toastEl.classList.add("is-show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("is-show"); }, 2200);
+  }
+
+  var ICONS = {
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>',
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 21.5A2.5 2.5 0 0 1 6.5 19H20v3H6.5"/><path d="M9 7h7M9 11h5"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+    up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>'
+  };
+
+  /* ------------------------------------------------------------------
+     5. Context: which page are we on?
+     ------------------------------------------------------------------ */
+  var body, ROOT = ".", PHASE_ID = null, PHASE = null;
+  function phaseHref(p) { return (ROOT === "." ? "phases/" : "") + p.file; }
+  function homeHref() { return ROOT === "." ? "index.html" : "../index.html"; }
+
+  /* ------------------------------------------------------------------
+     6. Header, progress bar, footer, back-to-top
+     ------------------------------------------------------------------ */
+  function buildHeader() {
+    var bar = el("div", { class: "og-progress", "aria-hidden": "true" });
+    var header = el("header", { class: "og-header" });
+    var brand = el("a", { class: "og-brand", href: homeHref(), "aria-label": "The One Guide home" },
+      '<span class="og-brand-ring"></span><span class="og-brand-text"><span>The One Guide</span><small>AI literacy for engineers</small></span>');
+    var strip = el("nav", { class: "og-phase-strip", "aria-label": "Phases" });
+    var prog = store.get(K_PROGRESS, {}), totals = store.get(K_TOTALS, {});
+    PHASES.forEach(function (p) {
+      var done = phasePercent(p, prog, totals) >= 100;
+      var a = el("a", {
+        class: "og-phase-dot" + (p.id === PHASE_ID ? " is-current" : "") + (!p.ready ? " is-locked" : "") + (done ? " is-done" : ""),
+        href: p.ready ? phaseHref(p) : "#",
+        "aria-label": "Phase " + p.id + ": " + p.title
+      }, String(p.id).padStart(2, "0") + '<span class="og-tip">' + p.icon + " " + esc(p.title) + (p.ready ? "" : " · coming soon") + "</span>");
+      strip.appendChild(a);
+    });
+    var actions = el("div", { class: "og-actions" });
+    var onGlossary = /glossary\.html$/i.test(location.pathname);
+    if (ROOT !== "." || onGlossary) {
+      var home = el("a", { class: "og-icon-btn", href: homeHref(), title: "Home", "aria-label": "Home" }, ICONS.home);
+      actions.appendChild(home);
+    }
+    if (!onGlossary) {
+      var gloss = el("a", { class: "og-icon-btn", href: (ROOT === "." ? "" : "../") + "glossary.html", title: "Glossary (G)", "aria-label": "Glossary" }, ICONS.book);
+      actions.appendChild(gloss);
+    }
+    var themeBtn = el("button", { class: "og-icon-btn", type: "button", title: "Toggle theme (T)", "aria-label": "Toggle theme" });
+    function paintThemeBtn() { themeBtn.innerHTML = root.getAttribute("data-theme") === "light" ? ICONS.moon : ICONS.sun; }
+    paintThemeBtn();
+    themeBtn.addEventListener("click", function () { toggleTheme(); paintThemeBtn(); });
+    actions.appendChild(themeBtn);
+
+    header.appendChild(brand); header.appendChild(strip); header.appendChild(actions);
+    body.insertBefore(header, body.firstChild);
+    body.insertBefore(bar, body.firstChild);
+
+    window.addEventListener("scroll", function () {
+      var h = document.documentElement;
+      var max = h.scrollHeight - h.clientHeight;
+      bar.style.width = (max > 0 ? (h.scrollTop / max) * 100 : 0) + "%";
+    }, { passive: true });
+
+    // Back to top
+    var bt = el("button", { class: "og-icon-btn back-top", type: "button", "aria-label": "Back to top" }, ICONS.up);
+    bt.addEventListener("click", function () { window.scrollTo({ top: 0, behavior: "smooth" }); });
+    body.appendChild(bt);
+    window.addEventListener("scroll", function () { bt.classList.toggle("is-show", window.scrollY > 900); }, { passive: true });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", function (e) {
+      var t = e.target.tagName;
+      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "t" || e.key === "T") { toggleTheme(); paintThemeBtn(); }
+      if ((e.key === "g" || e.key === "G") && !onGlossary) { location.href = (ROOT === "." ? "" : "../") + "glossary.html"; }
+      if (PHASE && (e.key === "]" || e.key === "[")) {
+        var target = PHASES[PHASE.id + (e.key === "]" ? 1 : -1)];
+        if (target && target.ready) location.href = target.file;
+      }
+    });
+  }
+
+  function buildFooter() {
+    var f = el("footer", { class: "og-footer" },
+      '<div class="quote">"All we have to decide is what to learn with the time that is given to us."</div>' +
+      '<div>The One Guide · AI Literacy Roadmap for Software Engineers · Press <kbd>T</kbd> to toggle theme' +
+      (PHASE ? ', <kbd>[</kbd> / <kbd>]</kbd> for previous / next phase' : "") + "</div>");
+    body.appendChild(f);
+  }
+
+  /* ------------------------------------------------------------------
+     7. Progress model
+     ------------------------------------------------------------------ */
+  function phasePercent(p, prog, totals) {
+    var done = prog["p" + p.id] ? Object.keys(prog["p" + p.id]).filter(function (k) { return prog["p" + p.id][k]; }).length : 0;
+    var total = totals["p" + p.id] || p.sections || 1;
+    return Math.round(Math.min(1, done / total) * 100);
+  }
+
+  function initSectionsProgress() {
+    var sections = $$("main.content .section[id]");
+    if (!sections.length || PHASE_ID == null) return;
+    var key = "p" + PHASE_ID;
+    var totals = store.get(K_TOTALS, {}); totals[key] = sections.length; store.set(K_TOTALS, totals);
+
+    sections.forEach(function (sec) {
+      var bar = el("div", { class: "section-done" });
+      var p = el("p", null, "Finished reading this section? Mark it complete to track your progress.");
+      var b = el("button", { class: "btn primary", type: "button" }, "Mark complete");
+      bar.appendChild(p); bar.appendChild(b);
+      sec.appendChild(bar);
+      function paint() {
+        var prog = store.get(K_PROGRESS, {});
+        var isDone = !!(prog[key] && prog[key][sec.id]);
+        bar.classList.toggle("is-done", isDone);
+        b.textContent = isDone ? "✓ Completed" : "Mark complete";
+        b.classList.toggle("primary", !isDone);
+        p.textContent = isDone ? "Nice work. This section is marked complete." : "Finished reading this section? Mark it complete to track your progress.";
+      }
+      b.addEventListener("click", function () {
+        var prog = store.get(K_PROGRESS, {});
+        prog[key] = prog[key] || {};
+        prog[key][sec.id] = !prog[key][sec.id];
+        store.set(K_PROGRESS, prog);
+        paint(); paintTocProgress();
+        if (prog[key][sec.id]) toast("Section complete. One step closer to Mount Doom 🌋");
+      });
+      paint();
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     8. Table of contents + scrollspy
+     ------------------------------------------------------------------ */
+  var tocProgressEl;
+  function buildTOC() {
+    var toc = $(".toc");
+    var main = $("main.content");
+    if (!toc || !main) return;
+    var heads = $$(".section > .section-head h2, .section h3[id]", main);
+    var ol = el("ol");
+    var links = [];
+    heads.forEach(function (h, i) {
+      var target = h.tagName === "H2" ? h.closest(".section") : h;
+      if (!target.id) target.id = "s-" + i;
+      var a = el("a", { href: "#" + target.id, class: h.tagName === "H2" ? "lvl-2" : "lvl-3" }, esc(h.textContent));
+      a.dataset.target = target.id;
+      var li = el("li"); li.appendChild(a); ol.appendChild(li);
+      links.push({ a: a, t: target });
+    });
+    toc.innerHTML = '<div class="toc-title">On this page</div>';
+    toc.appendChild(ol);
+    tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>Phase progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
+    toc.appendChild(tocProgressEl);
+    paintTocProgress();
+
+    // Scrollspy
+    function spy() {
+      var y = window.scrollY + window.innerHeight * 0.28;
+      var current = links[0];
+      links.forEach(function (l) { if (l.t.getBoundingClientRect().top + window.scrollY <= y) current = l; });
+      links.forEach(function (l) { l.a.classList.toggle("is-active", l === current); });
+      if (current && PHASE_ID != null) store.set(K_LAST, { phase: PHASE_ID, anchor: current.t.id, title: current.a.textContent, at: Date.now() });
+    }
+    var raf;
+    window.addEventListener("scroll", function () { cancelAnimationFrame(raf); raf = requestAnimationFrame(spy); }, { passive: true });
+    spy();
+  }
+  function paintTocProgress() {
+    if (!tocProgressEl || !PHASE) return;
+    var pct = phasePercent(PHASE, store.get(K_PROGRESS, {}), store.get(K_TOTALS, {}));
+    $("b", tocProgressEl).textContent = pct + "%";
+    $(".bar i", tocProgressEl).style.width = pct + "%";
+    $("small", tocProgressEl).textContent = pct >= 100 ? "Phase complete. The road goes ever on." : "Mark sections complete as you go.";
+    var prog = store.get(K_PROGRESS, {})["p" + PHASE_ID] || {};
+    $$(".toc a.lvl-2").forEach(function (a) {
+      var c = $(".toc-check", a);
+      if (prog[a.dataset.target]) { if (!c) a.appendChild(el("span", { class: "toc-check" }, "✓")); }
+      else if (c) c.remove();
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     9. Pager (prev / next phase)
+     ------------------------------------------------------------------ */
+  function buildPager() {
+    var holder = $(".pager");
+    if (!holder || !PHASE) return;
+    var prev = PHASES[PHASE.id - 1], next = PHASES[PHASE.id + 1];
+    function link(p, cls, label) {
+      if (!p && cls === "next") return el("a", { class: cls, href: homeHref() }, "<small>The road goes ever on →</small><b>🏠 Back to the journey map</b>").outerHTML;
+      if (!p) return el("a", { class: cls + " is-disabled", href: homeHref() }, "<small>" + label + "</small><b>—</b>").outerHTML;
+      var ok = p.ready;
+      return el("a", { class: cls + (ok ? "" : " is-disabled"), href: ok ? p.file : "#" },
+        "<small>" + label + (ok ? "" : " · coming soon") + "</small><b>" + p.icon + " Phase " + p.id + ": " + esc(p.title) + "</b>").outerHTML;
+    }
+    holder.innerHTML = link(prev, "prev", "← Previous") + link(next, "next", "Next →");
+  }
+
+  /* ------------------------------------------------------------------
+     10. Code blocks: wrap, highlight, copy
+     ------------------------------------------------------------------ */
+  var KW = {
+    python: "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self print len range",
+    java: "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record true false null",
+    js: "await break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async of true false null undefined",
+    sql: "SELECT FROM WHERE GROUP BY ORDER HAVING JOIN LEFT RIGHT INNER OUTER ON AS AND OR NOT IN IS NULL INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE INDEX LIMIT DISTINCT COUNT SUM AVG MIN MAX CASE WHEN THEN ELSE END DESC ASC LIKE BETWEEN UNION ALL WITH",
+    bash: "if then else fi for do done while in case esac function export echo cd ls pip python conda source uv mkdir cat curl git docker kubectl npm"
+  };
+  function highlight(code, lang) {
+    lang = (lang || "").toLowerCase();
+    if (lang === "javascript" || lang === "ts" || lang === "typescript" || lang === "json") lang = "js";
+    if (lang === "shell" || lang === "sh" || lang === "powershell" || lang === "yaml" || lang === "yml" || lang === "dockerfile") lang = "bash";
+    if (lang === "groovy" || lang === "kotlin") lang = "java";
+    if (!KW[lang]) return esc(code);
+    var com = (lang === "python" || lang === "bash") ? "#[^\\n]*" : (lang === "sql" ? "--[^\\n]*" : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/");
+    var str = lang === "python" ? "[rRbBfF]{0,2}(?:\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*')" : "\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`";
+    var kw = "\\b(?:" + KW[lang].split(" ").join("|") + ")\\b";
+    var re = new RegExp("(" + com + ")|(" + str + ")|(@\\w+)|(\\b\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?\\b)|(" + kw + ")|(\\b[A-Z][A-Za-z0-9_]*\\b)|(\\b[a-zA-Z_]\\w*(?=\\s*\\())", lang === "sql" ? "gi" : "g");
+    var out = "", last = 0, m;
+    while ((m = re.exec(code))) {
+      out += esc(code.slice(last, m.index));
+      var cls = m[1] ? "com" : m[2] ? "str" : m[3] ? "dec" : m[4] ? "num" : m[5] ? "kw" : m[6] ? (lang === "sql" || lang === "bash" ? "" : "type") : "fn";
+      out += cls ? '<span class="tok-' + cls + '">' + esc(m[0]) + "</span>" : esc(m[0]);
+      last = re.lastIndex;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    return out + esc(code.slice(last));
+  }
+
+  function initCode() {
+    $$("pre[data-lang]").forEach(function (pre) {
+      if (pre.closest(".code")) return;
+      var lang = pre.getAttribute("data-lang");
+      var title = pre.getAttribute("data-title") || "";
+      var codeEl = pre.querySelector("code") || pre;
+      var raw = codeEl.textContent.replace(/^\n/, "").replace(/\s+$/, "");
+      codeEl.innerHTML = highlight(raw, lang);
+      var wrap = el("div", { class: "code" });
+      var head = el("div", { class: "code-head" }, '<span class="dots"><i></i><i></i><i></i></span><span>' + esc(title) + '</span><span class="lang ' + esc(lang) + '">' + esc(lang) + "</span>");
+      var btn = el("button", { class: "copy-btn", type: "button" }, "Copy");
+      btn.addEventListener("click", function () {
+        var done = function () { btn.textContent = "Copied ✓"; btn.classList.add("is-copied"); setTimeout(function () { btn.textContent = "Copy"; btn.classList.remove("is-copied"); }, 1600); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(raw).then(done, function () { fallbackCopy(raw); done(); });
+        else { fallbackCopy(raw); done(); }
+      });
+      head.appendChild(btn);
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(head); wrap.appendChild(pre);
+    });
+  }
+  function fallbackCopy(text) {
+    var ta = el("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) { /* ignore */ }
+    ta.remove();
+  }
+
+  /* ------------------------------------------------------------------
+     11. Tabs
+     ------------------------------------------------------------------ */
+  function initTabs() {
+    $$(".tabs").forEach(function (tabs) {
+      var panels = $$(":scope > .tab-panel", tabs);
+      var list = el("div", { class: "tab-list", role: "tablist" });
+      panels.forEach(function (p, i) {
+        var b = el("button", { class: "tab-btn" + (i === 0 ? " is-active" : ""), type: "button", role: "tab" }, p.getAttribute("data-tab"));
+        p.hidden = i !== 0;
+        b.addEventListener("click", function () {
+          $$(".tab-btn", list).forEach(function (x) { x.classList.remove("is-active"); });
+          b.classList.add("is-active");
+          panels.forEach(function (x) { x.hidden = x !== p; });
+          window.dispatchEvent(new Event("resize"));
+        });
+        list.appendChild(b);
+      });
+      tabs.insertBefore(list, tabs.firstChild);
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     12. Quizzes
+     ------------------------------------------------------------------ */
+  function initQuizzes() {
+    var saved = store.get(K_QUIZ, {});
+    $$(".quiz").forEach(function (quiz, qi) {
+      var qid = (PHASE_ID != null ? "p" + PHASE_ID : "x") + "-q" + qi;
+      var qs = $$(".q", quiz);
+      var head = $(".quiz-head", quiz);
+      if (!head) {
+        head = el("div", { class: "quiz-head" }, "<span>🧪</span><h4>" + esc(quiz.getAttribute("data-title") || "Check your understanding") + "</h4>");
+        quiz.insertBefore(head, quiz.firstChild);
+      }
+      var score = el("span", { class: "score" }); head.appendChild(score);
+      var answered = 0, correct = 0;
+      function paint() { score.textContent = correct + " / " + qs.length + " correct"; }
+      qs.forEach(function (q) {
+        var ans = parseInt(q.getAttribute("data-answer"), 10);
+        var opts = $$(".q-opt", q);
+        var exp = $(".q-explain", q);
+        if (exp) exp.hidden = true;
+        opts.forEach(function (o, i) {
+          o.setAttribute("type", "button");
+          o.setAttribute("data-letter", String.fromCharCode(65 + i));
+          o.addEventListener("click", function () {
+            opts.forEach(function (x, j) { x.disabled = true; if (j === ans) x.classList.add("is-correct"); });
+            if (i !== ans) o.classList.add("is-wrong"); else correct++;
+            answered++;
+            if (exp) exp.hidden = false;
+            paint();
+            if (answered === qs.length) {
+              saved[qid] = { correct: correct, total: qs.length }; store.set(K_QUIZ, saved);
+              toast(correct === qs.length ? "Flawless! 🏆 " + correct + "/" + qs.length : "Quiz done: " + correct + "/" + qs.length + ". Review the explanations.");
+              if (!$(".quiz-reset", quiz)) {
+                var r = el("button", { class: "btn sm quiz-reset", type: "button", style: "margin-top:16px" }, "↺ Retry quiz");
+                r.addEventListener("click", function () {
+                  answered = 0; correct = 0; paint();
+                  qs.forEach(function (qq) { $$(".q-opt", qq).forEach(function (x) { x.disabled = false; x.classList.remove("is-correct", "is-wrong"); }); var e = $(".q-explain", qq); if (e) e.hidden = true; });
+                  r.remove();
+                });
+                quiz.appendChild(r);
+              }
+            }
+          });
+        });
+      });
+      paint();
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     13. Flashcards:  <div class="flash" data-front="Term">Definition</div>
+     ------------------------------------------------------------------ */
+  function initFlashcards() {
+    $$(".flash[data-front]").forEach(function (f) {
+      var back = f.innerHTML;
+      f.innerHTML = '<div class="flash-inner"><div class="flash-face flash-front"><b>' + esc(f.getAttribute("data-front")) +
+        '</b><small>tap to flip</small></div><div class="flash-face flash-back">' + back + "</div></div>";
+      f.setAttribute("tabindex", "0"); f.setAttribute("role", "button");
+      var flip = function () { f.classList.toggle("is-flipped"); };
+      f.addEventListener("click", flip);
+      f.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } });
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     14. Math (KaTeX auto-render, bundled locally)
+     ------------------------------------------------------------------ */
+  function renderMath(node) {
+    if (typeof window.renderMathInElement !== "function") return;
+    window.renderMathInElement(node || document.body, {
+      delimiters: [{ left: "$$", right: "$$", display: true }, { left: "\\(", right: "\\)", display: false }],
+      throwOnError: false,
+      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"]
+    });
+  }
+  function tex(target, src, display) {
+    if (!window.katex) { target.textContent = src; return; }
+    try { window.katex.render(src, target, { throwOnError: false, displayMode: !!display }); } catch (e) { target.textContent = src; }
+  }
+
+  /* ------------------------------------------------------------------
+     15. Reveal-on-scroll
+     ------------------------------------------------------------------ */
+  function initReveal() {
+    if (!("IntersectionObserver" in window)) return;
+    var items = $$(".demo, .card, .eq, .quiz, .flash, .compare, .reveal-me");
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("is-in"); io.unobserve(e.target); } });
+    }, { rootMargin: "0px 0px -8% 0px" });
+    items.forEach(function (n) { n.classList.add("reveal"); io.observe(n); });
+  }
+
+  /* ------------------------------------------------------------------
+     16. Canvas helper for interactive demos
+         OG.canvas(canvasEl, drawFn, {height}) -> { ctx, w, h, redraw }
+     ------------------------------------------------------------------ */
+  function canvas(cv, draw, opts) {
+    opts = opts || {};
+    var ctx = cv.getContext("2d");
+    var api = { ctx: ctx, w: 0, h: 0, cv: cv, redraw: function () {} };
+    function size() {
+      var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      var w = cv.clientWidth || cv.parentNode.clientWidth;
+      var h = opts.aspect ? Math.round(w / opts.aspect) : (opts.height || 320);
+      if (opts.maxHeight) h = Math.min(h, opts.maxHeight);
+      if (opts.minHeight) h = Math.max(h, opts.minHeight);
+      cv.style.height = h + "px";
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      api.w = w; api.h = h;
+    }
+    api.redraw = function () { if (!api.w) size(); ctx.clearRect(0, 0, api.w, api.h); draw(ctx, api.w, api.h, api); };
+    size(); api.redraw();
+    if ("ResizeObserver" in window) {
+      var lastW = 0;
+      new ResizeObserver(function () { var w = cv.clientWidth; if (w && w !== lastW) { lastW = w; size(); api.redraw(); } }).observe(cv);
+    }
+    window.addEventListener("og:theme", function () { setTimeout(api.redraw, 30); });
+    return api;
+  }
+  function pointer(cv, e) {
+    var r = cv.getBoundingClientRect();
+    var t = e.touches ? e.touches[0] : e;
+    return { x: t.clientX - r.left, y: t.clientY - r.top };
+  }
+  // Theme-aware palette for canvas drawing
+  function palette() {
+    return {
+      bg: cssVar("--bg-2"), text: cssVar("--text"), text2: cssVar("--text-2"), muted: cssVar("--muted"), faint: cssVar("--faint"),
+      grid: rgbaFromCss(cssVar("--border")), gridStrong: rgbaFromCss(cssVar("--border-strong")),
+      phase: "rgb(" + cssVar("--phase-rgb") + ")", phaseA: function (a) { return "rgba(" + cssVar("--phase-rgb") + "," + a + ")"; },
+      gold: cssVar("--gold"), violet: cssVar("--violet"), cyan: cssVar("--cyan"), pink: cssVar("--pink"),
+      green: cssVar("--green"), red: cssVar("--red"), blue: cssVar("--blue"), ember: cssVar("--ember"), amber: cssVar("--amber"),
+      mono: cssVar("--font-mono") || "monospace", sans: cssVar("--font-sans") || "sans-serif"
+    };
+  }
+  function rgbaFromCss(v) { return v || "rgba(128,128,128,.2)"; }
+  function arrow(ctx, x1, y1, x2, y2, color, width, head) {
+    head = head || 11; width = width || 2.5;
+    var a = Math.atan2(y2 - y1, x2 - x1);
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = width; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2 - Math.cos(a) * head * 0.7, y2 - Math.sin(a) * head * 0.7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(a - 0.42), y2 - head * Math.sin(a - 0.42));
+    ctx.lineTo(x2 - head * Math.cos(a + 0.42), y2 - head * Math.sin(a + 0.42));
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* ------------------------------------------------------------------
+     17. Boot
+     ------------------------------------------------------------------ */
+  function boot() {
+    body = document.body;
+    ROOT = body.getAttribute("data-root") || ".";
+    var pid = body.getAttribute("data-phase");
+    if (pid != null && pid !== "") {
+      PHASE_ID = parseInt(pid, 10);
+      PHASE = PHASES[PHASE_ID];
+      body.style.setProperty("--phase-rgb", PHASE.rgb);
+      body.style.setProperty("--phase", "rgb(" + PHASE.rgb + ")");
+    }
+    buildHeader();
+    initCode();
+    initTabs();
+    initQuizzes();
+    initFlashcards();
+    initSectionsProgress();
+    buildTOC();
+    buildPager();
+    buildFooter();
+    renderMath();
+    initReveal();
+    // Deep-link: re-scroll to hash after layout shifts (math render etc.)
+    if (location.hash) setTimeout(function () { var t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }, 120);
+    window.dispatchEvent(new Event("og:ready"));
+  }
+
+  window.OG = {
+    PHASES: PHASES, BOOKS: BOOKS, store: store,
+    keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ },
+    phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
+    $: $, $$: $$, el: el, esc: esc, cssVar: cssVar, rgbVar: rgbVar, clamp: clamp, fmt: fmt,
+    toast: toast, tex: tex, renderMath: renderMath, canvas: canvas, pointer: pointer, palette: palette, arrow: arrow,
+    highlight: highlight, toggleTheme: toggleTheme,
+    onReady: function (fn) { if (window.__ogReady) fn(); else window.addEventListener("og:ready", fn); }
+  };
+  window.addEventListener("og:ready", function () { window.__ogReady = true; });
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 5 · The Transformer Architecture — The One Guide</title>
+<meta name="description" content="Self-attention, Q/K/V, multi-head attention, positional encoding, transformer blocks, BERT vs GPT vs T5, and how LLMs generate text — with live, step-by-step demos.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="5">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 05 · Book III · Rivendell</span>
+      <h1>The <span class="accent">Transformer</span></h1>
+      <p class="lede">In 2017 a Google paper titled <em>"Attention Is All You Need"</em> introduced an architecture with no recurrence and no convolutions, just <strong>attention</strong>, layered and repeated. It trains in parallel, scales smoothly, and captures relationships across thousands of tokens. Every major LLM (GPT, Claude, Gemini, Llama, Mistral) is a transformer. This is the council of Rivendell, where the secret is revealed.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>11</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">⚡ Core formula: <b>softmax(QKᵀ/√d)V</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">05</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Explain what problem attention solves and how self-attention works</li>
+      <li>Compute scaled dot-product attention by hand from Q, K and V</li>
+      <li>Explain multi-head attention and what different heads learn</li>
+      <li>Describe positional encodings (sinusoidal, learned, RoPE)</li>
+      <li>Walk through a transformer block: attention, FFN, residuals, LayerNorm</li>
+      <li>Explain causal masking and cross-attention</li>
+      <li>Tell encoder-only (BERT), decoder-only (GPT) and encoder-decoder (T5) models apart</li>
+      <li>Explain generation: logits, temperature, top-k, top-p, beam search, KV cache</li>
+      <li>Derive a model's parameter count, FLOPs and KV-cache memory from its configuration</li>
+      <li>Read and run a complete GPT implementation in PyTorch, line by line</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="attention">
+  <div class="section-head">
+    <span class="section-num">5.1</span>
+    <div><h2>The Attention Mechanism</h2><p>Every token gets to look at every other token and decide what matters.</p></div>
+  </div>
+
+  <p class="lead-p">Recall the two RNN problems from Phase 3: everything is squeezed through one hidden state (<strong>the bottleneck</strong>), and tokens are processed one after another (<strong>no parallelism</strong>). Attention solves both. Instead of passing memory along a chain, it lets each position <strong>directly look at every other position</strong> and pull in whatever information is relevant, all at once.</p>
+
+  <h3 id="big-picture">The big picture: what a transformer computes</h3>
+  <p>Before zooming into attention, here is the entire journey of one prompt through a GPT-style model. Every term in this diagram is explained in this phase; return to it whenever you lose your place.</p>
+  <div class="text-figure">"The ring was" ──tokenizer──► token IDs [464, 5858, 373]                       shape (T,)         T = 3
+        │
+        ▼ embedding lookup (one row of a V × d table per token)
+  X₀  = token vectors (+ position information)                               shape (T, d)       d = 4096
+        │
+        ▼ ┌─────────────── transformer block ×L (e.g. L = 32) ───────────────┐
+          │ H = X + MultiHeadAttention(Norm(X))   ← tokens exchange information │
+          │ X = H + FeedForward(Norm(H))          ← each token processes it     │
+          └──────────────────────────────────────────────────────────────────┘
+        │                                                                     shape stays (T, d)
+        ▼ final Norm, then multiply by the output matrix (d × V)
+  logits: one score per vocabulary token, at every position                  shape (T, V)       V ≈ 100k
+        │
+        ▼ take the LAST position's logits → softmax → pick a token
+  next token " Frodo" ──► append to the input and repeat</div>
+  <span class="fig-cap">Figure 5.1 · One forward pass of a decoder-only transformer. The token IDs shown are illustrative.</span>
+  <p>Three things stand out. The shape <strong>(T, d)</strong> is preserved through every block, so blocks can be stacked as deep as you like. Each block has exactly two jobs: <strong>attention</strong> moves information <em>between</em> positions, and the <strong>feed-forward network</strong> transforms information <em>within</em> each position. And the model produces a prediction at <em>every</em> position simultaneously, which is what makes training so efficient (Section 5.2). The rest of this phase takes each box apart.</p>
+
+  <h3 id="attn-intuition">The intuition</h3>
+  <p>Consider: <em>"The <strong>animal</strong> didn't cross the street because <strong>it</strong> was too tired."</em> To understand "it", you need "animal", seven words back. Change "tired" to "wide" and "it" now refers to "street". Meaning depends on <strong>relationships between tokens</strong>, possibly far apart, and which relationships matter depends on the content itself.</p>
+  <p>Self-attention computes, for each token, a <strong>weighted average of all tokens' representations</strong>, where the weights say how relevant each other token is. After attention, the vector for "it" contains a large dose of "animal". It has become <em>contextual</em>, exactly like the "bank" example in Phase 4.</p>
+
+  <h4>The simplest possible attention</h4>
+  <p>Strip the idea to its bare minimum. Given token vectors \( \mathbf{x}_1, \dots, \mathbf{x}_n \), compute a new vector for each token as a weighted average of all tokens, with weights based on how similar they are:</p>
+  <div class="eq"><span class="eq-label">Attention without any learned parameters</span>
+    $$\mathbf{y}_i = \sum_{j=1}^{n} \alpha_{ij}\,\mathbf{x}_j, \qquad \alpha_{ij} = \frac{\exp(\mathbf{x}_i \cdot \mathbf{x}_j)}{\sum_{k=1}^{n}\exp(\mathbf{x}_i \cdot \mathbf{x}_k)}$$
+    <p class="eq-plain">Score every pair with a dot product, turn each token's scores into weights with softmax, and replace each token by the weighted average. Each output is a blend of the inputs, tilted toward the most similar ones.</p>
+  </div>
+  <p>This already captures the core mechanism: every token can draw information from every other token in one step, regardless of distance, and the weights depend on the content. But it has three serious problems, and fixing them leads directly to queries, keys and values:</p>
+  <ol>
+    <li><strong>Every token attends mostly to itself.</strong> A vector's dot product with itself, \( \lVert\mathbf{x}_i\rVert^2 \), is usually larger than with any other vector, so the weight on itself dominates and little context gets mixed in.</li>
+    <li><strong>Relevance is forced to be symmetric.</strong> \( \mathbf{x}_i \cdot \mathbf{x}_j = \mathbf{x}_j \cdot \mathbf{x}_i \). But relevance is directional: "it" needs to look at "animal" to resolve its meaning, while "animal" has little need to look at "it".</li>
+    <li><strong>The same vector does two jobs.</strong> The vector is used both to decide <em>who</em> to attend to and as the <em>content</em> that gets copied. The features that make a good "address" (am I a noun? where am I?) are not the same as the information worth passing on.</li>
+  </ol>
+  <p>The fix is to give each token three different learned views of itself.</p>
+
+  <h3 id="qkv">Queries, Keys and Values</h3>
+  <p>To compute those relevance weights, each token's embedding \( \mathbf{x}_i \) is projected into three different vectors by three learned weight matrices:</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">❓</span>Query \( \mathbf{q} = \mathbf{x}W_Q \)</h5><p>"What am I looking for?" "it" asks: <em>which noun do I refer to?</em></p></div>
+    <div class="card"><h5><span class="ico">🔑</span>Key \( \mathbf{k} = \mathbf{x}W_K \)</h5><p>"What do I offer, what am I about?" "animal" advertises: <em>I'm a living noun, a possible subject.</em></p></div>
+    <div class="card"><h5><span class="ico">📦</span>Value \( \mathbf{v} = \mathbf{x}W_V \)</h5><p>"What information do I pass on if you pick me?" The actual content to be mixed in.</p></div>
+  </div>
+  <div class="callout java"><span class="callout-title">Coming from SQL: attention is a soft database lookup</span><p>A SQL query <code>SELECT value FROM memory WHERE key = 'animal'</code> does a <strong>hard</strong> match: one row or nothing. Attention does a <strong>soft</strong> match: compare the query against <em>every</em> key, turn similarities into weights that sum to 1, and return a <em>weighted blend</em> of all values. Because it's a smooth, differentiable "lookup", gradients can teach the model what to look for.</p></div>
+  <p>Each projection is an ordinary learned matrix, applied to every token in the same way. With model width \( d_{\text{model}} \) and a head dimension \( d_k \), the shapes are \( W_Q, W_K \in \mathbb{R}^{d_{\text{model}} \times d_k} \) and \( W_V \in \mathbb{R}^{d_{\text{model}} \times d_v} \) (usually \( d_v = d_k \)). The three projections fix all three problems above:</p>
+  <ul>
+    <li>Relevance is now \( \mathbf{q}_i \cdot \mathbf{k}_j = \mathbf{x}_i W_Q W_K^\top \mathbf{x}_j^\top \), which is <strong>not symmetric</strong>, since \( W_Q \ne W_K \). "it → animal" can score high while "animal → it" scores low.</li>
+    <li>A token no longer automatically matches itself: \( \mathbf{q}_i \cdot \mathbf{k}_i \) is only large if the model learns to make it so.</li>
+    <li>The <strong>addressing</strong> (Q and K) is separated from the <strong>content</strong> (V). The model can learn to find a token because it's "the most recent noun" while copying over a completely different aspect of it, such as its gender or number.</li>
+  </ul>
+  <p>Because the projections usually map to a smaller dimension (\( d_k = 128 \) from \( d_{\text{model}} = 4096 \), for example), each one also acts as a <em>filter</em>: it selects the particular subspace of features relevant to that kind of lookup and ignores the rest.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗄️</span><h4>Attention as a Soft Lookup</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-qkv"></div>
+  </div>
+
+  <h3 id="sdpa">Scaled dot-product attention</h3>
+  <p>For all tokens at once, in matrix form, this is the most important equation in modern AI:</p>
+  <div class="eq"><span class="eq-label">Scaled dot-product attention</span>
+    $$\text{Attention}(Q, K, V) = \text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V$$
+    <dl class="eq-legend">
+      <dt>\( Q, K, V \)</dt><dd>matrices with one row per token (shape \( n \times d_k \)), obtained as \( XW_Q, XW_K, XW_V \)</dd>
+      <dt>\( QK^\top \)</dt><dd>an \( n \times n \) matrix of dot products: entry \( (i,j) \) = how well token \( i \)'s query matches token \( j \)'s key</dd>
+      <dt>\( \sqrt{d_k} \)</dt><dd>scaling: dot products grow with dimension, and huge scores would push softmax into one-hot territory with vanishing gradients</dd>
+      <dt>softmax (row-wise)</dt><dd>turns each row of scores into attention weights that sum to 1 (Phase 0)</dd>
+      <dt>\( \times V \)</dt><dd>each output row = the weighted average of value vectors</dd>
+    </dl>
+    <p class="eq-plain">Score every pair of tokens, normalize the scores into weights, and mix the values. Four matrix operations, fully parallel: perfect for GPUs.</p>
+  </div>
+  <div class="worked"><div class="w-head">Self-attention computed completely by hand</div><div class="w-body">
+    <p>Three tokens, model width \( d_{\text{model}} = 4 \), head dimension \( d_k = d_v = 2 \). Every number below can be checked with a pencil.</p>
+    <p><strong>Input</strong> (one row per token) and the three learned projection matrices:</p>
+    $$X = \begin{bmatrix} 1 & 0 & 1 & 0 \\ 0 & 1 & 0 & 1 \\ 1 & 1 & 1 & 1 \end{bmatrix}, \quad
+    W_Q = \begin{bmatrix} 1 & 0 \\ 0 & 1 \\ 1 & 0 \\ 0 & 1 \end{bmatrix}, \quad
+    W_K = \begin{bmatrix} 0 & 1 \\ 1 & 0 \\ 0 & 1 \\ 1 & 0 \end{bmatrix}, \quad
+    W_V = \begin{bmatrix} 1 & 0 \\ 0 & 1 \\ 0 & 0 \\ 0 & 0 \end{bmatrix}$$
+    <ol class="w-steps">
+      <li><strong>Project.</strong> Each row of \(X\) times each matrix:
+        $$Q = XW_Q = \begin{bmatrix} 2 & 0 \\ 0 & 2 \\ 2 & 2 \end{bmatrix}, \quad K = XW_K = \begin{bmatrix} 0 & 2 \\ 2 & 0 \\ 2 & 2 \end{bmatrix}, \quad V = XW_V = \begin{bmatrix} 1 & 0 \\ 0 & 1 \\ 1 & 1 \end{bmatrix}$$
+        For example, token 1's query is \( [1,0,1,0]\,W_Q = [1 + 1,\ 0 + 0] = [2, 0] \).</li>
+      <li><strong>Score every pair</strong> with \( QK^\top \). Entry \( (i, j) \) is query \(i\) dotted with key \(j\):
+        $$QK^\top = \begin{bmatrix} 0 & 4 & 4 \\ 4 & 0 & 4 \\ 4 & 4 & 8 \end{bmatrix}$$
+        For example, \( \mathbf{q}_1 \cdot \mathbf{k}_2 = 2 \cdot 2 + 0 \cdot 0 = 4 \), and \( \mathbf{q}_1 \cdot \mathbf{k}_1 = 2 \cdot 0 + 0 \cdot 2 = 0 \): token 1 doesn't match itself at all.</li>
+      <li><strong>Scale</strong> by \( \sqrt{d_k} = \sqrt{2} \approx 1.414 \):
+        $$\frac{QK^\top}{\sqrt{2}} \approx \begin{bmatrix} 0 & 2.83 & 2.83 \\ 2.83 & 0 & 2.83 \\ 2.83 & 2.83 & 5.66 \end{bmatrix}$$</li>
+      <li><strong>Softmax each row.</strong> Row 1: \( e^0 = 1 \), \( e^{2.83} \approx 16.9 \), \( e^{2.83} \approx 16.9 \); total 34.8; weights \( [0.029,\ 0.486,\ 0.486] \). Row 2 is the mirror image: \( [0.486,\ 0.029,\ 0.486] \). Row 3: \( 16.9, 16.9, e^{5.66} \approx 286 \); total 320; weights \( [0.053,\ 0.053,\ 0.894] \).
+        $$A = \begin{bmatrix} 0.029 & 0.486 & 0.486 \\ 0.486 & 0.029 & 0.486 \\ 0.053 & 0.053 & 0.894 \end{bmatrix}$$
+        Every row sums to 1: each is a probability distribution over which tokens to listen to.</li>
+      <li><strong>Mix the values:</strong> output row \(i\) is \( \sum_j A_{ij}\mathbf{v}_j \).
+        Row 1: \( 0.029[1, 0] + 0.486[0, 1] + 0.486[1, 1] = [0.514,\ 0.971] \).
+        Row 2: \( [0.971,\ 0.514] \). Row 3: \( 0.053[1, 0] + 0.053[0, 1] + 0.894[1, 1] = [0.947,\ 0.947] \).</li>
+    </ol>
+    <div class="answer">The output has one new 2-dimensional vector per token. Token 1 ignored itself and became mostly a blend of tokens 2 and 3; token 3 mostly kept its own value. Without the \( \sqrt{2} \) scaling, row 3's softmax would have been \( [0.018,\ 0.018,\ 0.965] \), noticeably sharper, which previews why scaling matters at realistic dimensions. In a real model these weights aren't hand-picked: \( W_Q, W_K, W_V \) are learned by backpropagation so that the resulting mixing is useful for predicting the next token.</div>
+  </div></div>
+
+  <details class="deep"><summary>Why divide by √d<sub>k</sub>: the variance argument, with numbers</summary><div class="deep-body">
+    <p>Suppose the components of a query and a key are independent random numbers with mean 0 and variance 1, which is roughly the situation at initialization. Their dot product \( \mathbf{q} \cdot \mathbf{k} = \sum_{i=1}^{d_k} q_i k_i \) is a sum of \( d_k \) independent terms. Each term \( q_i k_i \) has mean 0 and variance \( \mathbb{E}[q_i^2]\,\mathbb{E}[k_i^2] = 1 \). Variances of independent terms add, so the dot product has variance \( d_k \) and standard deviation \( \sqrt{d_k} \).</p>
+    <p>With \( d_k = 128 \), typical scores therefore spread with a standard deviation of about 11.3. Two scores that differ by 11.3 have a softmax ratio of \( e^{11.3} \approx 80{,}000 \): the softmax puts essentially all weight on the single largest score. That's a problem twice over. The attention can't blend information, and the softmax's gradient is nearly zero when it's saturated, so the model barely learns.</p>
+    <p>Dividing by \( \sqrt{d_k} \) brings the standard deviation back to 1, whatever the head dimension, so the softmax starts in a responsive range. The model can still learn to make attention sharp where that helps, by growing the relevant query and key components; it just doesn't start out saturated.</p>
+  </div></details>
+
+  <h4>Shapes in a real model</h4>
+  <p>Production code processes a batch of sequences and all heads at once, so the tensors gain extra dimensions. For a model with \( d_{\text{model}} = 4096 \), 32 heads and head dimension 128, processing a batch of \(B\) sequences of length \(T\):</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Tensor</th><th>Shape</th><th>Example (B = 1, T = 2,048)</th></tr></thead>
+    <tbody>
+      <tr><td>Input to the block</td><td>(B, T, d_model)</td><td>(1, 2048, 4096)</td></tr>
+      <tr><td>Q, K, V after projection and splitting into heads</td><td>(B, heads, T, d_head)</td><td>(1, 32, 2048, 128)</td></tr>
+      <tr><td>Scores \( QK^\top \) and attention weights</td><td>(B, heads, T, T)</td><td>(1, 32, 2048, 2048): 134 million numbers</td></tr>
+      <tr><td>Weighted values, then heads concatenated</td><td>(B, T, d_model)</td><td>(1, 2048, 4096)</td></tr>
+    </tbody>
+  </table></div>
+  <p>The scores tensor is the one that grows with \( T^2 \). At 2,048 tokens it already holds 134 million numbers per layer; at 128,000 tokens it would hold over 500 billion. Computing and storing it explicitly is impossible at that length, which is why efficient attention kernels never build it in full (FlashAttention, Section 5.2).</p>
+
+  <h4>What attention costs</h4>
+  <p>For a sequence of length \(n\) and model width \(d\): the projections to Q, K, V and the output projection cost about \( 4nd^2 \) multiply-adds, while the scores \( QK^\top \) and the weighted sum of values cost about \( 2n^2d \). For short sequences (\( n \ll d \)) the projections dominate; once \( n \) exceeds about \( 2d \), the quadratic term takes over. That's the precise sense in which attention is "quadratic in context length": the cost of letting every token look at every other token.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Self-Attention, Computed Step by Step</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-selfattn"></div>
+  </div>
+
+  <details class="deep"><summary>Three other ways to see attention</summary><div class="deep-body">
+    <p><strong>A soft dictionary.</strong> As the SQL analogy says, it's a key–value store queried by similarity instead of equality. A differentiable read from memory.</p>
+    <p><strong>Message passing on a complete graph.</strong> Treat tokens as nodes in a graph where every node is connected to every other. In each layer, every node sends a message (its value) to every other node, and each receiver decides how much to listen to each sender (the attention weights). Graph neural networks use the same pattern on sparser graphs; a transformer is a graph network on a fully connected graph whose edge weights are computed on the fly.</p>
+    <p><strong>Kernel smoothing.</strong> Statisticians have long estimated a value at a point as a similarity-weighted average of observed values (Nadaraya–Watson regression). Attention is exactly that form, with a learned similarity function \( \exp(\mathbf{q}\cdot\mathbf{k}/\sqrt{d_k}) \). This view explains why attention is good at retrieving and interpolating information from its context, which is the mechanism behind in-context learning.</p>
+  </div></details>
+
+  <h3 id="multihead">Multi-head attention</h3>
+  <p>One attention pattern can only capture one kind of relationship at a time. <strong>Multi-head attention</strong> runs \( h \) attention operations in parallel (e.g. 12, 32 or 96 heads), each with its own smaller \( W_Q, W_K, W_V \) (dimension \( d/h \)). Their outputs are concatenated and mixed by an output matrix:</p>
+  <div class="eq"><span class="eq-label">Multi-head attention</span>
+    $$\text{MultiHead}(X) = \text{Concat}(\text{head}_1, \ldots, \text{head}_h)\,W_O, \quad \text{head}_i = \text{Attention}(XW_Q^{(i)}, XW_K^{(i)}, XW_V^{(i)})$$
+    <p class="eq-plain">Several "perspectives" at once: one head tracks grammar, another resolves pronouns, another looks at the previous word. Same compute as one big head, far more expressive.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>👁️</span><h4>What Do Attention Heads Look At?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-heads"></div>
+  </div>
+  <h4>How the heads are actually implemented</h4>
+  <p>In practice, the per-head matrices aren't stored separately. One big \( d_{\text{model}} \times d_{\text{model}} \) matrix each for Q, K and V computes all heads at once, and the result is then <em>reshaped</em>:</p>
+  <ol class="steps">
+    <li><strong>Project</strong>\( Q = XW_Q \) with shape (T, 4096).</li>
+    <li><strong>Split</strong>View the 4,096 columns as 32 heads × 128 dimensions: shape (T, 32, 128), then reorder to (32, T, 128), so each head has its own (T, 128) matrix.</li>
+    <li><strong>Attend per head</strong>Run scaled dot-product attention independently in each of the 32 heads, in parallel. Each produces (T, 128).</li>
+    <li><strong>Concatenate</strong>Reorder back and flatten to (T, 4096): head 1's 128 output values, then head 2's, and so on.</li>
+    <li><strong>Mix</strong>Multiply by \( W_O \) (4096 × 4096), which lets every output dimension combine information from all heads.</li>
+  </ol>
+  <p>The parameter count of one attention layer is therefore \( 4 d_{\text{model}}^2 \) (Q, K, V and O), about 67 million for \( d_{\text{model}} = 4096 \), regardless of the number of heads. Splitting into heads doesn't add parameters; it changes what the same parameters can express.</p>
+
+  <h4>Why several small heads beat one big head</h4>
+  <p>Each head produces <em>one</em> attention distribution per token: one set of weights saying where to look. A single head therefore has to compromise when a token needs information from several places for different reasons. The verb "sat" in "the cat that the dog chased sat" needs its subject "cat" (for agreement and meaning) and also nearby context, and a single weighted average blurs them together. With many heads, each can specialize in one relationship and produce a sharp pattern, and \( W_O \) combines the results. The price is that each head works in a smaller subspace (128 dimensions instead of 4,096), which turns out to be plenty for any one relationship.</p>
+
+  <h4>What do heads learn?</h4>
+  <p>Interpretability research has identified recurring head types in trained models. These are findings from specific studies, not guaranteed properties of every model, but they make the mechanism concrete:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Head type</th><th>Pattern</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td>Previous-token head</td><td>Each token attends to the token just before it</td><td>Builds local context ("the" + "ring" → this is the phrase "the ring")</td></tr>
+      <tr><td>Induction head</td><td>If the current token A appeared earlier followed by B, attend to that B</td><td>Continues repeated patterns: having seen "Mr. Baggins … Mr." it predicts "Baggins". Found to play a major role in in-context learning.</td></tr>
+      <tr><td>Syntactic heads</td><td>Verbs attend to their subjects, adjectives to their nouns</td><td>Track grammatical structure</td></tr>
+      <tr><td>Delimiter / "no-op" heads</td><td>Attend to the first token or punctuation</td><td>A place to put attention weight when nothing relevant is present</td></tr>
+    </tbody>
+  </table></div>
+  <p>Induction heads are a good example of heads cooperating across layers: a previous-token head in an earlier layer writes "the token before me was A" into each position, and a head in a later layer uses that to find the position after the earlier A. Composition across layers is how stacks of simple attention operations produce sophisticated behavior.</p>
+
+  <h4>Sharing keys and values: MQA and GQA</h4>
+  <p>During generation, the keys and values of all previous tokens must be kept in memory (the KV cache, Section 5.4), separately for every head and layer. <strong>Multi-query attention (MQA)</strong> shares a single key head and value head across all query heads; <strong>grouped-query attention (GQA)</strong> is the middle ground, where groups of query heads share one key/value head. A model with 32 query heads and 8 key/value heads stores a quarter of the cache, and its \( W_K \) and \( W_V \) matrices shrink by the same factor, with little loss in quality. Most recent open LLMs use GQA.</p>
+
+  <div class="callout analogy"><span class="callout-title">Analogy: a panel of specialist readers</span><p>Give the same sentence to a grammarian, a detective tracking who's who, and a poet tracking rhythm. Each annotates what matters <em>to them</em>; you combine all their notes. Each layer adds another round of reading, building ever more abstract understanding.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 5.1</span>
+    <ol>
+      <li>In the hand-worked example, change token 3's input to \( [0, 0, 0, 0] \). What are its query, key and value, and what does token 3 now output?</li>
+      <li>A model has \( d_{\text{model}} = 2048 \) and 16 heads. What is the head dimension, and how many parameters does one attention layer have (ignoring biases)?</li>
+      <li>Why can't the attention weight matrix be computed once and reused for every input?</li>
+      <li>A model uses 64 query heads and 8 key/value heads. By what factor does GQA shrink the KV cache compared with standard multi-head attention?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> All three become \( [0, 0] \). Its scores against every key are 0, so after softmax it attends uniformly: weights \( [1/3, 1/3, 1/3] \). Its output is the average of the values, \( \tfrac{1}{3}([1,0] + [0,1] + [0,0]) = [0.333,\ 0.333] \). (Tokens 1 and 2 also change, since one of the keys and values they attend to is now zero.)</p>
+      <p><b>2.</b> \( 2048 / 16 = 128 \). Parameters: \( 4 \times 2048^2 = 16{,}777{,}216 \), about 16.8 million.</p>
+      <p><b>3.</b> The weights are computed from the queries and keys, which depend on the input tokens. Different sentences produce different relevance patterns; that content-dependence is the whole point of attention. The <em>projection matrices</em> are fixed after training; the attention weights are recomputed for every input.</p>
+      <p><b>4.</b> 8× smaller: keys and values are stored for 8 heads instead of 64.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Attention">
+    <div class="q" data-answer="2">
+      <div class="q-text">For a sequence of n tokens, what is the shape of the attention weight matrix softmax(QKᵀ/√d)?</div>
+      <div class="q-opts"><button class="q-opt">n × d</button><button class="q-opt">d × d</button><button class="q-opt">n × n</button><button class="q-opt">1 × n</button></div>
+      <div class="q-explain"><b>n × n</b>: one weight for every (token, token) pair. That's why attention cost grows quadratically with context length.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why divide by √d<sub>k</sub>?</div>
+      <div class="q-opts"><button class="q-opt">Large dot products saturate the softmax, causing tiny gradients; scaling keeps scores in a healthy range</button><button class="q-opt">To make the weights sum to 1</button><button class="q-opt">To reduce memory usage</button><button class="q-opt">To make attention causal</button></div>
+      <div class="q-explain"><b>Softmax saturation.</b> The variance of a dot product of random d-dimensional vectors grows like d. Dividing by √d keeps it around 1, so softmax doesn't collapse to one-hot.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In the SQL analogy, what's the key difference between attention and <code>WHERE key = query</code>?</div>
+      <div class="q-opts"><button class="q-opt">Attention can only return one row</button><button class="q-opt">Attention requires an index</button><button class="q-opt">Attention ignores the values</button><button class="q-opt">Attention returns a weighted blend of all values based on similarity, which is differentiable</button></div>
+      <div class="q-explain"><b>A soft, weighted lookup.</b> Every row contributes in proportion to its key's similarity with the query, which lets gradient descent learn what to look for.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="blocks">
+  <div class="section-head">
+    <span class="section-num">5.2</span>
+    <div><h2>Transformer Building Blocks</h2><p>Embeddings, positions, attention, feed-forward, residuals and normalization, stacked N times.</p></div>
+  </div>
+
+  <p class="lead-p">A transformer is surprisingly modular. Tokens are embedded and given position information, then pass through a stack of identical <strong>blocks</strong>. Each block has two sub-layers, <strong>multi-head attention</strong> (tokens exchange information) and a <strong>feed-forward network</strong> (each token processes what it gathered), each wrapped in a residual connection with layer normalization. Click through the architecture:</p>
+  <div class="demo">
+    <div class="demo-head"><span>🏛️</span><h4>Explore the Architecture (click any component)</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-arch"></div>
+  </div>
+
+  <h3 id="positional">Positional encoding</h3>
+  <p>Attention has a surprising blind spot: it's <strong>permutation-invariant</strong>. Shuffle the input tokens and each token computes the same weighted sums, just in a different order. On its own, attention sees a <em>bag</em> of tokens, so "dog bites man" and "man bites dog" look the same. Position must be injected explicitly.</p>
+  <div class="eq"><span class="eq-label">Sinusoidal positional encoding (original paper)</span>
+    $$PE_{(pos,\,2i)} = \sin\!\left(\frac{pos}{10000^{2i/d}}\right), \qquad PE_{(pos,\,2i+1)} = \cos\!\left(\frac{pos}{10000^{2i/d}}\right)$$
+    <p class="eq-plain">Each position gets a unique "fingerprint" of sine waves at many frequencies (like the hands of a clock spinning at different speeds), added to the token embedding. Nearby positions get similar fingerprints.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🌊</span><h4>Positional Encoding Explorer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-posenc"></div>
+  </div>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📚</span>Learned positions</h5><p>BERT and GPT-2 simply learn one embedding vector per position (up to a maximum length such as 512 or 1024). Simple, but they can't extrapolate beyond the trained length.</p></div>
+    <div class="card"><h5><span class="ico">🔄</span>RoPE (Rotary Position Embedding)</h5><p>Used by Llama, Mistral, Qwen and many others. Instead of adding a vector, it <strong>rotates</strong> each query and key by an angle proportional to its position. The dot product \( \mathbf{q}_m \cdot \mathbf{k}_n \) then depends only on the <em>relative</em> distance \( m - n \). It extends well to long contexts with scaling tricks.</p></div>
+  </div>
+
+  <h4>Why sine waves? The relative-position property</h4>
+  <p>The sinusoidal encoding pairs up dimensions: dimensions \(2i\) and \(2i+1\) hold \( \sin(\omega_i \cdot pos) \) and \( \cos(\omega_i \cdot pos) \) with frequency \( \omega_i = 1/10000^{2i/d} \). The first pair rotates once every \( 2\pi \approx 6.3 \) positions; the last pair takes about \( 2\pi \times 10{,}000 \approx 63{,}000 \) positions per cycle. Like the second, minute and hour hands of a clock, fast pairs distinguish neighboring positions and slow pairs distinguish distant ones.</p>
+  <p>Each pair is a point on a circle at angle \( \omega_i \cdot pos \). Moving \(k\) positions forward rotates every pair by a fixed angle \( \omega_i k \), whatever the starting position. A rotation is a linear operation, so "the position \(k\) steps after this one" is a fixed linear function of the current encoding. That makes it easy for attention's linear projections to express relative offsets such as "look 3 tokens back".</p>
+  <div class="worked"><div class="w-head">Sinusoidal encodings of the first few positions</div><div class="w-body">
+    <p>Take the fastest pair (\( \omega_0 = 1 \)) and a slow pair (\( \omega = 0.01 \)).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>position</th><th>\( \sin(pos) \)</th><th>\( \cos(pos) \)</th><th>\( \sin(0.01\,pos) \)</th><th>\( \cos(0.01\,pos) \)</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>0.000</td><td>1.000</td><td>0.000</td><td>1.000</td></tr>
+        <tr><td>1</td><td>0.841</td><td>0.540</td><td>0.010</td><td>1.000</td></tr>
+        <tr><td>2</td><td>0.909</td><td>−0.416</td><td>0.020</td><td>1.000</td></tr>
+        <tr><td>3</td><td>0.141</td><td>−0.990</td><td>0.030</td><td>1.000</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">The fast pair changes a lot between neighbors, so it tells adjacent positions apart; the slow pair barely moves, so it changes meaningfully only over hundreds of positions. Together, many pairs give every position a unique fingerprint, and the encoding is simply <em>added</em> to the token embedding before the first block.</div>
+  </div></div>
+
+  <h4>RoPE in depth</h4>
+  <p>Rotary position embedding takes the rotation idea and applies it directly where position matters: inside the attention score. Instead of adding anything to the embeddings, it <strong>rotates the query and key vectors</strong> by an angle proportional to their positions, just before computing their dot product. As with sinusoids, dimensions are grouped into pairs, each with its own frequency \( \theta_i = 10000^{-2i/d} \). For one pair, a vector at position \(m\) is rotated by angle \( m\theta \):</p>
+  <div class="eq"><span class="eq-label">RoPE for one pair of dimensions</span>
+    $$R(m\theta) = \begin{bmatrix} \cos m\theta & -\sin m\theta \\ \sin m\theta & \cos m\theta \end{bmatrix}, \qquad \tilde{\mathbf{q}}_m = R(m\theta)\,\mathbf{q}_m, \qquad \tilde{\mathbf{k}}_n = R(n\theta)\,\mathbf{k}_n$$
+    <p class="eq-plain">Rotate the query by its own position's angle and the key by its own position's angle, then take the usual dot product.</p>
+  </div>
+  <p>The key property follows from how rotations compose. A rotation's transpose undoes it, and two rotations add their angles, so</p>
+  $$\tilde{\mathbf{q}}_m^\top\tilde{\mathbf{k}}_n = \mathbf{q}_m^\top R(m\theta)^\top R(n\theta)\,\mathbf{k}_n = \mathbf{q}_m^\top R\big((n - m)\theta\big)\,\mathbf{k}_n.$$
+  <p>The absolute positions \(m\) and \(n\) have disappeared; only the offset \( n - m \) remains. Attention scores therefore depend on <em>how far apart</em> two tokens are, not where they sit in the sequence. And because the vectors are rotated rather than shifted, their lengths are unchanged, so position information never drowns out content.</p>
+  <div class="worked"><div class="w-head">RoPE sees only relative distance</div><div class="w-body">
+    <p>One pair of dimensions with \( \theta = 30^\circ \). Query and key content are both \( [1, 0] \).</p>
+    <ol class="w-steps">
+      <li><strong>Positions 2 and 3:</strong> the query is rotated by 60°, the key by 90°. The angle between them is 30°, so the score is \( \cos 30^\circ \approx 0.866 \).</li>
+      <li><strong>Positions 7 and 8:</strong> rotations of 210° and 240°. The angle between them is again 30°: score 0.866.</li>
+      <li><strong>Positions 2 and 5:</strong> 60° and 150°, 90° apart: score \( \cos 90^\circ = 0 \).</li>
+    </ol>
+    <div class="answer">Same offset, same score, wherever the pair sits. In a real model there are many pairs at different frequencies, so the combined effect is a rich, learnable function of distance. Because every pair of tokens one step apart is treated identically, what the model learns about "the previous word" applies anywhere in the sequence.</div>
+  </div></div>
+  <p><strong>Extending the context.</strong> A model trained on 4,096-token sequences has never seen rotation angles beyond that range for its slow frequencies, and it degrades if simply given longer inputs. <em>Position interpolation</em> squeezes longer sequences into the trained range by scaling positions down (position 8,000 is treated like 4,000), and refinements such as NTK-aware scaling and YaRN rescale different frequencies differently. With modest extra training, these let RoPE models handle contexts many times longer than they were pre-trained on.</p>
+  <p><strong>ALiBi</strong> (Attention with Linear Biases) is a simpler relative scheme: no position vectors at all, just a penalty added to each attention score in proportion to distance, \( \text{score}_{ij} - m\,(i - j) \), with a different slope \(m\) per head. Distant tokens are progressively down-weighted, and steep-slope heads focus locally while shallow-slope heads can still see far.</p>
+
+  <h3 id="ffn">The feed-forward network</h3>
+  <div class="eq"><span class="eq-label">Position-wise FFN</span>
+    $$\text{FFN}(\mathbf{x}) = W_2\,\phi(W_1\mathbf{x} + \mathbf{b}_1) + \mathbf{b}_2, \qquad W_1 \in \mathbb{R}^{4d \times d}$$
+    <p class="eq-plain">A small 2-layer MLP (Phase 3) applied to each token <em>independently</em>, usually expanding to 4× the width and back. Attention moves information <em>between</em> tokens; the FFN transforms information <em>within</em> each token. The FFNs hold about two-thirds of the parameters, and research suggests they store much of the model's factual knowledge.</p>
+  </div>
+
+  <p>Parameter count: two matrices of \( d \times 4d \), so about \( 8d^2 \) per block, twice the attention layer's \( 4d^2 \). That's where the "two thirds" figure comes from.</p>
+
+  <h4>Gated feed-forward layers: SwiGLU</h4>
+  <p>Most recent LLMs (Llama, Mistral, Qwen and others) replace the two-matrix FFN with a gated version that uses three matrices:</p>
+  <div class="eq"><span class="eq-label">SwiGLU feed-forward</span>
+    $$\text{FFN}_{\text{SwiGLU}}(\mathbf{x}) = W_{\text{down}}\Big(\text{Swish}(W_{\text{gate}}\mathbf{x}) \odot W_{\text{up}}\mathbf{x}\Big), \qquad \text{Swish}(z) = z\,\sigma(z)$$
+    <p class="eq-plain">One projection (gate) decides, feature by feature, how much of another projection (up) gets through; a third (down) maps back to the model width. To keep the parameter count similar to a 4× FFN, the hidden width is reduced to about 8/3 of d.</p>
+  </div>
+  <p>Llama 2 7B, for example, has \( d = 4096 \) and an FFN hidden width of 11,008, so each FFN holds \( 3 \times 4096 \times 11{,}008 \approx 135 \) million parameters. Empirically, gated FFNs train to a lower loss for the same compute, which is why they became standard.</p>
+
+  <h4>What the FFN does: a key–value memory</h4>
+  <p>Read the FFN's first matrix as a set of \( 4d \) detectors and the second as a set of \( 4d \) output vectors. Each hidden neuron fires when the token's vector matches its detector pattern (its row of \( W_1 \)), and then adds its output vector (its column of \( W_2 \)) to the residual stream, scaled by how strongly it fired. Research analyzing trained models found that many such neurons respond to recognizable input patterns and promote specific next tokens. Experiments that edit individual facts in a model ("the Eiffel Tower is in Rome") often locate the change in middle-layer FFNs. So a useful mental model is: <strong>attention gathers the relevant context into each token's vector; the FFN then looks that vector up in a large learned memory and writes back what it retrieves.</strong></p>
+
+  <h3 id="residual-norm">Residual connections &amp; LayerNorm</h3>
+  <div class="eq"><span class="eq-label">One block (pre-norm, as in GPT-style models)</span>
+    $$\mathbf{h} = \mathbf{x} + \text{MultiHead}\big(\text{LN}(\mathbf{x})\big), \qquad \mathbf{y} = \mathbf{h} + \text{FFN}\big(\text{LN}(\mathbf{h})\big)$$
+    <p class="eq-plain">Each sub-layer <em>adds</em> its contribution to a running "residual stream" (ResNet's idea from Phase 3), so gradients flow through dozens of layers. LayerNorm keeps each token's vector at a stable scale.</p>
+  </div>
+  <div class="callout analogy"><span class="callout-title">The residual stream</span><p>Picture each token's vector as a <strong>shared whiteboard</strong> travelling up through the layers. Every attention and FFN sub-layer reads the whiteboard, computes something, and <em>writes an update back</em> by adding to it. Later layers see everything earlier layers wrote.</p></div>
+
+  <h4>Why the residual stream matters so much</h4>
+  <p>Because every sub-layer <em>adds</em> to the stream rather than replacing it, the final vector at each position is literally a sum: the original embedding, plus every attention layer's contribution, plus every FFN's contribution. Three consequences follow.</p>
+  <ul>
+    <li><strong>Gradients have a direct path.</strong> The derivative of \( \mathbf{x} + f(\mathbf{x}) \) with respect to \( \mathbf{x} \) contains an identity term, so the gradient from the loss reaches the first layer undiminished, however deep the stack (Phase 3's ResNet argument).</li>
+    <li><strong>Layers can be lazy.</strong> A sub-layer that has nothing useful to add can output nearly zero, leaving the stream unchanged. Adding layers can't easily make the model worse.</li>
+    <li><strong>The stream is a shared communication bus.</strong> Different layers can write information into different subspaces of the vector and read it back many layers later. Interpretability researchers exploit this: applying the final normalization and output matrix to the stream <em>at an intermediate layer</em> (the "logit lens") shows which next token the model is leaning toward partway through, and the prediction typically sharpens layer by layer.</li>
+  </ul>
+
+  <h4>Pre-norm versus post-norm</h4>
+  <p>The original transformer applied LayerNorm <em>after</em> adding the residual: \( \mathbf{x} \leftarrow \text{LN}(\mathbf{x} + f(\mathbf{x})) \) ("post-norm"). That puts a normalization on the main path, which disturbs the clean gradient highway; deep post-norm models needed careful learning-rate warmup to train at all. Modern LLMs use <strong>pre-norm</strong>, normalizing only the sub-layer's <em>input</em>: \( \mathbf{x} \leftarrow \mathbf{x} + f(\text{LN}(\mathbf{x})) \). The residual path stays an untouched sum, training is far more stable, and a final LayerNorm is applied once after the last block.</p>
+  <div class="worked"><div class="w-head">LayerNorm and RMSNorm on one vector</div><div class="w-body">
+    <p>A token vector \( \mathbf{x} = [2,\ 4,\ 6,\ 8] \) (learned scale γ = 1 and shift β = 0, to keep it simple).</p>
+    <ol class="w-steps">
+      <li><strong>LayerNorm, mean:</strong> \( \mu = 5 \). <strong>Variance:</strong> \( (9 + 1 + 1 + 9)/4 = 5 \), so \( \sigma \approx 2.236 \).</li>
+      <li><strong>Normalize:</strong> \( (\mathbf{x} - 5)/2.236 = [-1.342,\ -0.447,\ 0.447,\ 1.342] \). Mean 0, standard deviation 1.</li>
+      <li><strong>RMSNorm</strong> skips the mean: \( \text{RMS} = \sqrt{(4 + 16 + 36 + 64)/4} = \sqrt{30} \approx 5.477 \), so \( \mathbf{x}/5.477 = [0.365,\ 0.730,\ 1.095,\ 1.461] \).</li>
+    </ol>
+    <div class="answer">Both rescale each token's vector to a standard size, independently of every other token and of the batch. RMSNorm is cheaper and works just as well in practice, so it's used in most recent LLMs (Llama, Mistral, Qwen). The learned γ (and β in LayerNorm) then let the model choose the scale each feature should have.</div>
+  </div></div>
+
+  <div class="worked"><div class="w-head">Following one token through an entire block</div><div class="w-body">
+    <p>Continue the Section 5.1 example for token 1, whose input is \( \mathbf{x}_1 = [1, 0, 1, 0] \). To keep the numbers readable, normalization is skipped and the matrices are chosen by hand.</p>
+    <ol class="w-steps">
+      <li><strong>Attention output.</strong> From Section 5.1, the attention head produced \( [0.514,\ 0.971] \) for token 1. The output matrix \( W_O \) (2 → 4) here simply writes those two numbers into the first two dimensions: \( [0.514,\ 0.971,\ 0,\ 0] \).</li>
+      <li><strong>First residual add:</strong> \( \mathbf{h}_1 = \mathbf{x}_1 + [0.514, 0.971, 0, 0] = [1.514,\ 0.971,\ 1,\ 0] \). The original content is still there; context has been <em>added</em> to it.</li>
+      <li><strong>FFN, up and activate.</strong> Take \( W_1 \) (4 → 2) that computes \( [h_1 - h_3,\ h_2 - h_4] \) and a ReLU: \( [1.514 - 1,\ 0.971 - 0] = [0.514,\ 0.971] \), both positive, so ReLU keeps them.</li>
+      <li><strong>FFN, down.</strong> \( W_2 \) (2 → 4) writes them into dimensions 3 and 4: \( [0,\ 0,\ 0.514,\ 0.971] \).</li>
+      <li><strong>Second residual add:</strong> \( \mathbf{y}_1 = [1.514,\ 0.971,\ 1.514,\ 0.971] \).</li>
+    </ol>
+    <div class="answer">The token's vector entered as \( [1, 0, 1, 0] \) and left as \( [1.514, 0.971, 1.514, 0.971] \): same shape, enriched with information gathered from the other tokens (step 1) and then processed locally (steps 3–4). The next block receives this vector and repeats the pattern. Real blocks do the same with 4,096 dimensions, 32 heads and normalization, but nothing conceptually new.</div>
+  </div></div>
+
+  <h3 id="masking">Causal masking &amp; cross-attention</h3>
+  <p>When training a model to predict the next token, position \( i \) must not peek at positions \( &gt; i \) (that would be cheating: the answer is right there). The <strong>causal mask</strong> sets those scores to \( -\infty \) before the softmax, so their weights become exactly 0:</p>
+  <div class="eq"><span class="eq-label">Masked attention</span>
+    $$\text{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}} + M\right), \qquad M_{ij} = \begin{cases} 0 & j \le i \\ -\infty & j &gt; i \end{cases}$$
+    <p class="eq-plain">Each token attends only to itself and the past. This lets the model train on <em>every position of a sequence in parallel</em>, with each position predicting its own next token, which makes training enormously efficient.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🎭</span><h4>The Causal Mask</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-mask"></div>
+  </div>
+  <p><strong>Cross-attention</strong> appears in encoder-decoder models: the decoder's <em>queries</em> attend to the encoder's <em>keys and values</em>. While generating each French word, the decoder looks back at the most relevant English words. This is exactly Bahdanau's 2015 attention, inside a transformer. Text-to-image diffusion models use cross-attention to inject the prompt (Phase 3).</p>
+
+  <div class="worked"><div class="w-head">Applying the causal mask to real scores</div><div class="w-body">
+    <p>Reuse the hand-computed scaled scores from Section 5.1 and apply a causal mask (token 1 may see only itself; token 2 tokens 1–2; token 3 all three).</p>
+    <ol class="w-steps">
+      <li><strong>Masked scores:</strong> row 1 becomes \( [0,\ -\infty,\ -\infty] \); row 2 \( [2.83,\ 0,\ -\infty] \); row 3 unchanged \( [2.83,\ 2.83,\ 5.66] \).</li>
+      <li><strong>Softmax:</strong> \( e^{-\infty} = 0 \), so row 1 becomes \( [1, 0, 0] \): the first token can only attend to itself. Row 2: \( 16.9 \) and \( 1 \), giving \( [0.944,\ 0.056,\ 0] \). Row 3 is unchanged.</li>
+      <li><strong>Outputs:</strong> token 1 now outputs exactly its own value \( [1, 0] \); token 2 outputs \( 0.944[1,0] + 0.056[0,1] = [0.944,\ 0.056] \).</li>
+    </ol>
+    <div class="answer">The mask is applied to the scores, before the softmax, so the remaining weights in each row still sum to 1. Because token \(i\)'s output never depends on later tokens, the model can be trained to predict every next token in a sequence in one forward pass, and, as Section 5.4 shows, the keys and values of earlier tokens never need recomputing during generation.</div>
+  </div></div>
+
+  <h4>How a decoder-only model is trained</h4>
+  <p>Take a training sequence of \(T + 1\) tokens. Feed the first \(T\) as input; use tokens 2 to \(T + 1\) as targets. The model outputs logits of shape (T, V); position \(t\) is scored with cross-entropy against target token \(t + 1\), and the loss is the average over all \(T\) positions (and over the batch). A single 4,096-token sequence thus supplies 4,096 training examples in one pass, all made honest by the causal mask. When sequences of different lengths share a batch, shorter ones are padded and a <strong>padding mask</strong> stops real tokens from attending to the padding and excludes padded positions from the loss.</p>
+
+  <div class="callout key"><span class="callout-title">The paper</span><p>Vaswani et al., <em>"Attention Is All You Need"</em> (NeurIPS 2017), eight authors at Google. It was designed for machine translation, with an encoder-decoder of 6+6 layers, d = 512, 8 heads and about 65M parameters. Its successors scaled the same blueprint by about 10,000× in parameters. It's one of the most-cited papers in computer science, and worth reading once you've finished this phase.</p></div>
+
+  <h3 id="counting">Counting parameters and compute</h3>
+  <p>With the components known, you can derive a model's size from its configuration, a skill that makes model cards, GPU requirements and pricing much easier to reason about.</p>
+  <div class="eq"><span class="eq-label">Parameters of one standard block (4× FFN, ignoring small terms)</span>
+    $$\underbrace{4d^2}_{\text{attention: } W_Q, W_K, W_V, W_O} + \underbrace{8d^2}_{\text{FFN: } d \to 4d \to d} = 12d^2$$
+    <p class="eq-plain">Plus the embedding table (V × d), position embeddings if learned, and small vectors for biases and norms.</p>
+  </div>
+  <div class="worked"><div class="w-head">Deriving GPT-2 small's 124 million parameters</div><div class="w-body">
+    <p>Configuration: \( d = 768 \), 12 layers, 12 heads, vocabulary 50,257, context 1,024 with learned positions, output layer tied to the embeddings.</p>
+    <ol class="w-steps">
+      <li><strong>Per block:</strong> \( 12 \times 768^2 = 12 \times 589{,}824 \approx 7.08 \) million.</li>
+      <li><strong>All 12 blocks:</strong> \( \approx 84.9 \) million.</li>
+      <li><strong>Token embeddings:</strong> \( 50{,}257 \times 768 \approx 38.6 \) million. <strong>Position embeddings:</strong> \( 1{,}024 \times 768 \approx 0.8 \) million.</li>
+      <li><strong>Biases and LayerNorm parameters:</strong> roughly 0.1 million.</li>
+    </ol>
+    <div class="answer">Total ≈ 124 million, matching the published figure. Because the output layer reuses the embedding matrix ("weight tying"), it adds nothing. Notice that almost a third of this small model is vocabulary; in larger models the blocks dominate.</div>
+  </div></div>
+  <div class="worked"><div class="w-head">Deriving Llama 2 7B's 6.7 billion parameters</div><div class="w-body">
+    <p>Configuration: \( d = 4096 \), 32 layers, 32 heads, SwiGLU FFN with hidden width 11,008, vocabulary 32,000, RoPE (no position parameters), separate (untied) output matrix.</p>
+    <ol class="w-steps">
+      <li><strong>Attention per block:</strong> \( 4 \times 4096^2 \approx 67.1 \) million.</li>
+      <li><strong>SwiGLU FFN per block:</strong> \( 3 \times 4096 \times 11{,}008 \approx 135.3 \) million.</li>
+      <li><strong>Per block:</strong> ≈ 202.4 million; <strong>× 32 blocks:</strong> ≈ 6.48 billion.</li>
+      <li><strong>Embedding and output matrices:</strong> \( 2 \times 32{,}000 \times 4{,}096 \approx 262 \) million.</li>
+    </ol>
+    <div class="answer">Total ≈ 6.74 billion, the "7B". Stored in 16-bit precision, that's about 13.5 GB of weights, which tells you immediately that it won't fit on an 8 GB GPU without quantization (Phase 6).</div>
+  </div></div>
+  <p>Compute follows from parameter count too. A forward pass costs about <strong>2 FLOPs per parameter per token</strong> (one multiply and one add for each weight), plus the attention term that grows with context length. Training costs about <strong>6 FLOPs per parameter per token</strong>, because the backward pass costs roughly twice the forward pass. Training a 7-billion-parameter model on 2 trillion tokens therefore takes about \( 6 \times 7\times10^9 \times 2\times10^{12} \approx 8.4\times10^{22} \) FLOPs. Phase 6 uses exactly this arithmetic to explain scaling laws and training budgets.</p>
+
+  <h3 id="minigpt">A complete GPT in about 80 lines</h3>
+  <p>Everything in this phase fits in one short PyTorch file. Reading it line by line is the best way to check that the concepts have clicked: each class maps directly onto a box in Figure 5.1.</p>
+  <pre data-lang="python" data-title="tiny_gpt.py"><code>import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, d_model, n_heads, max_len):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.h, self.dh = n_heads, d_model // n_heads
+        self.qkv = nn.Linear(d_model, 3 * d_model)      # W_Q, W_K, W_V stacked in one matrix
+        self.out = nn.Linear(d_model, d_model)          # W_O
+        mask = torch.tril(torch.ones(max_len, max_len, dtype=torch.bool))
+        self.register_buffer("mask", mask)              # True on and below the diagonal
+
+    def forward(self, x):                                # x: (B, T, D)
+        B, T, D = x.shape
+        q, k, v = self.qkv(x).split(D, dim=-1)           # each (B, T, D)
+        # split into heads: (B, T, D) -> (B, h, T, dh)
+        q, k, v = (t.view(B, T, self.h, self.dh).transpose(1, 2) for t in (q, k, v))
+        scores = q @ k.transpose(-2, -1) / math.sqrt(self.dh)       # (B, h, T, T)
+        scores = scores.masked_fill(~self.mask[:T, :T], float("-inf"))  # hide the future
+        weights = scores.softmax(dim=-1)                 # each row sums to 1
+        y = weights @ v                                  # (B, h, T, dh)
+        y = y.transpose(1, 2).contiguous().view(B, T, D) # concatenate the heads
+        return self.out(y)
+
+class Block(nn.Module):
+    def __init__(self, d_model, n_heads, max_len):
+        super().__init__()
+        self.ln1 = nn.LayerNorm(d_model)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.attn = CausalSelfAttention(d_model, n_heads, max_len)
+        self.ffn = nn.Sequential(nn.Linear(d_model, 4 * d_model), nn.GELU(),
+                                 nn.Linear(4 * d_model, d_model))
+
+    def forward(self, x):
+        x = x + self.attn(self.ln1(x))    # pre-norm: tokens exchange information
+        x = x + self.ffn(self.ln2(x))     # each token processes what it gathered
+        return x
+
+class TinyGPT(nn.Module):
+    def __init__(self, vocab, d_model=256, n_heads=8, n_layers=6, max_len=512):
+        super().__init__()
+        self.max_len = max_len
+        self.tok = nn.Embedding(vocab, d_model)          # token embedding table
+        self.pos = nn.Embedding(max_len, d_model)        # learned positions (GPT-2 style)
+        self.blocks = nn.ModuleList(Block(d_model, n_heads, max_len) for _ in range(n_layers))
+        self.ln_f = nn.LayerNorm(d_model)                # final norm
+        self.head = nn.Linear(d_model, vocab, bias=False)
+        self.head.weight = self.tok.weight               # weight tying
+        nn.init.normal_(self.tok.weight, std=0.02)       # small init, as in GPT-2
+
+    def forward(self, idx, targets=None):                # idx: (B, T) token IDs
+        B, T = idx.shape
+        x = self.tok(idx) + self.pos(torch.arange(T, device=idx.device))
+        for block in self.blocks:
+            x = block(x)
+        logits = self.head(self.ln_f(x))                 # (B, T, vocab)
+        loss = None
+        if targets is not None:                          # targets = idx shifted left by one
+            loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens, temperature=1.0):
+        for _ in range(max_new_tokens):
+            logits, _ = self(idx[:, -self.max_len:])     # crop to the context window
+            probs = (logits[:, -1, :] / temperature).softmax(dim=-1)  # last position only
+            next_id = torch.multinomial(probs, num_samples=1)
+            idx = torch.cat([idx, next_id], dim=1)       # append and repeat
+        return idx
+
+# Training step: x = tokens[:, :-1], y = tokens[:, 1:]
+# logits, loss = model(x, y); loss.backward(); optimizer.step(); optimizer.zero_grad()</code></pre>
+  <p>Production models differ in engineering rather than in kind: RoPE instead of learned positions, RMSNorm instead of LayerNorm, SwiGLU instead of GELU, grouped-query attention, a KV cache in <code>generate</code>, fused attention kernels, mixed precision and many GPUs. Train this file on a few megabytes of text and it learns to produce plausible-looking text in that style, which makes a revealing weekend experiment.</p>
+
+  <h4>FlashAttention: the same math, computed smarter</h4>
+  <p>The code above builds the full (T × T) score matrix in GPU memory. GPUs have a small amount of very fast on-chip memory and a large amount of slower main memory, and for long sequences moving that matrix back and forth dominates the runtime. <strong>FlashAttention</strong> computes exactly the same result in tiles: it loads a block of queries and a block of keys and values into fast memory, computes their scores, and folds them into the output using an "online softmax" that keeps a running maximum and running sum so the normalization comes out exactly right at the end. The full score matrix never exists in main memory, so memory grows linearly with sequence length instead of quadratically, and runtime improves substantially. In PyTorch, <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code> dispatches to such kernels automatically.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 5.2</span>
+    <ol>
+      <li>Using the RoPE rule, what score do query \( [1, 0] \) at position 4 and key \( [1, 0] \) at position 10 get with \( \theta = 30^\circ \)?</li>
+      <li>Estimate the parameter count of a model with \( d = 2048 \), 24 layers, a standard 4× FFN, and a tied 50,000-token vocabulary.</li>
+      <li>Why does post-norm make very deep transformers harder to train than pre-norm?</li>
+      <li>Roughly how many FLOPs does it take to generate one token with a 70-billion-parameter model, ignoring the attention term?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Offset 6, so the angle between them is \( 6 \times 30^\circ = 180^\circ \): score \( \cos 180^\circ = -1 \).</p>
+      <p><b>2.</b> Blocks: \( 24 \times 12 \times 2048^2 \approx 1.21 \) billion; embeddings \( 50{,}000 \times 2048 \approx 0.10 \) billion. Total ≈ 1.3 billion.</p>
+      <p><b>3.</b> Post-norm places a normalization on the main residual path after every block, so the gradient must pass through dozens of normalizations on its way back, which distorts and can shrink it. Pre-norm leaves the residual path as a plain sum with an identity gradient.</p>
+      <p><b>4.</b> About \( 2 \times 70\times10^9 = 1.4\times10^{11} \) FLOPs per token.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Building blocks">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does a transformer need positional encodings?</div>
+      <div class="q-opts"><button class="q-opt">To reduce the vocabulary size</button><button class="q-opt">Self-attention is permutation-invariant, so it has no built-in notion of order</button><button class="q-opt">To make training faster</button><button class="q-opt">To implement the causal mask</button></div>
+      <div class="q-explain"><b>Attention treats input as a set.</b> Without position information, word order would be invisible.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does the causal mask do?</div>
+      <div class="q-opts"><button class="q-opt">Removes padding tokens</button><button class="q-opt">Randomly drops attention weights</button><button class="q-opt">Hides the prompt from the model</button><button class="q-opt">Prevents each position from attending to future positions</button></div>
+      <div class="q-explain"><b>No peeking at the future.</b> Scores for j &gt; i become −∞, so their softmax weight is 0. Training on all positions in parallel stays honest.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="families">
+  <div class="section-head">
+    <span class="section-num">5.3</span>
+    <div><h2>Transformer Families: BERT, GPT &amp; T5</h2><p>Same building blocks, three different designs.</p></div>
+  </div>
+
+  <p class="lead-p">The original transformer had an encoder and a decoder. Researchers soon found that using just one half, with a matching training objective, works brilliantly for different purposes. The key difference is <strong>which tokens can see which</strong>.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Encoder-only</th><th>Decoder-only</th><th>Encoder-decoder</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Examples</strong></td><td>BERT, RoBERTa, DeBERTa, embedding models</td><td><strong>GPT, Claude, Gemini, Llama, Mistral</strong></td><td>T5, BART, original Transformer, Whisper</td></tr>
+      <tr><td><strong>Attention</strong></td><td>Bidirectional: every token sees all tokens</td><td>Causal: each token sees only the past</td><td>Encoder bidirectional, decoder causal + cross-attention</td></tr>
+      <tr><td><strong>Pre-training objective</strong></td><td>Masked language modeling: fill in [MASK]ed words</td><td>Causal LM: predict the next token</td><td>Span corruption / denoising: reconstruct missing spans</td></tr>
+      <tr><td><strong>Best at</strong></td><td>Understanding: classification, NER, embeddings for search</td><td>Generation, chat, reasoning, code, in-context learning</td><td>Input → output transformation: translation, summarization, speech-to-text</td></tr>
+    </tbody>
+  </table></div>
+  <div class="demo">
+    <div class="demo-head"><span>🧿</span><h4>Who Can See Whom? Attention patterns &amp; objectives</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-patterns"></div>
+  </div>
+  <h4>BERT in detail</h4>
+  <p>BERT's input starts with a special <code>[CLS]</code> token and separates sentence pairs with <code>[SEP]</code>. During pre-training, 15% of the input tokens are selected for prediction. Of those, 80% are replaced with <code>[MASK]</code>, 10% with a random token, and 10% are left unchanged. The mix matters: <code>[MASK]</code> never appears when the model is later used, so always masking would teach the model to rely on a token it will never see; the random and unchanged cases force it to build a good representation of <em>every</em> token. Only the selected positions contribute to the loss, so BERT learns from 15% of its tokens per pass, compared with 100% for a GPT-style model; that's one reason decoder-only training is more data-efficient. (The original BERT also trained on "next sentence prediction"; later work such as RoBERTa found it unnecessary and dropped it.) For classification, a small layer is fine-tuned on the final <code>[CLS]</code> vector or on the average of all token vectors.</p>
+
+  <div class="worked"><div class="w-head">T5's span corruption on one sentence</div><div class="w-body">
+    <p>T5 frames every task as text-to-text. Its pre-training objective corrupts contiguous spans of the input:</p>
+    <ol class="w-steps">
+      <li><strong>Original:</strong> "Frodo carried the ring all the way to Mount Doom".</li>
+      <li><strong>Choose spans</strong> to hide (about 15% of tokens): "the ring" and "to Mount".</li>
+      <li><strong>Encoder input:</strong> "Frodo carried &lt;X&gt; all the way &lt;Y&gt; Doom", where each hidden span is replaced by a unique sentinel token.</li>
+      <li><strong>Decoder target:</strong> "&lt;X&gt; the ring &lt;Y&gt; to Mount &lt;Z&gt;": each sentinel followed by the text it replaced, with a final sentinel marking the end.</li>
+    </ol>
+    <div class="answer">The encoder reads the corrupted text bidirectionally and the decoder generates only the missing pieces, which is cheaper than regenerating the whole input. Downstream tasks reuse the same format: input "summarize: …" or "translate English to German: …", output the answer text.</div>
+  </div></div>
+
+  <h4>Variations between the extremes</h4>
+  <p>A <strong>prefix LM</strong> uses one stack of blocks but lets the prompt (the prefix) attend bidirectionally while the continuation remains causal: encoder-like understanding of the input, decoder-like generation of the output, with one set of weights. And modern embedding models are not always encoders: some strong recent ones are decoder-only LLMs fine-tuned with contrastive learning, taking the final token's (or the average) hidden state as the text's embedding.</p>
+
+  <div class="callout key"><span class="callout-title">Why decoder-only won the LLM race</span><p>One simple objective (next token) uses <em>every</em> token of raw text as a training signal; the architecture is uniform and scales predictably; generation is native; and at scale these models showed <strong>in-context learning</strong>, performing new tasks from instructions or a few examples in the prompt, with no fine-tuning. Encoder models remain the workhorses for embeddings and classification, including the embedding models inside RAG systems.</p></div>
+  <p>The same architecture also spread beyond text. <strong>Vision Transformers (ViT)</strong> split an image into 16×16 patches and treat them as tokens; <strong>Whisper</strong> transcribes audio; multimodal LLMs feed image-patch embeddings into the same token stream as text (Phase 6).</p>
+
+  <div class="worked"><div class="w-head">Turning an image into tokens (ViT)</div><div class="w-body">
+    <p>A 224 × 224 RGB image goes into a Vision Transformer with 16 × 16 patches and model width 768.</p>
+    <ol class="w-steps">
+      <li><strong>Count the patches:</strong> \( 224 / 16 = 14 \) per side, so \( 14 \times 14 = 196 \) patches.</li>
+      <li><strong>Flatten each patch:</strong> \( 16 \times 16 \times 3 = 768 \) pixel values.</li>
+      <li><strong>Embed:</strong> a learned linear layer maps each 768-value patch to a 768-dimensional token vector (here the sizes happen to match), and a position embedding is added.</li>
+      <li><strong>Add a [CLS] token</strong> for classification, giving a sequence of 197 tokens, then run a standard encoder.</li>
+    </ol>
+    <div class="answer">An image becomes a 197-token "sentence". Nothing in the transformer itself is specific to text; only the tokenizer and embedding step change. Multimodal LLMs use the same move, projecting image-patch vectors from a vision encoder into the language model's embedding space and placing them in the token stream alongside text.</div>
+  </div></div>
+
+  <h4>In-context learning: why prompts can teach</h4>
+  <p>The most surprising property of large decoder-only models is that they can perform a new task from instructions or a few examples in the prompt, with no weight updates. Nothing in pre-training targets this directly, but predicting the next token across trillions of tokens of varied text rewards any mechanism that infers "what kind of document is this, and what pattern is being followed?" from the context. Attention provides the means: induction heads copy patterns from earlier in the context, and more complex circuits retrieve and combine information from the examples. The quality of in-context learning grows strongly with model scale, which is part of why scaling up decoder-only models paid off so dramatically (Phase 6). Prompt engineering (Phase 7) is, in effect, the practice of steering this mechanism.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 5.3</span>
+    <ol>
+      <li>BERT selects 15% of tokens in a 512-token input. Roughly how many positions contribute to the loss, and how many are actually replaced by [MASK]?</li>
+      <li>A ViT uses 14 × 14 patches on 224 × 224 images. How many patch tokens result?</li>
+      <li>For each task, pick the most natural family: (a) classifying support tickets into 30 categories with low latency, (b) a chat assistant, (c) speech-to-text.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> About 77 positions (15% of 512) contribute to the loss; about 61 of them (80%) are replaced by [MASK].</p>
+      <p><b>2.</b> \( 224/14 = 16 \) per side, so 256 patches.</p>
+      <p><b>3.</b> (a) An encoder-only model fine-tuned for classification (fast, strong at understanding). (b) Decoder-only. (c) Encoder–decoder (an audio encoder and a text decoder, as in Whisper).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Families">
+    <div class="q" data-answer="0">
+      <div class="q-text">You need high-quality sentence embeddings for semantic search. Which family is the classic fit?</div>
+      <div class="q-opts"><button class="q-opt">Encoder-only (BERT-style), since bidirectional context gives rich representations</button><button class="q-opt">Decoder-only</button><button class="q-opt">Encoder-decoder</button><button class="q-opt">RNNs</button></div>
+      <div class="q-explain"><b>Encoder-only.</b> Most embedding models (sentence-transformers, bge, e5) are BERT-style encoders fine-tuned so similar texts get similar vectors.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">BERT is trained with masked language modeling. What does that mean?</div>
+      <div class="q-opts"><button class="q-opt">Predict the next token from left context only</button><button class="q-opt">Translate between languages</button><button class="q-opt">Randomly hide ~15% of tokens and predict them using context from both sides</button><button class="q-opt">Rank human preferences</button></div>
+      <div class="q-explain"><b>Fill in the blanks.</b> Seeing both sides makes BERT great at understanding, but it can't naturally generate text left to right.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="generation">
+  <div class="section-head">
+    <span class="section-num">5.4</span>
+    <div><h2>How LLMs Generate Text</h2><p>One token at a time: logits, sampling strategies, and why long contexts cost more.</p></div>
+  </div>
+
+  <p class="lead-p">An LLM doesn't write a sentence; it writes <strong>one token</strong>, then reads everything again (including that token) and writes the next. This <strong>autoregressive</strong> loop, plus a choice of how to pick each token, explains streaming responses, the API parameters you'll use daily, and the cost of long contexts.</p>
+
+  <h3 id="loop">The generation loop</h3>
+  <ol class="steps">
+    <li><strong>Tokenize</strong>Convert the prompt into token IDs.</li>
+    <li><strong>Forward pass</strong>Run all tokens through the stack of transformer blocks. The <em>last</em> position's final vector goes into the output layer.</li>
+    <li><strong>Logits → probabilities</strong>A linear layer produces one score (logit) per vocabulary token (~100k numbers); softmax turns them into a probability distribution.</li>
+    <li><strong>Pick a token</strong>Using a decoding strategy: greedy, sampling with temperature, top-k, top-p…</li>
+    <li><strong>Append &amp; repeat</strong>Add the token to the sequence, stream it to the user, and loop until an end-of-sequence token or the max-token limit.</li>
+  </ol>
+  <div class="demo">
+    <div class="demo-head"><span>🔁</span><h4>The Autoregressive Loop, Visualized</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-autoreg"></div>
+  </div>
+
+  <h3 id="decoding">Decoding strategies</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🎯</span>Greedy</h5><p>Always pick the single most likely token. It's deterministic, but it can be repetitive and miss better overall sequences.</p></div>
+    <div class="card"><h5><span class="ico">🌳</span>Beam search</h5><p>Keep the \( B \) best partial sequences at each step and return the most probable complete one. Great for translation; bland for open-ended chat.</p></div>
+    <div class="card"><h5><span class="ico">🎲</span>Sampling</h5><p>Draw the next token randomly from the distribution. Diverse and creative, but risks picking a weird low-probability token, hence the filters below.</p></div>
+    <div class="card"><h5><span class="ico">🌡️</span>Temperature + top-k/top-p</h5><p>Reshape and truncate the distribution before sampling. This is what the API knobs control.</p></div>
+  </div>
+  <div class="eq"><span class="eq-label">Temperature, top-k, top-p (nucleus)</span>
+    $$p_i = \frac{e^{z_i/T}}{\sum_j e^{z_j/T}}, \qquad \text{top-}k:\ \text{keep the } k \text{ largest } p_i, \qquad \text{top-}p:\ \text{keep the smallest set with } \sum p_i \ge p$$
+    <dl class="eq-legend">
+      <dt>\( T \)</dt><dd>temperature: T → 0 is greedy, T = 1 is the model's natural distribution, T &gt; 1 is flatter and more random</dd>
+      <dt>top-k</dt><dd>fixed-size shortlist, e.g. the 40 best tokens</dd>
+      <dt>top-p</dt><dd>adaptive shortlist: just enough tokens to cover p of the probability mass (e.g. 0.9). That's few when the model is confident, many when it's unsure</dd>
+    </dl>
+    <p class="eq-plain">After filtering, renormalize the survivors so they sum to 1, then sample.</p>
+  </div>
+  <div class="worked"><div class="w-head">From logits to a sampled token, with every filter</div><div class="w-body">
+    <p>After the prompt "The hobbit picked up the", the model's softmax over its top candidates gives: ring 0.50, sword 0.20, map 0.12, pipe 0.08, cake 0.05, everything else 0.05 combined. (Illustrative numbers.)</p>
+    <ol class="w-steps">
+      <li><strong>Greedy:</strong> always "ring".</li>
+      <li><strong>Top-k with k = 2:</strong> keep ring and sword (0.70 in total) and renormalize: ring \( 0.50/0.70 = 0.714 \), sword \( 0.286 \).</li>
+      <li><strong>Top-p with p = 0.8:</strong> add probabilities from the top until the total reaches 0.8: 0.50, then 0.70, then 0.82. Keep ring, sword and map; renormalize by 0.82: ring 0.610, sword 0.244, map 0.146.</li>
+      <li><strong>Min-p with min_p = 0.1:</strong> keep tokens with probability at least \( 0.1 \times 0.50 = 0.05 \) (a fraction of the top token's probability): ring, sword, map, pipe and cake survive; the long tail is cut.</li>
+      <li><strong>Sample</strong> from whichever distribution survives, for example by drawing a uniform random number and walking the cumulative probabilities.</li>
+    </ol>
+    <div class="answer">Each filter answers "how much of the unlikely tail do we allow?" differently. Top-k uses a fixed count, top-p a fixed probability mass, and min-p a threshold relative to the model's confidence. When the model is confident, top-p and min-p shrink the shortlist automatically; when it's unsure, they widen it.</div>
+  </div></div>
+
+  <h4>Penalties against repetition</h4>
+  <p>Language models tend to fall into loops, because once a phrase has appeared, attention makes repeating it look plausible. Several APIs and inference engines expose penalties that modify the logits before sampling:</p>
+  <div class="eq"><span class="eq-label">Frequency and presence penalties</span>
+    $$z_i' = z_i - \alpha_{\text{freq}}\cdot c_i - \alpha_{\text{pres}}\cdot \mathbb{1}[c_i &gt; 0]$$
+    <p class="eq-plain">c_i counts how often token i has already appeared in the output. The frequency penalty grows with each repetition; the presence penalty is a flat cost for having appeared at all. Another common variant, the repetition penalty, divides positive logits of previously seen tokens by a factor such as 1.1.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎛️</span><h4>Sampling Lab: temperature, top-k &amp; top-p</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-sampling"></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🌳</span><h4>Greedy vs. Beam Search</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-beam"></div>
+  </div>
+  <div class="worked"><div class="w-head">Where greedy decoding goes wrong and beam search doesn't</div><div class="w-body">
+    <p>A two-step toy problem. First token: A with probability 0.5, B with 0.4. After A, the best continuation has probability 0.4; after B, one continuation has probability 0.9.</p>
+    <ol class="w-steps">
+      <li><strong>Greedy</strong> takes A (0.5), then its best continuation (0.4): sequence probability \( 0.5 \times 0.4 = 0.20 \).</li>
+      <li><strong>Beam search with width 2</strong> keeps both A (0.5) and B (0.4) after step 1. At step 2 it scores every extension: A's best gives 0.20, B's best gives \( 0.4 \times 0.9 = 0.36 \).</li>
+      <li><strong>Result:</strong> beam search returns the B sequence, nearly twice as probable as greedy's choice.</li>
+    </ol>
+    <div class="answer">Greedy commits to the best-looking token at each step and can't recover from a choice that looked good locally. Beam search keeps several candidates alive. Two practical details: scores are summed log-probabilities (multiplying many probabilities underflows), and they're usually divided by sequence length raised to some power, because otherwise shorter sequences always win (every extra token multiplies in another number below 1).</div>
+  </div></div>
+  <p>Why don't chat models use beam search? The most probable sequence isn't the most natural one: maximizing probability favors short, generic and repetitive text, while human writing regularly uses less likely words. Beam search remains standard where there's essentially one right answer, such as translation and speech recognition.</p>
+
+  <div class="callout tip"><span class="callout-title">Practical settings</span><p>Code, data extraction, classification: <strong>temperature 0–0.3</strong>. General chat: the provider defaults (often around 0.7–1). Brainstorming and creative writing: higher. Usually tune <em>either</em> temperature <em>or</em> top-p, not both. Even at temperature 0, outputs aren't always bit-for-bit identical, because of batching and floating-point effects on GPUs. <b>Note:</b> some current hosted models (recent Claude models, for example) no longer accept sampling parameters at all and expose an <em>effort</em> setting instead. The mechanics above still describe how decoding works, and they apply directly to open models and many other APIs (Phase 7).</p></div>
+
+  <h3 id="context-window">The context window &amp; the KV cache</h3>
+  <p>The <strong>context window</strong> is the maximum number of tokens (prompt + output) the model can attend over in one pass, from 4k tokens for early models to 200k–1M+ for current ones. Two costs limit it:</p>
+  <ul>
+    <li><strong>Attention is quadratic.</strong> The \( n \times n \) score matrix means doubling the context quadruples attention compute. Efficient kernels (FlashAttention) and architectural tricks push the limit, but long prompts still cost more and take longer.</li>
+    <li><strong>The KV cache grows linearly.</strong> During generation, the keys and values of past tokens never change, so they're cached instead of recomputed at every step. That turns generation from quadratic into linear work, but the cache must sit in GPU memory: \( 2 \times \text{layers} \times n \times d \times \text{bytes} \).</li>
+  </ul>
+  <h4>Prefill and decode: two very different workloads</h4>
+  <p>Generating a response has two phases with different performance characteristics:</p>
+  <ul>
+    <li><strong>Prefill</strong> processes the whole prompt in one forward pass. Every prompt token goes through every matrix at once, so the GPU performs many arithmetic operations for each weight it loads from memory: the work is <strong>compute-bound</strong> and runs at high utilization. Its duration determines the time to first token.</li>
+    <li><strong>Decode</strong> produces one token per forward pass. To compute a single token, the GPU must read <em>every</em> weight of the model from memory (14 GB for a 7B model in 16-bit) but does only about two operations per weight. The work is <strong>memory-bandwidth-bound</strong>: the GPU's arithmetic units mostly wait for data.</li>
+  </ul>
+  <p>A rough ceiling follows: with 2 TB/s of memory bandwidth and 14 GB of weights, one decode step can't take less than 7 ms, so a single sequence generates at most about 140 tokens per second, regardless of compute power. This is why serving systems batch many users' requests together during decoding: the weights are read once per step and reused for every sequence in the batch, multiplying throughput almost for free (Phase 13's continuous batching).</p>
+
+  <h4>Why the KV cache works</h4>
+  <p>Thanks to the causal mask, the keys and values of token \(t\) depend only on tokens \(1..t\), so they never change when later tokens are added. Without a cache, generating the 1,001st token would recompute keys and values for all 1,000 previous tokens in every layer. With the cache, each step computes Q, K and V only for the new token, appends its K and V to the stored ones, and attends over the stored list. The per-step cost drops from reprocessing the whole sequence to processing one token plus reading the cache.</p>
+  <div class="eq"><span class="eq-label">KV cache size</span>
+    $$\text{bytes} = 2 \times L \times n_{\text{kv heads}} \times d_{\text{head}} \times T \times \text{bytes per value} \times B$$
+    <p class="eq-plain">2 for keys and values, times layers, KV heads, head dimension, sequence length, numeric precision, and the number of sequences being served.</p>
+  </div>
+  <div class="worked"><div class="w-head">How much memory does the KV cache need?</div><div class="w-body">
+    <p>Llama-2-7B-style shape: 32 layers, 32 KV heads of dimension 128, 16-bit values (2 bytes).</p>
+    <ol class="w-steps">
+      <li><strong>Per token:</strong> \( 2 \times 32 \times 32 \times 128 \times 2 = 524{,}288 \) bytes, exactly 0.5 MiB.</li>
+      <li><strong>One 4,096-token conversation:</strong> \( 4096 \times 0.5 \) MiB = 2 GiB.</li>
+      <li><strong>32 such conversations served at once:</strong> 64 GiB, several times the model's own 13.5 GB of weights.</li>
+      <li><strong>With grouped-query attention</strong> using 8 KV heads instead of 32 (as in Llama 3 8B): a quarter of that, 128 KiB per token and 16 GiB for the same 32 conversations.</li>
+    </ol>
+    <div class="answer">For long contexts and many concurrent users, the KV cache, not the weights, becomes the main consumer of GPU memory. That's why GQA, cache quantization and paged memory management (vLLM's PagedAttention, Phase 13) matter so much, and why long-context requests cost more.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗃️</span><h4>KV Cache &amp; Context Cost Calculator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-kv"></div>
+  </div>
+
+  <h4>Speculative decoding</h4>
+  <p>Since decoding is bound by memory bandwidth, checking several tokens costs about the same as generating one. <strong>Speculative decoding</strong> exploits this: a small, fast "draft" model proposes the next few tokens (say 4), and the large model verifies all of them in a single forward pass. Tokens are accepted up to the first disagreement, using an acceptance rule that guarantees the output follows exactly the large model's distribution. When the draft is usually right, which it often is for predictable text such as code and boilerplate, generation speeds up substantially with no change in quality.</p>
+
+  <h4>What actually goes into the model in a chat</h4>
+  <p>A chat model has no built-in notion of "messages". The serving system renders the conversation into one token sequence using the model's <strong>chat template</strong>, with special tokens marking where each role's turn begins and ends, then runs ordinary next-token generation from the point where the assistant's turn starts. Generation stops when the model emits its end-of-turn token or a stop sequence, or when it reaches the maximum token limit. Everything in this phase (attention, the residual stream, sampling, the KV cache) applies unchanged; "chat" is just a document format the model was trained on (Phase 6).</p>
+  <div class="callout java"><span class="callout-title">Engineering consequences you'll feel</span><p><strong>Time-to-first-token</strong> grows with prompt length (the whole prompt is processed in one "prefill" pass); <strong>tokens per second</strong> is limited by the decode loop. Providers' <strong>prompt caching</strong> reuses the KV cache of a repeated prompt prefix, such as a long system prompt or document, making later calls cheaper and faster (Phase 7). And "lost in the middle": models often use information at the start and end of a long context better than the middle.</p></div>
+
+  <h3 id="confusions">Commonly confused points</h3>
+  <details class="acc"><summary>Does the model re-read the whole conversation for every token?</summary><div class="acc-body"><p>Logically yes: each new token is predicted from everything before it. Computationally, no: thanks to the KV cache, earlier tokens' keys and values are stored, and each step only processes the new token. That's why a long conversation makes the first response slower (prefill) but generation speed changes only moderately as the cache grows. Across separate API calls, though, nothing is remembered: each request sends the full conversation again, and provider-side prompt caching is what avoids recomputing a repeated prefix (Phase 7).</p></div></details>
+  <details class="acc"><summary>Where is the model's knowledge stored?</summary><div class="acc-body"><p>In the weights, not in a database. Research suggests much factual recall happens in the feed-forward layers acting as key–value memories, with attention routing the right context to them. Nothing is stored as retrievable text: knowledge is spread across millions of parameters, which is why models can't cite their sources, can blend facts incorrectly, and why updating knowledge is done with retrieval (Phase 8) rather than by editing weights.</p></div></details>
+  <details class="acc"><summary>Why is there a context limit at all if attention can look anywhere?</summary><div class="acc-body"><p>Three reasons. Compute and memory grow with length (quadratic attention, linear KV cache). Position encodings are only reliable for lengths seen in training, unless extended carefully. And quality: models trained mostly on shorter sequences use very long contexts less reliably, for example missing information placed in the middle. Advertised context lengths are hard limits; effective use of the full window is a separate, measurable property.</p></div></details>
+  <details class="acc"><summary>Does each token really only see earlier tokens? Then how does the model "understand" the whole prompt?</summary><div class="acc-body"><p>In a decoder-only model, yes. But the last prompt token sees all earlier tokens, and after many layers its vector summarizes the whole prompt as needed for prediction. Earlier tokens can't use later information, which is one reason the order of a prompt matters. If the question comes after a long document, the question tokens (and the answer that follows) can attend to the entire document. If the question comes first, the document tokens can be read with the question in mind, but the question tokens themselves were processed before the document existed. Recommendations such as "put long documents first and the question at the end" follow from this.</p></div></details>
+  <details class="acc"><summary>Why do I get different answers to the same prompt?</summary><div class="acc-body"><p>Mostly sampling: with temperature above 0, each token is drawn at random from the distribution. Even with greedy decoding, GPU arithmetic isn't perfectly deterministic: floating-point additions in different orders (which depends on batch composition and kernel choices) can round differently, and once one token differs, the rest of the text diverges.</p></div></details>
+  <details class="acc"><summary>Are attention weights an explanation of the model's reasoning?</summary><div class="acc-body"><p>Only partially. They show where information was read from in one head of one layer, but what was read (the values), how it was transformed (W_O and the FFNs) and how dozens of layers combine matters as much. High attention isn't necessarily importance, and low attention isn't irrelevance. Interpretability research uses more careful tools, such as tracing information flow through the residual stream and testing what happens when components are switched off.</p></div></details>
+  <details class="acc"><summary>Is a bigger context or a bigger model always better?</summary><div class="acc-body"><p>No. A bigger model costs more per token and responds more slowly; a longer prompt costs more and can dilute the relevant information. Match model size to the task (Phase 13's routing) and send the model the information it needs rather than everything available (Phase 8's retrieval and Phase 10's context engineering).</p></div></details>
+
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 5.4</span>
+    <ol>
+      <li>Probabilities are 0.40, 0.30, 0.20, 0.10. Which tokens does top-p with p = 0.75 keep, and what are their renormalized probabilities?</li>
+      <li>A model has 40 layers, 8 KV heads of dimension 128, and stores the cache in 16-bit. How much KV cache does one 100,000-token context need?</li>
+      <li>Why does batching many users together barely slow down each decode step?</li>
+      <li>Explain in one sentence why the causal mask makes the KV cache possible.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Cumulative: 0.40, 0.70, 0.90. The first point reaching 0.75 is the third token, so keep three. Renormalized by 0.90: 0.444, 0.333, 0.222.</p>
+      <p><b>2.</b> Per token: \( 2 \times 40 \times 8 \times 128 \times 2 = 163{,}840 \) bytes (160 KiB). Times 100,000 tokens ≈ 16.4 GB (about 15.3 GiB).</p>
+      <p><b>3.</b> Decode is limited by reading the weights from memory, not by arithmetic. Reading the weights once and applying them to many sequences adds arithmetic the GPU has spare capacity for, while the dominant memory cost is shared.</p>
+      <p><b>4.</b> With a causal mask, a token's keys and values depend only on itself and earlier tokens, so adding new tokens never changes them and they can be computed once and stored.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Generation">
+    <div class="q" data-answer="1">
+      <div class="q-text">With top-p = 0.9, the model is very confident: the top token has probability 0.95. How many tokens are kept?</div>
+      <div class="q-opts"><button class="q-opt">90% of the vocabulary</button><button class="q-opt">Just 1, since it alone covers ≥ 0.9 of the mass</button><button class="q-opt">Always 40</button><button class="q-opt">None</button></div>
+      <div class="q-explain"><b>One token.</b> Nucleus sampling adapts: a tiny shortlist when the model is confident, a long one when it's uncertain.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does the KV cache store?</div>
+      <div class="q-opts"><button class="q-opt">Previous user conversations</button><button class="q-opt">The model weights</button><button class="q-opt">The final answer</button><button class="q-opt">Keys and values of already-processed tokens, so they aren't recomputed every step</button></div>
+      <div class="q-explain"><b>Past keys and values.</b> They don't change as new tokens are added, so caching them makes each new token cost O(n) instead of reprocessing everything, at the price of GPU memory.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">You need deterministic, factual JSON extraction. Which setting is most sensible?</div>
+      <div class="q-opts"><button class="q-opt">Temperature ≈ 0</button><button class="q-opt">Temperature 1.5 with top-k 1000</button><button class="q-opt">Beam search width 100</button><button class="q-opt">Temperature only matters for images</button></div>
+      <div class="q-explain"><b>Low temperature.</b> It makes the output close to greedy and consistent. Combine it with structured-output features and validation (Phase 7).</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A single attention head processes \( n = 6 \) tokens with \( d_k = d_v = 64 \). Give the shapes of \( Q \), \( K \), \( QK^\top \), the attention weights and the output.</li>
+      <li><span class="lvl e">warm-up</span>A query and key have dot product 16 and \( d_k = 64 \). What is the scaled score? Why does the transformer divide by \( \sqrt{d_k} \)?</li>
+      <li><span class="lvl m">core</span>Count the weight parameters of one transformer block with \( d_{\text{model}} = 512 \) and FFN width 2,048 (ignore biases and norms). What fraction sits in the FFN?</li>
+      <li><span class="lvl m">core</span>A model has 32 layers and 8 KV heads of dimension 128, with the cache stored in 16-bit. How many bytes of KV cache does one token need, and how much does a 32,768-token context need?</li>
+      <li><span class="lvl m">core</span>Write out which entries of a 4 × 4 attention-score matrix the causal mask sets to \( -\infty \). After softmax, what does the first row look like, and why?</li>
+      <li><span class="lvl h">challenge</span>Per token and per layer, the dense projections (Q, K, V, O and a 4× FFN) cost about \( 24d^2 \) FLOPs, and the attention itself (scores and weighted sum over \( n \) previous tokens) about \( 4nd \). At what context length do they cost the same for \( d = 4{,}096 \)? What does this imply for long-context inference?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( Q, K \): 6 × 64; \( QK^\top \): 6 × 6; weights after softmax: 6 × 6, each row summing to 1; output: 6 × 64.</p>
+      <p><b>2.</b> \( 16/\sqrt{64} = 2 \). If the components of \( \mathbf{q} \) and \( \mathbf{k} \) have unit variance, their dot product has variance \( d_k \), so raw scores grow with dimension and push softmax toward one-hot outputs whose gradients nearly vanish. Dividing by \( \sqrt{d_k} \) restores unit variance.</p>
+      <p><b>3.</b> Attention: \( 4 \times 512^2 = 1{,}048{,}576 \). FFN: \( 2 \times 512 \times 2{,}048 = 2{,}097{,}152 \). Total about 3.15 million, two-thirds of it in the FFN.</p>
+      <p><b>4.</b> \( 2 \text{ (K and V)} \times 32 \times 8 \times 128 \times 2 \text{ bytes} = 131{,}072 \) bytes (128 KiB) per token; \( \times 32{,}768 \approx 4.3 \) GB per sequence. Grouped-query attention is what keeps this manageable: if each of, say, 32 query heads had its own keys and values, the cache would be four times larger.</p>
+      <p><b>5.</b> The six entries above the diagonal: (1,2), (1,3), (1,4), (2,3), (2,4) and (3,4). Row 1 can only see token 1, so after softmax it is \( (1, 0, 0, 0) \): the first token attends entirely to itself.</p>
+      <p><b>6.</b> \( 4nd = 24d^2 \) gives \( n = 6d = 24{,}576 \) tokens. Below that, the dense layers dominate compute; beyond it, attention does. During generation, each new token must also read the entire KV cache from memory, so long contexts make decoding memory-bandwidth bound as well. This is why techniques such as FlashAttention, grouped-query attention, sliding-window attention and prompt caching matter so much for long-context systems.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Attention Is All You Need</span><span class="rl-meta">Vaswani et al. · NeurIPS, 2017</span><span class="rl-why">The original paper. Read Section 3 after this phase.</span></li>
+    <li><span class="rl-title">The Illustrated Transformer</span><span class="rl-meta">Jay Alammar · blog</span><span class="rl-why">The classic visual walkthrough.</span></li>
+    <li><span class="rl-title">Let's build GPT: from scratch, in code, spelled out · nanoGPT</span><span class="rl-meta">Andrej Karpathy · video and repository</span><span class="rl-why">The code in this phase, built up live and trained.</span></li>
+    <li><span class="rl-title">A Mathematical Framework for Transformer Circuits · In-context Learning and Induction Heads</span><span class="rl-meta">Elhage et al.; Olsson et al. · Anthropic, 2021–2022</span><span class="rl-why">The residual stream and induction heads in depth.</span></li>
+    <li><span class="rl-title">RoFormer · FlashAttention · GQA</span><span class="rl-meta">Su et al., 2021; Dao et al., 2022; Ainslie et al., 2023</span><span class="rl-why">The main modern refinements: rotary positions, IO-aware attention and grouped-query attention.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The anatomy of every modern LLM.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Self-attention">Each token's new vector = a weighted average of all tokens' value vectors, weighted by query–key similarity.</div>
+    <div class="flash" data-front="Q, K, V">Query: what I seek. Key: what I offer. Value: what I pass on. Three learned projections of each token.</div>
+    <div class="flash" data-front="The formula">\( \text{softmax}(QK^\top/\sqrt{d_k})\,V \)</div>
+    <div class="flash" data-front="Why √d">Keeps dot products from growing with dimension, so softmax doesn't saturate and gradients survive.</div>
+    <div class="flash" data-front="Multi-head">h parallel attention heads, each a different relationship, concatenated and projected by \( W_O \).</div>
+    <div class="flash" data-front="Positional encoding">Injects word order (attention alone is order-blind): sinusoidal, learned, or RoPE (rotations).</div>
+    <div class="flash" data-front="FFN">A per-token 2-layer MLP (4× wide). Most of the parameters; stores much of the knowledge.</div>
+    <div class="flash" data-front="Residual stream">x + sublayer(LN(x)): every layer adds its update to a shared running vector.</div>
+    <div class="flash" data-front="Causal mask">−∞ above the diagonal, so tokens can't see the future. Enables parallel next-token training.</div>
+    <div class="flash" data-front="BERT vs GPT vs T5">Encoder (bidirectional, MLM) · decoder (causal, next token) · encoder-decoder (seq2seq).</div>
+    <div class="flash" data-front="Temperature">Divides logits before softmax. Low means focused and deterministic; high means diverse.</div>
+    <div class="flash" data-front="Top-p">Sample only from the smallest set of tokens covering probability p. Adapts to confidence.</div>
+    <div class="flash" data-front="KV cache">Cached keys and values of past tokens. Linear-time generation at the cost of GPU memory.</div>
+    <div class="flash" data-front="Quadratic attention">n × n scores, so 2× the context means ~4× the attention compute. Why context windows are limited.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Implement scaled dot-product attention in ~10 lines of NumPy and verify it against <code>torch.nn.functional.scaled_dot_product_attention</code>.</li>
+      <li>Watch Andrej Karpathy's "Let's build GPT: from scratch, in code, spelled out" and code along. It's the best follow-up to this phase.</li>
+      <li>Explore <em>BertViz</em> or the "Transformer Explainer" web tool to view real attention heads of a trained model.</li>
+      <li>Load GPT-2 with Hugging Face <code>transformers</code> and compare greedy, beam and top-p generation on the same prompt.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 6, How LLMs Are Built &amp; Trained</span><p>You now know the architecture. Phase 6 covers what turns it into Claude or GPT: pre-training on trillions of tokens, scaling laws, instruction tuning, RLHF and DPO, reasoning models, mixture-of-experts, quantization, and the limitations (hallucination, cutoffs, bias) that every LLM application must design around.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-05.js"></script>
+</body>
+</html>

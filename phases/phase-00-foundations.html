@@ -1,0 +1,2138 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 0 · Foundations & Tooling — The One Guide</title>
+<meta name="description" content="Python for Java developers, NumPy, Pandas, plotting, and just-enough math intuition for machine learning.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="0">
+
+<!-- =============================== HERO =============================== -->
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 00 · Book I · The Shire</span>
+      <h1>Foundations &amp; <span class="accent">Tooling</span></h1>
+      <p class="lede">Before you can train a model or wire up a RAG pipeline you need three things: the <strong>language</strong> the AI world speaks (Python), the <strong>tools</strong> it uses to handle data (NumPy and Pandas), and enough <strong>math intuition</strong> to follow what's going on. This phase covers all three, written for someone who already thinks in Java, SQL and Kubernetes.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~9.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>3</b> sections</span>
+        <span class="meta-chip">🎮 <b>14</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>3</b> quizzes</span>
+        <span class="meta-chip">📐 Math: <b>intuition + worked derivations</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">00</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Read and write idiomatic Python by mapping it onto your Java knowledge</li>
+      <li>Set up isolated Python environments with venv, uv or conda</li>
+      <li>Use type hints, dataclasses, Pydantic and async/await confidently</li>
+      <li>Manipulate arrays with NumPy, including shapes, axes and broadcasting</li>
+      <li>Query and clean tabular data with Pandas, translating directly from SQL</li>
+      <li>Explain vectors, dot products, matrices and cosine similarity intuitively</li>
+      <li>Understand derivatives, gradients and how gradient descent "learns"</li>
+      <li>Reason about probability, distributions, Bayes' rule and softmax</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+
+  <main class="content">
+
+<!-- =============================================================== -->
+<!-- SECTION 1 · PYTHON                                              -->
+<!-- =============================================================== -->
+<section class="section" id="python">
+  <div class="section-head">
+    <span class="section-num">0.1</span>
+    <div><h2>Python for Java Developers</h2><p>The common language of AI, explained in terms you already know.</p></div>
+  </div>
+
+  <p class="lead-p">Almost every important AI tool, from PyTorch and TensorFlow to Hugging Face, LangChain, LlamaIndex and the official SDKs for Claude and GPT, is <em>Python-first</em>. Java has good options (Spring AI and LangChain4j, covered in Phase 9), but research, tutorials and new libraries reach Python months or years earlier. Fluent Python is non-negotiable.</p>
+
+  <p>The good news: as a Java developer you already understand the hard parts, such as objects, collections, exceptions, interfaces, concurrency and package management. What you need is a <strong>translation layer</strong> and an understanding of a few genuinely different ideas, like dynamic typing, comprehensions, slicing and the way Python environments work.</p>
+
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🧪</span>Research speaks Python</h5><p>Papers ship with Python code. New models appear on Hugging Face with Python examples the same day.</p></div>
+    <div class="card"><h5><span class="ico">⚙️</span>Fast where it matters</h5><p>Python itself is slow, but NumPy and PyTorch run the heavy math in optimized C, C++ and CUDA. Python is just the steering wheel.</p></div>
+    <div class="card"><h5><span class="ico">🔗</span>The glue language</h5><p>Python excels at gluing APIs, data and models together, which is exactly what LLM application development is.</p></div>
+  </div>
+
+  <h3 id="py-mindset">The mental model shift</h3>
+  <p>Before the syntax, here are the four conceptual differences that cause the most confusion for Java developers:</p>
+
+  <ol class="steps">
+    <li><strong>Dynamic typing: types live on values, not variables.</strong>In Java, <code>String name</code> declares that the <em>variable</em> can only hold Strings. In Python, <code>name = "Frodo"</code> creates a string <em>object</em> and binds the label <code>name</code> to it. You can later write <code>name = 42</code> and Python won't complain. A variable is a sticky note you can move onto any object. (Python is still <em>strongly</em> typed: <code>"3" + 3</code> raises a <code>TypeError</code> instead of silently converting.)</li>
+    <li><strong>Interpreted, no compile step.</strong>You run <code>python app.py</code> directly. Python compiles to bytecode behind the scenes (like the JVM does), but there's no separate <code>javac</code> step, so many errors that Java catches at compile time only show up in Python at <em>runtime</em>. That's why type hints and linters matter so much (covered below).</li>
+    <li><strong>Indentation is syntax.</strong>Python uses indentation instead of <code>{ }</code> to define blocks. Four spaces per level is the universal convention. Mixing tabs and spaces breaks your code.</li>
+    <li><strong>Everything is an object, including functions, classes and modules.</strong>You can pass functions as arguments, store them in dicts and return them from other functions without any functional-interface ceremony. A Python function is a first-class value, much like a Java lambda but with no <code>Function&lt;T,R&gt;</code> interface needed.</li>
+  </ol>
+
+  <div class="compare">
+    <pre data-lang="java" data-title="HelloWorld.java"><code>public class HelloWorld {
+    public static void main(String[] args) {
+        String hero = "Frodo";
+        int rings = 1;
+        System.out.println(hero + " carries " + rings + " ring");
+    }
+}</code></pre>
+    <pre data-lang="python" data-title="hello.py"><code>hero = "Frodo"
+rings = 1
+print(f"{hero} carries {rings} ring")
+
+# No class, no main(), no semicolons, no type declarations.
+# The file itself is the program.</code></pre>
+  </div>
+
+  <h4>The Java → Python Rosetta Stone</h4>
+  <p>Keep this table handy. Most of what you know maps directly onto something in Python:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Concept</th><th>Java</th><th>Python</th></tr></thead>
+      <tbody>
+        <tr><td>Runtime</td><td>JVM</td><td>CPython interpreter</td></tr>
+        <tr><td>Build &amp; dependencies</td><td>Maven / Gradle, <code>pom.xml</code></td><td>pip / uv / poetry, <code>pyproject.toml</code></td></tr>
+        <tr><td>Package artifact</td><td>JAR</td><td>Wheel (<code>.whl</code>)</td></tr>
+        <tr><td>Central repository</td><td>Maven Central</td><td>PyPI (pypi.org)</td></tr>
+        <tr><td>Null</td><td><code>null</code></td><td><code>None</code></td></tr>
+        <tr><td>Boolean</td><td><code>true / false</code>, <code>&amp;&amp; || !</code></td><td><code>True / False</code>, <code>and or not</code></td></tr>
+        <tr><td>Dynamic array</td><td><code>ArrayList&lt;T&gt;</code></td><td><code>list</code> → <code>[1, 2, 3]</code></td></tr>
+        <tr><td>Map</td><td><code>HashMap&lt;K,V&gt;</code></td><td><code>dict</code> → <code>{"a": 1}</code></td></tr>
+        <tr><td>Set</td><td><code>HashSet&lt;T&gt;</code></td><td><code>set</code> → <code>{1, 2}</code></td></tr>
+        <tr><td>Immutable list / record</td><td><code>List.of()</code>, <code>record</code></td><td><code>tuple</code> → <code>(1, 2)</code>, <code>NamedTuple</code></td></tr>
+        <tr><td>Streams</td><td><code>stream().map().filter()</code></td><td>Comprehensions: <code>[f(x) for x in xs if c(x)]</code></td></tr>
+        <tr><td>Lambda</td><td><code>x -&gt; x * 2</code></td><td><code>lambda x: x * 2</code></td></tr>
+        <tr><td>Interface</td><td><code>interface</code></td><td>Duck typing, <code>typing.Protocol</code>, <code>abc.ABC</code></td></tr>
+        <tr><td>Access modifiers</td><td><code>private / protected</code></td><td>Convention only: <code>_internal</code>, <code>__mangled</code></td></tr>
+        <tr><td>POJO + Lombok</td><td><code>@Data class User</code></td><td><code>@dataclass class User</code></td></tr>
+        <tr><td>Jackson + Bean Validation</td><td><code>@JsonProperty</code>, <code>@NotNull</code></td><td><strong>Pydantic</strong> models</td></tr>
+        <tr><td>Web framework</td><td>Spring Boot</td><td>FastAPI (closest), Flask, Django</td></tr>
+        <tr><td>Testing</td><td>JUnit, Mockito</td><td>pytest, unittest.mock</td></tr>
+        <tr><td>Async</td><td><code>CompletableFuture</code>, virtual threads</td><td><code>async / await</code> with <code>asyncio</code></td></tr>
+        <tr><td>Static analysis</td><td>javac, SpotBugs</td><td>mypy / pyright (types), ruff (lint + format)</td></tr>
+        <tr><td>String formatting</td><td><code>String.format("%s", x)</code></td><td>f-strings: <code>f"{x}"</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="py-runtime">How Python actually runs your code</h3>
+  <p>Before learning more syntax, it pays to understand what happens when you type <code>python app.py</code>. Many confusing Python behaviors stop being confusing once you see the machinery underneath, the same way understanding the JVM's heap and stack explains a lot of Java behavior.</p>
+
+  <h4>From source file to execution</h4>
+  <p>The standard Python implementation is called <strong>CPython</strong> (it's written in C). When you run a script, CPython does three things:</p>
+  <ol class="steps">
+    <li><strong>Parse</strong>The source text is tokenized and parsed into an abstract syntax tree. Syntax errors (a missing colon, bad indentation) are caught here, before anything runs.</li>
+    <li><strong>Compile to bytecode</strong>The tree is compiled into <em>bytecode</em>: compact instructions for a virtual machine, just like Java's <code>.class</code> files. For imported modules, CPython caches this in <code>__pycache__/*.pyc</code> files so the next start is faster.</li>
+    <li><strong>Interpret</strong>The CPython virtual machine executes the bytecode one instruction at a time. Unlike the JVM's HotSpot, classic CPython has historically had no JIT compiler turning hot code into machine code (recent versions are experimenting with one), which is a major reason pure-Python loops are slow.</li>
+  </ol>
+  <p>This explains a key difference from Java. In Java, <code>javac</code> checks types and method names for the <em>whole program</em> before anything runs. In Python, compilation only checks <em>syntax</em>. If you misspell a method name inside a function, Python won't notice until that exact line actually executes, maybe weeks later in production. That's the main reason the Python community adopted type checkers and linters (covered later in this section).</p>
+
+  <h4>Names, objects and references</h4>
+  <p>This is the single most important concept for avoiding bugs in Python. In Python, <strong>every value is an object living on the heap</strong>, including integers, strings, functions and classes. Each object has three things:</p>
+  <ul>
+    <li>an <strong>identity</strong> (its memory address, returned by <code>id(obj)</code>), which never changes during its lifetime;</li>
+    <li>a <strong>type</strong> (returned by <code>type(obj)</code>), which determines what operations it supports;</li>
+    <li>a <strong>value</strong>, which may or may not be changeable, depending on whether the type is <em>mutable</em>.</li>
+  </ul>
+  <p>A variable is not a box that holds a value. It is a <strong>name bound to an object</strong>: a reference, exactly like a Java reference variable pointing to an object on the heap. Assignment never copies an object; it only binds another name to the same object.</p>
+  <div class="defn"><b>Definition · Binding</b><p>The statement <code>x = expr</code> evaluates <code>expr</code> to an object and makes the name <code>x</code> refer to that object. Nothing is copied. If another name already refers to the same object, both names now <em>alias</em> it.</p></div>
+  <pre data-lang="python" data-title="aliasing.py"><code>a = [1, 2, 3]       # create a list object; bind the name a to it
+b = a               # bind b to the SAME object (no copy!)
+b.append(4)         # mutate the object through b
+print(a)            # [1, 2, 3, 4]  -> a sees the change: same object
+print(a is b)       # True: 'is' compares identity (same object?)
+print(a == [1, 2, 3, 4])   # True: '==' compares value (equal contents?)
+
+c = list(a)         # an explicit (shallow) copy: a NEW list object
+c.append(5)
+print(a)            # [1, 2, 3, 4]  -> unaffected</code></pre>
+  <div class="text-figure">  names (stack frame)          objects (heap)
+  ┌───┐
+  │ a │ ─────────┐
+  └───┘          ├──►  list object [1, 2, 3, 4]    id=0x7f..10
+  ┌───┐          │
+  │ b │ ─────────┘
+  └───┘
+  ┌───┐
+  │ c │ ───────────►  list object [1, 2, 3, 4, 5] id=0x7f..58
+  └───┘</div>
+  <span class="fig-cap">Figure 0.1 · Two names aliasing one list, and a third name bound to a copy.</span>
+  <div class="callout java"><span class="callout-title">Same as Java, with one twist</span><p>For objects this is exactly Java's reference semantics: <code>List&lt;Integer&gt; b = a;</code> also aliases. The twist is that Java has <em>primitives</em> (<code>int</code>, <code>double</code>) that are copied by value, while Python has none: even <code>42</code> is an object. It still <em>behaves</em> like a value, because integers are <strong>immutable</strong>: <code>x += 1</code> doesn't change the object 42, it creates (or reuses) the object 43 and rebinds <code>x</code> to it. Use <code>==</code> for comparing values and reserve <code>is</code> for <code>None</code> checks (<code>if x is None</code>), just as you'd use <code>equals()</code> versus <code>==</code> in Java.</p></div>
+
+  <h4>Mutable versus immutable types</h4>
+  <p>Whether a type is mutable determines how it behaves when shared between names, passed to functions or used as a dictionary key:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Immutable (value can never change)</th><th>Mutable (can change in place)</th></tr></thead>
+    <tbody>
+      <tr><td><code>int</code>, <code>float</code>, <code>bool</code>, <code>complex</code></td><td><code>list</code></td></tr>
+      <tr><td><code>str</code> (like Java's <code>String</code>)</td><td><code>dict</code></td></tr>
+      <tr><td><code>tuple</code>, <code>frozenset</code>, <code>bytes</code></td><td><code>set</code>, <code>bytearray</code></td></tr>
+      <tr><td><code>None</code></td><td>most user-defined class instances, NumPy arrays, DataFrames</td></tr>
+    </tbody>
+  </table></div>
+  <p>Two consequences follow. First, only immutable (more precisely, <em>hashable</em>) objects can be dictionary keys or set members, because a key whose value changed after insertion would end up in the wrong hash bucket. So <code>{(1, 2): "point"}</code> works but <code>{[1, 2]: "point"}</code> raises <code>TypeError: unhashable type: 'list'</code>. Second, it explains how arguments are passed to functions.</p>
+
+  <h4>How arguments are passed: "call by sharing"</h4>
+  <p>Python passes every argument the same way: the function's parameter becomes a new name bound to the <em>same object</em> the caller passed. Java does the same with object references (often described as "pass reference by value"). The rules that follow are:</p>
+  <ul>
+    <li>If the function <strong>mutates</strong> the object (<code>items.append(x)</code>), the caller sees the change.</li>
+    <li>If the function <strong>rebinds</strong> its parameter (<code>items = []</code>), only its local name changes; the caller's object is untouched.</li>
+  </ul>
+  <pre data-lang="python" data-title="call_by_sharing.py"><code>def add_token(tokens: list[str]) -> None:
+    tokens.append("&lt;eos&gt;")       # mutation: visible to the caller
+
+def reset(tokens: list[str]) -> None:
+    tokens = []                   # rebinding: invisible to the caller
+
+t = ["hello", "world"]
+add_token(t);  print(t)           # ['hello', 'world', '&lt;eos&gt;']
+reset(t);      print(t)           # ['hello', 'world', '&lt;eos&gt;']  (unchanged)</code></pre>
+  <p>This is also why the <em>mutable default argument</em> trap (in the Functions tab below) exists: the default list is one object created when the <code>def</code> statement runs, and every call that uses the default shares it.</p>
+
+  <h4>Shallow copies versus deep copies</h4>
+  <p>Copying a container gives you a new outer object, but its elements are still shared references. That's a <strong>shallow copy</strong>. If the elements are themselves mutable (a list of lists, a dict of dicts), changing an inner element through the copy changes the original too. A <strong>deep copy</strong> recursively copies everything.</p>
+  <pre data-lang="python" data-title="copies.py"><code>import copy
+grid = [[0, 0], [0, 0]]
+shallow = grid.copy()            # or list(grid) or grid[:]
+deep = copy.deepcopy(grid)
+
+shallow[0][0] = 99
+print(grid)      # [[99, 0], [0, 0]]  -> inner list was shared!
+print(deep)      # [[0, 0], [0, 0]]   -> fully independent</code></pre>
+  <div class="callout warn"><span class="callout-title">The same issue shows up in NumPy and Pandas</span><p>Slicing a NumPy array returns a <strong>view</strong> that shares memory with the original, so writing into the slice modifies the original (Section 0.2 covers this in detail). Whenever data flows through several steps of a pipeline, know whether each step gives you a new object or a view of an old one.</p></div>
+
+  <h4>Memory management</h4>
+  <p>Like Java, Python is garbage-collected; you never free memory yourself. CPython's primary mechanism is <strong>reference counting</strong>: every object tracks how many references point to it, and the moment that count drops to zero, the object is freed immediately. A secondary cycle-detecting collector cleans up groups of objects that reference each other but are otherwise unreachable. The practical consequence for ML work: a large array or model stays in memory as long as <em>any</em> name refers to it, including a forgotten variable in a notebook. <code>del big_array</code> removes a name, and once no names remain, the memory is released.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 0.1a</span>
+    <ol>
+      <li>After <code>x = [1, 2]; y = x; x = x + [3]</code>, what are <code>x</code> and <code>y</code>? What if the last statement were <code>x += [3]</code> instead?</li>
+      <li>Why can a <code>tuple</code> be a dictionary key, but a <code>list</code> can't?</li>
+      <li>A function receives a DataFrame and does <code>df["score"] = df["score"] * 2</code>. Does the caller's DataFrame change?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>x + [3]</code> builds a <em>new</em> list and rebinds <code>x</code>, so <code>x == [1, 2, 3]</code> and <code>y == [1, 2]</code>. But <code>+=</code> on a list mutates it in place (it calls <code>list.__iadd__</code>, like <code>extend</code>), so both names see <code>[1, 2, 3]</code>. This asymmetry surprises many people.</p>
+      <p><b>2.</b> Keys must be hashable, meaning their hash can never change. A tuple is immutable, so its hash is stable; a list can be mutated after insertion, which would corrupt the hash table.</p>
+      <p><b>3.</b> Yes. The function received a reference to the same DataFrame object and mutated it (assigning a column is a mutation). To avoid side effects, work on <code>df = df.copy()</code> first.</p>
+    </div></details>
+  </div>
+
+  <h3 id="py-syntax">Core syntax tour</h3>
+  <p>Browse the tabs below. Each one shows the Python idiom next to its Java equivalent, with notes on the parts that differ.</p>
+
+  <div class="tabs">
+    <div class="tab-panel" data-tab="Collections">
+      <div class="compare">
+        <pre data-lang="java" data-title="Collections.java"><code>List&lt;String&gt; fellowship = new ArrayList&lt;&gt;(
+    List.of("Frodo", "Sam", "Gandalf"));
+fellowship.add("Aragorn");
+String first = fellowship.get(0);
+String last = fellowship.get(fellowship.size() - 1);
+
+Map&lt;String, Integer&gt; ages = new HashMap&lt;&gt;();
+ages.put("Frodo", 50);
+int a = ages.getOrDefault("Sam", 38);
+
+Set&lt;String&gt; races = Set.of("Hobbit", "Elf");</code></pre>
+        <pre data-lang="python" data-title="collections.py"><code>fellowship = ["Frodo", "Sam", "Gandalf"]
+fellowship.append("Aragorn")
+first = fellowship[0]
+last = fellowship[-1]          # negative index = from the end!
+
+ages = {"Frodo": 50}
+ages["Sam"] = 38
+a = ages.get("Pippin", 28)     # default if missing
+
+races = {"Hobbit", "Elf"}
+point = (3, 4)                 # tuple: immutable
+x, y = point                   # unpacking</code></pre>
+      </div>
+      <p><strong>Key differences:</strong> negative indexing (<code>xs[-1]</code> is the last element), <em>tuple unpacking</em> (<code>x, y = point</code>, also used to return multiple values from functions), and literal syntax for every collection. Note that <code>{}</code> creates an empty <em>dict</em>, not a set. Use <code>set()</code> for an empty set.</p>
+    </div>
+
+    <div class="tab-panel" data-tab="Functions">
+      <div class="compare">
+        <pre data-lang="java" data-title="Functions.java"><code>// Overloading needed for optional params
+static double train(double lr) {
+    return train(lr, 10);
+}
+static double train(double lr, int epochs) {
+    return lr * epochs;
+}
+
+// Varargs
+static int sum(int... nums) {
+    return Arrays.stream(nums).sum();
+}</code></pre>
+        <pre data-lang="python" data-title="functions.py"><code>def train(lr: float, epochs: int = 10) -> float:
+    """Docstring: Python's Javadoc."""
+    return lr * epochs
+
+train(0.01)                    # epochs defaults to 10
+train(epochs=50, lr=0.1)       # keyword args, any order!
+
+def total(*nums, **options):   # varargs + keyword varargs
+    print(options)             # {'verbose': True}
+    return sum(nums)
+
+total(1, 2, 3, verbose=True)
+
+def stats(xs):
+    return min(xs), max(xs)    # "multiple" return = a tuple
+lo, hi = stats([4, 8, 15])</code></pre>
+      </div>
+      <p><strong>Keyword arguments</strong> are everywhere in ML code. A call like <code>model.fit(X, y, epochs=20, batch_size=32, verbose=0)</code> uses them, and they work like named parameters. <code>*args</code> collects extra positional arguments into a tuple, and <code>**kwargs</code> collects extra keyword arguments into a dict. You'll see <code>**kwargs</code> constantly in library code that passes configuration through.</p>
+      <div class="callout warn"><span class="callout-title">The mutable default trap</span><p>Never write <code>def add(item, bucket=[])</code>. The default list is created <em>once</em> when the function is defined and shared across all calls. Use <code>bucket=None</code>, then <code>if bucket is None: bucket = []</code>.</p></div>
+    </div>
+
+    <div class="tab-panel" data-tab="Classes">
+      <div class="compare">
+        <pre data-lang="java" data-title="Hobbit.java"><code>public class Hobbit {
+    private final String name;
+    private int age;
+
+    public Hobbit(String name, int age) {
+        this.name = name;
+        this.age = age;
+    }
+    public String getName() { return name; }
+
+    @Override
+    public String toString() {
+        return "Hobbit(" + name + ")";
+    }
+}</code></pre>
+        <pre data-lang="python" data-title="hobbit.py"><code>class Hobbit:
+    def __init__(self, name: str, age: int):
+        self.name = name        # public by default
+        self._age = age         # "_" = please treat as private
+
+    def greet(self) -> str:     # 'self' is explicit, like 'this'
+        return f"Hello, I'm {self.name}"
+
+    def __repr__(self) -> str:  # like toString()
+        return f"Hobbit({self.name!r})"
+
+    @property
+    def age(self) -> int:       # getter without the boilerplate
+        return self._age
+
+frodo = Hobbit("Frodo", 50)     # no 'new' keyword
+print(frodo.greet(), frodo.age)</code></pre>
+      </div>
+      <p>Methods that start and end with double underscores, like <code>__init__</code>, <code>__repr__</code>, <code>__len__</code> and <code>__eq__</code>, are called <strong>"dunder" (magic) methods</strong>. They hook your class into Python's built-in behavior. Define <code>__len__</code> and <code>len(obj)</code> works. Define <code>__getitem__</code> and <code>obj[i]</code> works. This is how a PyTorch <code>Dataset</code> or a NumPy array behaves like a built-in collection.</p>
+    </div>
+
+    <div class="tab-panel" data-tab="Control flow">
+      <pre data-lang="python" data-title="control_flow.py"><code>for i, name in enumerate(["Frodo", "Sam"]):   # index + value
+    print(i, name)
+
+for name, age in zip(["Frodo", "Sam"], [50, 38]):  # iterate in parallel
+    print(name, age)
+
+for k, v in {"a": 1, "b": 2}.items():          # dict iteration
+    print(k, v)
+
+for i in range(0, 10, 2):                       # 0,2,4,6,8 (end exclusive)
+    pass                                        # 'pass' = empty block
+
+status = "ready" if loss &lt; 0.1 else "training" # ternary
+
+match command:                                  # like switch (3.10+)
+    case "train":   run_training()
+    case "eval":    run_eval()
+    case _:         print("unknown")
+
+try:
+    risky()
+except (ValueError, KeyError) as e:              # multi-catch
+    print(f"failed: {e}")
+finally:
+    cleanup()
+
+with open("data.txt") as f:                     # try-with-resources
+    text = f.read()</code></pre>
+      <p><code>enumerate</code> and <code>zip</code> replace most index-based <code>for (int i = 0; ...)</code> loops. The <code>with</code> statement is Python's try-with-resources: any object implementing the <em>context manager</em> protocol is automatically cleaned up. You'll see it with files, database sessions and PyTorch's <code>torch.no_grad()</code>.</p>
+    </div>
+
+    <div class="tab-panel" data-tab="Strings">
+      <pre data-lang="python" data-title="strings.py"><code>name, loss = "gpt-mini", 0.034567
+print(f"{name} loss={loss:.3f}")       # gpt-mini loss=0.035
+print(f"{loss:.2%}")                   # 3.46%
+print(f"{1_000_000:,}")                # 1,000,000
+print(f"{name=}")                      # name='gpt-mini'  (debug helper)
+
+prompt = """You are a helpful assistant.
+Answer in {lang}."""                   # triple quotes = multi-line string
+print(prompt.format(lang="English"))
+
+"  hello ".strip()                     # 'hello'
+"a,b,c".split(",")                     # ['a', 'b', 'c']
+", ".join(["x", "y"])                  # 'x, y'
+"token" in "tokenizer"                 # True  (substring test)</code></pre>
+      <p>Strings matter a lot in LLM work, because prompts are strings. Triple-quoted strings and f-strings are your main tools for building prompt templates.</p>
+    </div>
+  </div>
+
+  <h3 id="py-structures">The built-in data structures in depth</h3>
+  <p>Python's four core containers (list, tuple, dict, set) cover the vast majority of everyday programming. Knowing how each is implemented tells you what's fast, what's slow, and which to choose.</p>
+
+  <h4>list: a dynamic array</h4>
+  <p>A Python <code>list</code> is implemented exactly like Java's <code>ArrayList</code>: a contiguous array of references that is over-allocated so appends are usually cheap. When the array fills up, a bigger one is allocated and the references are copied over. Because the growth is proportional, the average cost of <code>append</code> is constant (<em>amortized</em> \(O(1)\)). Inserting or deleting at the <em>front</em> or middle shifts every later element, so it costs \(O(n)\).</p>
+  <p>The elements of a list are references, so one list can hold mixed types: <code>[1, "two", 3.0, None]</code>. That flexibility is exactly why lists are slow for numeric work: every element is a separate heap object, and adding two numbers means following two pointers and checking two types. NumPy (Section 0.2) fixes this.</p>
+
+  <h4>tuple: an immutable sequence</h4>
+  <p>A <code>tuple</code> is a fixed-length, immutable sequence. Use it for small groups of values that belong together and shouldn't change: a coordinate <code>(x, y)</code>, a database row, multiple return values, an array shape like <code>(32, 128, 768)</code>. Tuples are hashable when their contents are, so they can serve as dictionary keys (for example, caching results by <code>(model_name, prompt)</code>).</p>
+  <div class="callout warn"><span class="callout-title">The one-element tuple</span><p>Parentheses don't make a tuple; the <strong>comma</strong> does. <code>(5)</code> is just the integer 5 in parentheses, while <code>(5,)</code> is a tuple with one element. You'll meet this in NumPy, where a 1-D shape is written <code>(768,)</code>.</p></div>
+
+  <h4>dict: a hash table</h4>
+  <p>A <code>dict</code> is a hash table, like Java's <code>HashMap</code>. Looking up, inserting or deleting a key costs \(O(1)\) on average: Python computes <code>hash(key)</code>, uses it to find a slot, then confirms with <code>==</code>. Two differences from <code>HashMap</code> are worth knowing:</p>
+  <ul>
+    <li><strong>Dicts remember insertion order</strong> (guaranteed since Python 3.7), so iterating gives keys in the order they were added, like Java's <code>LinkedHashMap</code>.</li>
+    <li><strong>Missing keys raise <code>KeyError</code></strong> instead of returning <code>null</code>. Use <code>d.get(key, default)</code> when absence is normal, <code>key in d</code> to test, or <code>collections.defaultdict</code> to auto-create values.</li>
+  </ul>
+  <p>Dicts are everywhere in AI code: JSON responses from LLM APIs parse into dicts, model configurations are dicts, and the messages you send to a chat API are a list of dicts like <code>{"role": "user", "content": "..."}</code>.</p>
+
+  <h4>set: a hash table of keys only</h4>
+  <p>A <code>set</code> stores unique hashable elements with \(O(1)\) membership tests. It supports mathematical set operations: <code>a | b</code> (union), <code>a &amp; b</code> (intersection), <code>a - b</code> (difference). A classic use is deduplication: <code>len(set(document_ids))</code> counts distinct IDs. Checking <code>x in some_list</code> scans the whole list (\(O(n)\)), while <code>x in some_set</code> is a hash lookup, so converting a large list you search repeatedly into a set can turn minutes into milliseconds.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Operation</th><th>list</th><th>dict / set</th><th>Java equivalent</th></tr></thead>
+    <tbody>
+      <tr><td>Access by index <code>xs[i]</code></td><td class="bigo">O(1)</td><td class="bigo">n/a</td><td><code>ArrayList.get</code></td></tr>
+      <tr><td>Append at end</td><td class="bigo">O(1) amortized</td><td class="bigo">O(1) average (insert)</td><td><code>add</code> / <code>put</code></td></tr>
+      <tr><td>Insert or delete at front</td><td class="bigo">O(n)</td><td class="bigo">n/a</td><td>use <code>ArrayDeque</code> / <code>collections.deque</code></td></tr>
+      <tr><td>Membership <code>x in c</code></td><td class="bigo">O(n)</td><td class="bigo">O(1) average</td><td><code>contains</code> / <code>containsKey</code></td></tr>
+      <tr><td>Sort</td><td class="bigo">O(n log n)</td><td class="bigo">n/a (sort the keys)</td><td><code>Collections.sort</code> (also TimSort)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h4>Truthiness and <code>None</code></h4>
+  <p>In Python, any object can be used in an <code>if</code> condition. Empty containers (<code>[]</code>, <code>{}</code>, <code>""</code>, <code>set()</code>), zero (<code>0</code>, <code>0.0</code>) and <code>None</code> are <em>falsy</em>; almost everything else is <em>truthy</em>. So <code>if results:</code> means "if the list is non-empty". This is concise, but be careful when 0 is a valid value: <code>if score:</code> is false for a score of 0. Write <code>if score is not None:</code> when you mean "if a value is present".</p>
+
+  <div class="worked"><div class="w-head">Counting word frequencies three ways</div><div class="w-body">
+    <p>A tiny but realistic task: count how often each word appears in a text (the first step of building a vocabulary for NLP in Phase 4).</p>
+    <pre data-lang="python" data-title="word_counts.py"><code>text = "the ring the ring the one ring"
+words = text.split()                       # ['the', 'ring', 'the', 'ring', 'the', 'one', 'ring']
+
+# 1. Plain dict with .get: explicit, works everywhere
+counts = {}
+for w in words:
+    counts[w] = counts.get(w, 0) + 1       # missing key -> start from 0
+
+# 2. defaultdict: the default value is created automatically
+from collections import defaultdict
+counts2 = defaultdict(int)                 # int() == 0
+for w in words:
+    counts2[w] += 1
+
+# 3. Counter: a dict subclass built for exactly this
+from collections import Counter
+counts3 = Counter(words)
+print(counts3.most_common(2))              # [('the', 3), ('ring', 3)]</code></pre>
+    <ol class="w-steps">
+      <li><code>split()</code> with no argument splits on any run of whitespace and gives a list of 7 strings.</li>
+      <li>Each loop iteration does one dict lookup and one insert, both \(O(1)\), so the whole count is \(O(n)\) in the number of words.</li>
+      <li><code>Counter</code> does the same work in C and adds handy methods like <code>most_common(k)</code>.</li>
+    </ol>
+    <div class="answer">Result: <code>{'the': 3, 'ring': 3, 'one': 1}</code>, in insertion order. Choosing the right built-in (<code>Counter</code>) makes the code both shorter and faster.</div>
+  </div></div>
+
+  <h3 id="py-slicing">Slicing: Python's superpower</h3>
+  <p>Slicing has no direct Java equivalent (the closest is <code>subList</code>), and it's everywhere in data science. The syntax is <code>sequence[start:stop:step]</code>:</p>
+  <ul>
+    <li><strong>start</strong> is included (default 0)</li>
+    <li><strong>stop</strong> is <em>excluded</em> (default: the end), just like <code>subList(from, to)</code></li>
+    <li><strong>step</strong> is the stride (default 1). A negative step walks backwards, so <code>xs[::-1]</code> reverses a list</li>
+    <li>Negative indices count from the end: <code>-1</code> is the last element</li>
+  </ul>
+  <p>The same syntax extends to multiple dimensions in NumPy. <code>image[:, 10:20]</code> means "all rows, columns 10 to 19", so it's worth getting comfortable with.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>✂️</span><h4>Slicing Playground</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-slicing"></div>
+  </div>
+
+  <h3 id="py-comprehensions">Comprehensions vs. Java Streams</h3>
+  <p>A <strong>list comprehension</strong> is Python's compact, readable replacement for <code>stream().filter().map().collect()</code>. The general form is:</p>
+  <div class="eq"><span class="eq-label">Syntax</span>
+    <pre data-lang="python" data-title=""><code>[ expression   for item in iterable   if condition ]
+#   ^ map           ^ loop                 ^ filter (optional)</code></pre>
+  </div>
+  <p>Read it as plain English: <em>"give me <code>expression</code> for each <code>item</code> in <code>iterable</code>, but only if <code>condition</code>."</em> There are also dict comprehensions <code>{k: v for ...}</code>, set comprehensions <code>{x for ...}</code>, and <strong>generator expressions</strong> <code>(x for ...)</code>, which are lazy like Java streams and don't build the whole list in memory.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔁</span><h4>Comprehension Builder: Python ⇄ Java Streams</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-comprehension"></div>
+  </div>
+
+  <div class="callout tip"><span class="callout-title">Readability rule of thumb</span><p>If a comprehension needs more than one <code>for</code> and one <code>if</code>, or doesn't fit on one line, use a normal <code>for</code> loop. Pythonic code values readability over cleverness. That's the core principle of the "Zen of Python" (type <code>import this</code> in a Python shell).</p></div>
+
+  <h4>A worked translation</h4>
+  <div class="worked"><div class="w-head">From a loop to a comprehension to a generator</div><div class="w-body">
+    <p>Task: from a list of document records, collect the lowercase titles of documents longer than 1,000 characters.</p>
+    <pre data-lang="python" data-title="three_styles.py"><code>docs = [{"title": "Moria", "text": "..." * 600}, {"title": "Shire", "text": "short"}]
+
+# Style 1: explicit loop (always fine, best when logic is complex)
+titles = []
+for d in docs:
+    if len(d["text"]) > 1000:
+        titles.append(d["title"].lower())
+
+# Style 2: list comprehension (same result, one expression)
+titles = [d["title"].lower() for d in docs if len(d["text"]) > 1000]
+
+# Style 3: generator expression (lazy: nothing computed until consumed)
+lazy = (d["title"].lower() for d in docs if len(d["text"]) > 1000)
+first = next(lazy)          # computes only the first matching item</code></pre>
+    <ol class="w-steps">
+      <li>All three apply the same filter (<code>if</code>) and the same transformation (<code>.lower()</code>) in the same order.</li>
+      <li>The comprehension builds the whole result list in memory at once. That's ideal when you need all results and they fit comfortably.</li>
+      <li>The generator expression builds <em>nothing</em> up front. Each call to <code>next()</code> (or each loop iteration) runs just far enough to produce one value. That's the Python equivalent of a lazy Java <code>Stream</code>.</li>
+    </ol>
+    <div class="answer">The Java equivalent is <code>docs.stream().filter(d -&gt; d.text().length() &gt; 1000).map(d -&gt; d.title().toLowerCase()).toList()</code>. Python's version reads left to right as "the lowercased title, for each doc, if it's long".</div>
+  </div></div>
+
+  <h3 id="py-iterators">Iterators &amp; generators: processing data lazily</h3>
+  <p>Data in AI projects is often too large to load at once: a 40 GB corpus of text, millions of images, a stream of log lines. Python's answer is the <strong>iterator protocol</strong>, which lets you process data one item at a time with constant memory.</p>
+  <div class="defn"><b>Definition · Iterable and iterator</b><p>An <strong>iterable</strong> is anything you can loop over (lists, dicts, strings, files, ranges). Calling <code>iter(x)</code> on it returns an <strong>iterator</strong>: an object with a <code>__next__</code> method that returns the next value or raises <code>StopIteration</code> when exhausted. Java's <code>Iterable</code>/<code>Iterator</code> pair with <code>hasNext()</code>/<code>next()</code> is the same idea.</p></div>
+  <p>A <code>for</code> loop is just syntax for this protocol. <code>for x in data: body</code> is equivalent to calling <code>it = iter(data)</code>, then repeatedly <code>x = next(it)</code> and running the body until <code>StopIteration</code> is raised.</p>
+
+  <h4>Generators: iterators written as functions</h4>
+  <p>Writing an iterator class by hand is tedious. A <strong>generator function</strong> is a function containing <code>yield</code>. Calling it doesn't run the body; it returns a generator object. Each <code>next()</code> runs the body until the next <code>yield</code>, hands back that value, and <em>freezes</em> the function's state (local variables, position) until the next call.</p>
+  <pre data-lang="python" data-title="generators.py"><code>def read_chunks(path: str, chunk_size: int = 500):
+    """Yield successive chunks of a huge text file without loading it all."""
+    buffer = ""
+    with open(path, encoding="utf-8") as f:
+        for line in f:                       # files are iterators over lines
+            buffer += line
+            while len(buffer) >= chunk_size:
+                yield buffer[:chunk_size]    # pause here, hand back one chunk
+                buffer = buffer[chunk_size:]
+    if buffer:
+        yield buffer                         # the final partial chunk
+
+def batched(items, size):
+    """Group any iterable into lists of `size` (e.g. for embedding API calls)."""
+    batch = []
+    for item in items:
+        batch.append(item)
+        if len(batch) == size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+# A lazy pipeline: only ~one batch is ever in memory at a time
+for batch in batched(read_chunks("corpus.txt"), 64):
+    vectors = embed(batch)          # call an embedding model 64 chunks at a time
+    store(vectors)</code></pre>
+  <p>This exact pattern (read lazily, chunk, batch, call a model, store) is the backbone of the RAG ingestion pipelines you'll build in Phase 8. Python 3.12 added <code>itertools.batched</code>, and the <code>itertools</code> module offers many more lazy building blocks such as <code>islice</code>, <code>chain</code> and <code>groupby</code>.</p>
+  <div class="callout warn"><span class="callout-title">Iterators are single-use</span><p>Once a generator is exhausted, iterating it again yields nothing. No error is raised; you simply get an empty loop. If you need the data twice, either recreate the generator or materialize it with <code>list(gen)</code>.</p></div>
+
+  <h3 id="py-functions">Functions as values: closures, decorators &amp; key functions</h3>
+  <p>In Python, functions are ordinary objects. You can store them in variables, put them in dicts, pass them as arguments and return them from other functions. Three idioms built on this appear constantly in AI code.</p>
+
+  <h4>Key functions</h4>
+  <p>Instead of writing a <code>Comparator</code>, you pass a function that extracts the value to sort by:</p>
+  <pre data-lang="python" data-title="key_functions.py"><code>results = [("doc-a", 0.71), ("doc-b", 0.93), ("doc-c", 0.42)]
+top = sorted(results, key=lambda r: r[1], reverse=True)   # sort by score, descending
+best = max(results, key=lambda r: r[1])                   # ('doc-b', 0.93)</code></pre>
+
+  <h4>Closures</h4>
+  <p>A function defined inside another function can use the outer function's variables, even after the outer function has returned. The inner function "closes over" those variables. That's how you build configurable functions:</p>
+  <pre data-lang="python" data-title="closures.py"><code>def make_scaler(mean: float, std: float):
+    def scale(x: float) -> float:
+        return (x - mean) / std          # mean and std are captured
+    return scale
+
+standardize_age = make_scaler(mean=38.5, std=12.1)
+standardize_age(50)                      # 0.950...</code></pre>
+  <p>Java lambdas can capture variables too, but only effectively final ones. Python closures capture the variable itself, so they see later reassignments.</p>
+
+  <h4>Decorators</h4>
+  <p>A <strong>decorator</strong> is a function that takes a function and returns a new function that wraps it. The <code>@name</code> syntax above a <code>def</code> is shorthand: <code>@timed</code> followed by <code>def f(): ...</code> means <code>f = timed(f)</code>. Decorators play the role that annotations plus Spring AOP play in Java: adding cross-cutting behavior (logging, timing, retries, caching, authorization) without touching the function body.</p>
+  <pre data-lang="python" data-title="decorators.py"><code>import functools, time
+
+def retry(times: int = 3, delay: float = 1.0):
+    """A decorator factory: retry a flaky call (like an LLM API) a few times."""
+    def decorator(fn):
+        @functools.wraps(fn)             # keep fn's name and docstring
+        def wrapper(*args, **kwargs):
+            for attempt in range(1, times + 1):
+                try:
+                    return fn(*args, **kwargs)
+                except ConnectionError:
+                    if attempt == times:
+                        raise
+                    time.sleep(delay * attempt)   # back off a bit more each time
+        return wrapper
+    return decorator
+
+@retry(times=4)
+def fetch_completion(prompt: str) -> str:
+    ...
+
+@functools.lru_cache(maxsize=1024)       # built-in decorator: memoize results
+def embed_cached(text: str) -> tuple[float, ...]:
+    ...</code></pre>
+  <p>You'll see decorators everywhere: <code>@app.get("/chat")</code> in FastAPI (like <code>@GetMapping</code>), <code>@dataclass</code>, <code>@property</code>, <code>@torch.no_grad()</code>, <code>@tool</code> in LangChain and <code>@beta_tool</code> in the Anthropic SDK to turn a function into a tool an LLM can call (Phase 9).</p>
+
+  <h3 id="py-modules">Modules, packages &amp; imports</h3>
+  <p>Every <code>.py</code> file is a <strong>module</strong>. A directory of modules is a <strong>package</strong> (traditionally marked by an <code>__init__.py</code> file). Imports work like Java's, but they <em>execute</em> code: the first time a module is imported, Python runs it from top to bottom to create its functions and classes, then caches it in <code>sys.modules</code> so later imports are free.</p>
+  <pre data-lang="python" data-title="imports.py"><code>import numpy as np                       # import a module under an alias
+from pathlib import Path                 # import one name from a module
+from rag.retrieval import search, rerank # your own package: rag/retrieval.py
+from . import utils                      # relative import within a package
+
+if __name__ == "__main__":               # only true when run directly
+    main()                               # (not when imported) -> like public static void main</code></pre>
+  <p>A typical project layout looks like this:</p>
+  <div class="text-figure">fellowship-rag/
+├── pyproject.toml          # dependencies + tool config (your pom.xml)
+├── src/
+│   └── rag/                # the importable package
+│       ├── __init__.py
+│       ├── ingest.py       # load, chunk, embed
+│       ├── retrieval.py    # vector search
+│       └── api.py          # FastAPI endpoints
+└── tests/
+    └── test_retrieval.py   # pytest discovers test_*.py files</div>
+  <span class="fig-cap">Figure 0.2 · A conventional "src layout" for a Python application.</span>
+
+  <h4>Errors: EAFP and custom exceptions</h4>
+  <p>Python has no checked exceptions; every exception is "unchecked". Idiomatic Python also prefers <strong>EAFP</strong> ("easier to ask forgiveness than permission"): try the operation and handle the exception, rather than checking every precondition first (<strong>LBYL</strong>, "look before you leap"). For example, <code>try: value = config["model"] except KeyError: ...</code> rather than <code>if "model" in config:</code> before every access. Define your own exception hierarchy by subclassing <code>Exception</code>, exactly as you would in Java, so callers can catch your errors specifically.</p>
+
+  <h4>Testing with pytest</h4>
+  <p><strong>pytest</strong> is the de facto standard (the JUnit of Python). Tests are plain functions whose names start with <code>test_</code>, and assertions use the built-in <code>assert</code> statement; pytest rewrites them to show detailed failure messages.</p>
+  <pre data-lang="python" data-title="tests/test_text.py"><code>import pytest
+from rag.text import chunk
+
+def test_chunk_respects_size():
+    parts = chunk("a" * 1050, size=500)
+    assert [len(p) for p in parts] == [500, 500, 50]
+
+@pytest.mark.parametrize("bad", [0, -1])     # like JUnit's @ParameterizedTest
+def test_chunk_rejects_bad_size(bad):
+    with pytest.raises(ValueError):
+        chunk("text", size=bad)</code></pre>
+  <p>Run <code>pytest</code> in the project root and it discovers and runs everything. Use <code>unittest.mock</code> (or the <code>pytest-mock</code> plugin) to replace LLM API calls with fakes, so your tests are fast, free and deterministic.</p>
+
+  <h3 id="py-envs">Virtual environments &amp; packages</h3>
+  <p>This is the area that confuses Java developers most, so let's be precise.</p>
+  <p>In Maven, every project declares its dependencies in <code>pom.xml</code>. Maven downloads JARs into <code>~/.m2</code> and builds a classpath <em>per project</em>, so two projects can use different versions of the same library without conflict. Python has no classpath. By default <code>pip install</code> drops packages into one global <code>site-packages</code> folder shared by everything on your machine. If project A needs <code>numpy 1.26</code> and project B needs <code>numpy 2.1</code>, a global install means one of them breaks.</p>
+  <p>The fix is a <strong>virtual environment</strong>: a self-contained folder (usually <code>.venv/</code>) with its own Python interpreter link and its own <code>site-packages</code>. <em>Activating</em> it changes your shell's PATH so that <code>python</code> and <code>pip</code> point inside that folder.</p>
+
+  <div class="callout analogy"><span class="callout-title">Analogy</span><p>A virtual environment is like giving each project its own Docker container for libraries, but much lighter. Nothing is virtualized; it's just a folder plus PATH changes. Delete the folder and the environment is gone.</p></div>
+
+  <div class="tabs">
+    <div class="tab-panel" data-tab="venv + pip (built-in)">
+      <pre data-lang="bash" data-title="terminal"><code># 1. Create an environment in the .venv folder
+python -m venv .venv
+
+# 2. Activate it
+source .venv/bin/activate          # macOS / Linux
+.venv\Scripts\activate             # Windows (PowerShell / cmd)
+
+# 3. Install packages: they go ONLY into .venv
+pip install numpy pandas matplotlib scikit-learn
+
+# 4. Freeze exact versions (like a lockfile)
+pip freeze > requirements.txt
+
+# 5. Someone else recreates it
+pip install -r requirements.txt</code></pre>
+      <p>Always available, no extra tools needed. This is fine for learning, but slow and without real dependency resolution or lockfiles.</p>
+    </div>
+    <div class="tab-panel" data-tab="uv (modern, recommended)">
+      <pre data-lang="bash" data-title="terminal"><code># uv: an extremely fast Python package &amp; project manager (written in Rust)
+uv init my-ai-app          # creates pyproject.toml (your pom.xml)
+cd my-ai-app
+uv add numpy pandas anthropic langchain   # adds deps + updates uv.lock
+uv run python main.py      # runs inside the managed .venv automatically
+uv sync                    # recreate env exactly from uv.lock (CI-friendly)</code></pre>
+      <p><strong>uv</strong> is the closest thing to Maven or Gradle in the Python world: a declarative <code>pyproject.toml</code>, a real lockfile and fast installs. It also manages Python versions. It has become the default choice for new projects.</p>
+    </div>
+    <div class="tab-panel" data-tab="conda">
+      <pre data-lang="bash" data-title="terminal"><code>conda create -n ml python=3.12
+conda activate ml
+conda install numpy pandas pytorch -c pytorch</code></pre>
+      <p><strong>conda</strong> manages non-Python dependencies too (CUDA libraries, C compilers, MKL). It's popular in data science and handy for GPU setups, but heavier. Many teams now use conda only for CUDA and uv or pip for everything else.</p>
+    </div>
+    <div class="tab-panel" data-tab="pyproject.toml">
+      <pre data-lang="bash" data-title="pyproject.toml"><code>[project]
+name = "fellowship-rag"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=0.40",
+    "langchain>=0.3",
+    "pydantic>=2.7",
+    "fastapi>=0.115",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "mypy"]</code></pre>
+      <p>This is the modern standard project descriptor (PEP 621). Think of it as <code>pom.xml</code>: metadata, dependencies and tool configuration in one file.</p>
+    </div>
+  </div>
+
+  <div class="callout danger"><span class="callout-title">Never pip-install into your system Python</span><p>On macOS and Linux the OS itself relies on the system Python. Installing into it can break system tools, and newer distros block it outright ("externally-managed-environment" error). <strong>One project, one venv. Always.</strong></p></div>
+
+  <details class="deep"><summary>What "activating" a virtual environment really does</summary><div class="deep-body">
+    <p>A virtual environment folder contains three important things: a <code>pyvenv.cfg</code> file pointing to the base Python installation it was created from; a <code>bin/</code> (or <code>Scripts\</code> on Windows) directory with a <code>python</code> executable link and the <code>pip</code> script; and a <code>lib/python3.X/site-packages/</code> directory where packages are installed.</p>
+    <p>When Python starts, it looks for <code>pyvenv.cfg</code> next to its executable. If it finds one, it uses that environment's <code>site-packages</code> instead of the global one. That's the whole trick. The <code>activate</code> script merely puts the environment's <code>bin/</code> directory at the front of your shell's <code>PATH</code>, so typing <code>python</code> finds that executable first. You can skip activation entirely by calling <code>.venv/bin/python script.py</code> directly, which is what tools like <code>uv run</code> and IDEs do.</p>
+    <p>Run <code>python -c "import sys; print(sys.prefix)"</code> to see which environment is active, and <code>python -m pip</code> instead of bare <code>pip</code> to be certain you're installing into the interpreter you think you are.</p>
+  </div></details>
+
+  <h4>Version specifiers and why lockfiles matter</h4>
+  <p>Dependencies declare acceptable versions with specifiers: <code>numpy==2.1.3</code> (exactly), <code>numpy&gt;=2.0</code> (at least), <code>numpy~=2.1</code> (compatible release: at least 2.1, below 3.0), and combinations like <code>"pydantic&gt;=2.7,&lt;3"</code>. Most libraries follow semantic versioning loosely: a major version bump (1.x to 2.x) may break your code.</p>
+  <p>Your <code>pyproject.toml</code> should state <em>ranges</em> that your code supports, while a <strong>lockfile</strong> (<code>uv.lock</code>, <code>poetry.lock</code>, or a fully pinned <code>requirements.txt</code>) records the <em>exact</em> version of every package, including transitive dependencies, that was resolved and tested. Commit the lockfile so that your teammates, your CI pipeline and your Docker image all install byte-for-byte the same set of packages. This is the same idea as a Maven build being reproducible, and it matters even more in ML, where a minor version change in a numeric library can subtly change results.</p>
+
+  <h4>Wheels, native code and the GPU</h4>
+  <p>Many AI libraries (NumPy, PyTorch, tokenizers) are thin Python layers over compiled C, C++, Rust or CUDA code. They're distributed as <strong>wheels</strong>: pre-built binary archives specific to an operating system, CPU architecture and Python version (a file name like <code>numpy-2.1.3-cp312-cp312-manylinux_x86_64.whl</code> encodes all three). If no wheel matches your platform, pip falls back to compiling from source, which is slow and often fails. GPU libraries add one more dimension: a PyTorch wheel is built for a specific CUDA version, which must be compatible with your NVIDIA driver. The PyTorch website generates the correct install command for your setup; use it rather than guessing.</p>
+
+  <h4>Managing Python versions</h4>
+  <p>Just as you might have several JDKs installed, you'll need several Python versions. Prefer a version that your key libraries officially support (typically one or two releases behind the newest). <code>uv python install 3.12</code> installs and manages versions for you; <code>pyenv</code> is the long-standing alternative. Pin the version in <code>pyproject.toml</code> with <code>requires-python</code> and in your Dockerfile's base image.</p>
+
+  <h3 id="py-jupyter">Jupyter Notebooks &amp; Google Colab</h3>
+  <p>A <strong>Jupyter Notebook</strong> (<code>.ipynb</code>) is an interactive document of <em>cells</em>. Code cells run one at a time against a live Python process called the <strong>kernel</strong>, and their output (tables, charts, images) appears right below. Markdown cells hold explanatory text and equations. It's the standard environment for exploring data and prototyping models.</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📓</span>Why notebooks?</h5><p>Load a 2 GB dataset once, then experiment with it for hours without reloading. Every intermediate result stays visible, so it works like a lab notebook for your experiments.</p></div>
+    <div class="card"><h5><span class="ico">☁️</span>Google Colab</h5><p>A free, hosted Jupyter environment in your browser with free (time-limited) GPU access. Nothing to install, which makes it ideal for the deep learning phases.</p></div>
+  </div>
+  <div class="callout warn"><span class="callout-title">The hidden-state trap</span><p>Cells can run in any order, and the kernel remembers everything. If you run cell 5, then edit and re-run cell 2, your variables may no longer match what the notebook shows top to bottom. Before trusting results, use <em>Kernel → Restart &amp; Run All</em>. And notebooks are for exploration: production code belongs in <code>.py</code> modules with tests.</p></div>
+  <p>VS Code has excellent built-in notebook support, so you can stay in the IDE you're already using.</p>
+
+  <h3 id="py-types">Type hints, dataclasses &amp; Pydantic</h3>
+  <p>Coming from Java you'll miss static types, and modern Python has largely added them back. <strong>Type hints</strong> are annotations that the interpreter <em>ignores at runtime</em> but that tools like mypy, pyright and your IDE use to catch bugs and power autocomplete:</p>
+  <pre data-lang="python" data-title="typing_demo.py"><code>from typing import Optional
+
+def embed(texts: list[str], model: str = "small") -> list[list[float]]:
+    ...
+
+def find_user(user_id: int) -> Optional[dict]:   # may return None
+    ...
+
+# Python 3.10+ shorthand for Optional / Union:
+def parse(value: str | None) -> int | float: ...</code></pre>
+
+  <h4>Dataclasses: Lombok built in</h4>
+  <p>The <code>@dataclass</code> decorator auto-generates <code>__init__</code>, <code>__repr__</code> and <code>__eq__</code> from annotated fields, just like Lombok's <code>@Data</code> or a Java <code>record</code>:</p>
+  <div class="compare">
+    <pre data-lang="java" data-title="Document.java"><code>public record Document(
+    String id,
+    String text,
+    List&lt;String&gt; tags
+) {}</code></pre>
+    <pre data-lang="python" data-title="document.py"><code>from dataclasses import dataclass, field
+
+@dataclass(frozen=True)          # frozen = immutable, like a record
+class Document:
+    id: str
+    text: str
+    tags: list[str] = field(default_factory=list)</code></pre>
+  </div>
+
+  <h4>Pydantic: validation for LLM apps</h4>
+  <p><strong>Pydantic</strong> is what Jackson plus Bean Validation is in Spring, and it's arguably the most important library for LLM application development. Pydantic models <em>validate data at runtime</em>: they parse raw JSON or dicts, coerce types and raise clear errors when data doesn't match. FastAPI uses it for request bodies, LangChain uses it for structured output, and the Anthropic and OpenAI SDKs use it for their response objects.</p>
+  <pre data-lang="python" data-title="pydantic_demo.py"><code>from pydantic import BaseModel, Field, ValidationError
+
+class MovieReview(BaseModel):
+    title: str
+    rating: int = Field(ge=1, le=10)        # like @Min(1) @Max(10)
+    sentiment: str
+    key_points: list[str] = []
+
+# Pretend this JSON came back from an LLM:
+raw = '{"title": "The Two Towers", "rating": "9", "sentiment": "positive"}'
+
+review = MovieReview.model_validate_json(raw)
+print(review.rating + 1)        # 10: "9" was coerced to int 9
+
+try:
+    MovieReview(title="X", rating=42, sentiment="meh")
+except ValidationError as e:
+    print(e)                    # rating: Input should be less than or equal to 10
+
+print(MovieReview.model_json_schema())   # JSON Schema: you can hand this to an LLM!</code></pre>
+  <div class="callout key"><span class="callout-title">Why this matters later</span><p>When you ask an LLM for <em>structured output</em> (Phase 7), you define a Pydantic model, send its JSON Schema to the model, and validate the response against the same model. If validation fails, you retry. That pattern holds most production LLM pipelines together.</p></div>
+
+  <h4>Type hints beyond the basics</h4>
+  <p>Type hints have grown into a full static type system. The constructs you'll see most in AI libraries:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Construct</th><th>Meaning</th><th>Java analogue</th></tr></thead>
+    <tbody>
+      <tr><td><code>list[str]</code>, <code>dict[str, float]</code></td><td>Generic built-in containers</td><td><code>List&lt;String&gt;</code>, <code>Map&lt;String, Double&gt;</code></td></tr>
+      <tr><td><code>str | None</code></td><td>A string or nothing</td><td><code>@Nullable String</code> / <code>Optional&lt;String&gt;</code></td></tr>
+      <tr><td><code>Literal["user", "assistant"]</code></td><td>Only these exact values</td><td>An <code>enum</code></td></tr>
+      <tr><td><code>Callable[[str], int]</code></td><td>A function taking a str, returning an int</td><td><code>Function&lt;String, Integer&gt;</code></td></tr>
+      <tr><td><code>TypedDict</code></td><td>A dict with known keys and value types (e.g. a JSON message)</td><td>A DTO describing JSON</td></tr>
+      <tr><td><code>Protocol</code></td><td>Structural interface: any class with the right methods matches, without declaring it</td><td><code>interface</code>, but implicit</td></tr>
+      <tr><td><code>class Box[T]: ...</code> (3.12+) or <code>TypeVar</code></td><td>User-defined generics</td><td><code>class Box&lt;T&gt;</code></td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="protocols.py"><code>from typing import Protocol, Literal, TypedDict
+
+class Message(TypedDict):
+    role: Literal["user", "assistant"]
+    content: str
+
+class Embedder(Protocol):                       # any object with this method qualifies
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+class LocalEmbedder:                            # never mentions Embedder...
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[float(len(t))] for t in texts]
+
+def index(docs: list[str], embedder: Embedder) -> None: ...
+index(["a", "b"], LocalEmbedder())              # ...yet type-checks: duck typing, verified</code></pre>
+  <p>Run a type checker (<code>mypy src/</code> or <code>pyright</code>) in CI, and a linter/formatter (<code>ruff check</code> and <code>ruff format</code>) on every commit. Together they recover much of the safety <code>javac</code> gives you for free.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>plain class</th><th><code>@dataclass</code></th><th>Pydantic <code>BaseModel</code></th></tr></thead>
+    <tbody>
+      <tr><td>Generated <code>__init__</code>, <code>__repr__</code>, <code>__eq__</code></td><td>no</td><td>yes</td><td>yes</td></tr>
+      <tr><td>Validates types at runtime</td><td>no</td><td>no</td><td><strong>yes</strong> (with coercion)</td></tr>
+      <tr><td>Parse from / dump to JSON</td><td>manual</td><td>manual</td><td><code>model_validate_json</code> / <code>model_dump_json</code></td></tr>
+      <tr><td>JSON Schema generation</td><td>no</td><td>no</td><td><code>model_json_schema()</code></td></tr>
+      <tr><td>Best for</td><td>behavior-heavy objects</td><td>internal data you trust</td><td>data crossing a boundary: APIs, files, LLM outputs</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="py-async">async / await: concurrency for I/O</h3>
+  <p>LLM applications are dominated by <strong>waiting</strong>: for an LLM API (1–30 seconds), a vector database or a web request. Python offers <code>asyncio</code>, a single-threaded <strong>event loop</strong> for this kind of I/O-bound concurrency.</p>
+  <p>How it works: a function declared with <code>async def</code> is a <em>coroutine</em>. Calling it doesn't run it; it returns an awaitable object. Inside a coroutine, <code>await</code> means <em>"pause me here until this I/O finishes, and let the event loop run other coroutines meanwhile."</em> One thread juggles hundreds of in-flight requests by switching between them at every <code>await</code>.</p>
+
+  <div class="callout analogy"><span class="callout-title">Analogy: the chef</span><p>A synchronous chef puts pasta on to boil and stares at the pot for 10 minutes before starting the sauce. An async chef puts the pasta on, then while it boils (an <code>await</code>), chops vegetables, starts the sauce and plates a salad. There's still one chef (one thread), but no time is wasted waiting.</p></div>
+
+  <div class="compare">
+    <pre data-lang="java" data-title="Parallel.java"><code>// Java: CompletableFuture
+var f1 = CompletableFuture.supplyAsync(() -> callLlm("q1"));
+var f2 = CompletableFuture.supplyAsync(() -> callLlm("q2"));
+var f3 = CompletableFuture.supplyAsync(() -> callLlm("q3"));
+CompletableFuture.allOf(f1, f2, f3).join();</code></pre>
+    <pre data-lang="python" data-title="parallel.py"><code>import asyncio
+
+async def call_llm(q: str) -> str:
+    await asyncio.sleep(2)        # stands in for a network call
+    return f"answer to {q}"
+
+async def main():
+    answers = await asyncio.gather(   # run all 3 concurrently
+        call_llm("q1"), call_llm("q2"), call_llm("q3"))
+    print(answers)                    # takes ~2s, not ~6s
+
+asyncio.run(main())</code></pre>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⏱️</span><h4>Sync vs. Async Timeline</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-async"></div>
+  </div>
+
+  <h4>How the event loop works</h4>
+  <p>The <strong>event loop</strong> is a scheduler that keeps a queue of coroutines that are ready to run, plus a set of I/O operations (sockets, timers) it is waiting on. It repeatedly does three things:</p>
+  <ol class="steps">
+    <li><strong>Run a ready coroutine</strong>until it hits an <code>await</code> on something that isn't finished yet (for example, waiting for an HTTP response).</li>
+    <li><strong>Park it</strong>The coroutine is suspended, and the loop registers interest in the socket it's waiting for with the operating system (via <code>epoll</code>, <code>kqueue</code> or IOCP).</li>
+    <li><strong>Resume when ready</strong>When the OS reports that data has arrived, the parked coroutine is put back on the ready queue and later continues exactly where it paused.</li>
+  </ol>
+  <p>The crucial consequence: switching only happens at <code>await</code>. This is <em>cooperative</em> multitasking. If a coroutine runs a long computation or calls a <strong>blocking</strong> function (such as <code>time.sleep</code>, <code>requests.get</code> or a synchronous database driver), it never yields control, and every other coroutine freezes until it finishes. In async code, use async libraries (<code>httpx.AsyncClient</code>, <code>asyncpg</code>, the SDKs' async clients such as <code>anthropic.AsyncAnthropic</code>), and push unavoidable blocking calls to a thread with <code>await asyncio.to_thread(fn, *args)</code>.</p>
+
+  <h4>Limiting concurrency: being polite to rate limits</h4>
+  <p>Firing 10,000 LLM requests at once with <code>gather</code> will hit the provider's rate limits immediately. A <strong>semaphore</strong> caps how many run at the same time:</p>
+  <pre data-lang="python" data-title="bounded_gather.py"><code>import asyncio
+
+async def summarize_all(docs: list[str], max_concurrent: int = 8) -> list[str]:
+    sem = asyncio.Semaphore(max_concurrent)       # at most 8 calls in flight
+
+    async def one(doc: str) -> str:
+        async with sem:                           # wait for a free slot
+            return await call_llm(f"Summarize:\n{doc}")
+
+    return await asyncio.gather(*(one(d) for d in docs))   # results keep input order</code></pre>
+  <div class="worked"><div class="w-head">How long will 100 calls take?</div><div class="w-body">
+    <p>Each LLM call takes about 3 seconds, and you need 100 of them.</p>
+    <ol class="w-steps">
+      <li><strong>Sequential:</strong> 100 × 3 s = 300 s (5 minutes).</li>
+      <li><strong>Unbounded <code>gather</code>:</strong> all 100 start together, so ideally about 3 s total, but in practice many will be rejected with HTTP 429 (rate limited) and need retries.</li>
+      <li><strong>Semaphore of 8:</strong> the calls run in waves of 8, so about \( \lceil 100 / 8 \rceil = 13 \) waves × 3 s ≈ 39 s, while staying within the limit.</li>
+    </ol>
+    <div class="answer">Concurrency multiplies throughput by roughly the number of calls in flight, up to whatever limit the remote service enforces. Phase 13 revisits this with retries and backoff.</div>
+  </div></div>
+
+  <div class="callout myth"><span class="callout-title">Misconception: "async makes code faster"</span><p>Async only helps when you're <em>waiting</em> on I/O. For CPU-heavy work like matrix math or parsing, a single-threaded event loop gives no speedup, and Python's <strong>GIL</strong> (Global Interpreter Lock) also limits threads for CPU-bound Python code. Heavy number crunching gets its speed from NumPy and PyTorch running C or CUDA code outside the GIL, or from multiprocessing.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 0.1b</span>
+    <ol>
+      <li>What do the two <code>print</code> calls output? <code>a = [1, 2]; b = a; b.append(3); print(a)</code>, then <code>c = a[:]; c.append(4); print(a)</code>.</li>
+      <li>For <code>s = "transformer"</code>, what are <code>s[2:5]</code>, <code>s[-3:]</code> and <code>s[::-1]</code>?</li>
+      <li>Write one comprehension that produces the squares of the even numbers from 0 to 9.</li>
+      <li>This function is called as <code>add(1)</code> and then <code>add(2)</code>. What does the second call return, and why? <code>def add(item, items=[]): items.append(item); return items</code></li>
+      <li>You must call an API 100 times; each call takes 2 seconds, and the provider allows 10 concurrent requests. Roughly how long does a sequential loop take, and how long does <code>asyncio</code> with a semaphore of 10 take?</li>
+      <li>Why would you use a generator instead of a list to read a 30 GB log file line by line?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>[1, 2, 3]</code>, then <code>[1, 2, 3]</code> again. <code>b = a</code> binds a second name to the <em>same</em> list, so appending through <code>b</code> changes <code>a</code>; <code>a[:]</code> makes a (shallow) copy, so appending to <code>c</code> leaves <code>a</code> alone.</p>
+      <p><b>2.</b> <code>"ans"</code> (indices 2, 3, 4; the end index is excluded), <code>"mer"</code>, and <code>"remrofsnart"</code>.</p>
+      <p><b>3.</b> <code>[x * x for x in range(10) if x % 2 == 0]</code> gives <code>[0, 4, 16, 36, 64]</code>.</p>
+      <p><b>4.</b> <code>[1, 2]</code>. The default list is created <em>once</em>, when the function is defined, and shared by every call that omits the argument. Use <code>items=None</code> and create a new list inside the function.</p>
+      <p><b>5.</b> Sequential: \( 100 \times 2 = 200 \) s. With 10 in flight at a time: 10 waves of 2 s, about 20 s. The speed-up comes from overlapping waiting, not from extra CPU.</p>
+      <p><b>6.</b> A generator yields one line at a time, so memory stays constant regardless of file size; a list would try to hold all 30 GB in memory at once. It's the same idea as a Java <code>Stream</code> over <code>Files.lines()</code>.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Python for Java developers">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does <code>nums[1:4]</code> return for <code>nums = [10, 20, 30, 40, 50]</code>?</div>
+      <div class="q-opts">
+        <button class="q-opt">[10, 20, 30, 40]</button>
+        <button class="q-opt">[20, 30, 40, 50]</button>
+        <button class="q-opt">[20, 30, 40]</button>
+        <button class="q-opt">[10, 20, 30]</button>
+      </div>
+      <div class="q-explain"><b>[20, 30, 40].</b> Start index 1 is <em>included</em>, stop index 4 is <em>excluded</em>, so you get indices 1, 2 and 3, exactly like Java's <code>subList(1, 4)</code>.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">You start a new LLM project. Where should you install its dependencies?</div>
+      <div class="q-opts">
+        <button class="q-opt">Globally with <code>sudo pip install</code> so every project can use them</button>
+        <button class="q-opt">In a project-specific virtual environment (e.g. via <code>uv</code> or <code>python -m venv</code>)</button>
+        <button class="q-opt">In the system Python that ships with the OS</button>
+        <button class="q-opt">It doesn't matter, Python handles versions automatically</button>
+      </div>
+      <div class="q-explain"><b>A virtual environment.</b> Python has no per-project classpath, so isolation comes from per-project environments. Global and system installs cause version conflicts and can break OS tools.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which library is the closest equivalent to Jackson plus Bean Validation, and is central to structured LLM output?</div>
+      <div class="q-opts">
+        <button class="q-opt">NumPy</button>
+        <button class="q-opt">asyncio</button>
+        <button class="q-opt">dataclasses</button>
+        <button class="q-opt">Pydantic</button>
+      </div>
+      <div class="q-explain"><b>Pydantic.</b> It parses and validates data at runtime and generates JSON Schemas. Dataclasses give structure but <em>no runtime validation</em>.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Your app calls an LLM API 10 times and each call takes ~3 s. What does switching from sequential calls to <code>asyncio.gather</code> do?</div>
+      <div class="q-opts">
+        <button class="q-opt">Total time drops from ~30 s to roughly ~3 s, because the waits overlap</button>
+        <button class="q-opt">Nothing, because the GIL prevents any concurrency in Python</button>
+        <button class="q-opt">Each individual call becomes faster</button>
+        <button class="q-opt">It uses 10 CPU cores in parallel</button>
+      </div>
+      <div class="q-explain"><b>The waits overlap.</b> The GIL blocks parallel <em>CPU</em> work, but during I/O waits the event loop starts the other requests. Each call still takes 3 s; they just happen at the same time, on one thread.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<!-- SECTION 2 · DATA                                                -->
+<!-- =============================================================== -->
+<section class="section" id="data">
+  <div class="section-head">
+    <span class="section-num">0.2</span>
+    <div><h2>Data Handling: NumPy, Pandas &amp; Plotting</h2><p>The three libraries behind nearly every ML notebook.</p></div>
+  </div>
+
+  <p class="lead-p">Machine learning is applied statistics on large piles of numbers. Before a model sees anything, data must be loaded, cleaned, reshaped and explored. Three libraries cover almost all of that: <strong>NumPy</strong> (fast numeric arrays), <strong>Pandas</strong> (labeled tables, like SQL in Python) and <strong>Matplotlib/Seaborn</strong> (charts).</p>
+
+  <h3 id="np-why">Why NumPy exists</h3>
+  <p>A plain Python list of numbers is a list of <em>pointers</em> to full Python objects scattered around memory, each carrying type information and a reference count. Looping over a million of them in Python means a million interpreter steps. That's very slow for math.</p>
+  <p>A NumPy <strong><code>ndarray</code></strong> (n-dimensional array) is a single contiguous block of raw machine numbers, all of the same type, like a Java <code>double[]</code>. Operations on it are executed by optimized, pre-compiled C loops (often using SIMD CPU instructions) instead of the Python interpreter. This is called <strong>vectorization</strong>.</p>
+
+  <div class="compare">
+    <pre data-lang="python" data-title="slow.py"><code># Pure Python: ~100 ms for 1M elements
+prices = list(range(1_000_000))
+with_tax = []
+for p in prices:
+    with_tax.append(p * 1.2)</code></pre>
+    <pre data-lang="python" data-title="fast.py"><code># NumPy: ~1 ms, about 100x faster
+import numpy as np
+prices = np.arange(1_000_000)
+with_tax = prices * 1.2      # one vectorized operation</code></pre>
+  </div>
+
+  <div class="callout key"><span class="callout-title">The NumPy mindset</span><p>In ML code, <strong>a Python <code>for</code> loop over array elements is usually a bug waiting to happen.</strong> Think in whole-array operations instead: <code>a + b</code>, <code>a * 2</code>, <code>a @ b</code>, <code>a.mean()</code>. PyTorch tensors work the same way and add GPU support and automatic differentiation, so everything you learn here carries over.</p></div>
+
+  <h4>Why vectorized code is so much faster</h4>
+  <p>For the expression <code>prices * 1.2</code> over a million elements, pure Python must, for <em>each</em> element: fetch the next object from the list, check its type, look up how to multiply that type by a float, allocate a new float object for the result, and append a reference to the output list. NumPy instead runs one tight C loop over raw 8-byte numbers sitting next to each other in memory. That loop has no type checks, allocates no objects, keeps the CPU's caches full, and can use <strong>SIMD</strong> instructions that process 4 to 16 numbers per instruction. The 50 to 100× gap comes from removing per-element interpreter overhead, not from a faster language per se.</p>
+
+  <h4>The anatomy of an ndarray</h4>
+  <p>An <code>ndarray</code> is a small Python object that <em>describes</em> a block of raw memory. It stores:</p>
+  <ul>
+    <li><strong>a data buffer</strong>: one contiguous block of bytes holding the numbers;</li>
+    <li><strong><code>dtype</code></strong>: how to interpret each element's bytes (for example <code>float32</code> = 4 bytes, IEEE-754 single precision);</li>
+    <li><strong><code>shape</code></strong>: the number of elements along each axis;</li>
+    <li><strong><code>strides</code></strong>: how many bytes to jump to move one step along each axis.</li>
+  </ul>
+  <p>Strides are the clever part. A <code>(3, 4)</code> array of <code>float64</code> (8 bytes each) stored row by row has strides <code>(32, 8)</code>: moving to the next row skips 4 × 8 = 32 bytes, and moving to the next column skips 8 bytes. To find element <code>[i, j]</code>, NumPy computes the byte offset \( 32i + 8j \). Because shape and strides are just metadata, operations like <strong>transpose, reshape and slicing usually create a new header over the same memory</strong> instead of copying data. A transpose simply swaps the strides to <code>(8, 32)</code>.</p>
+
+  <h4>dtypes: choosing the number format</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>dtype</th><th>Bytes</th><th>Typical use in ML</th></tr></thead>
+    <tbody>
+      <tr><td><code>float64</code></td><td>8</td><td>NumPy's default; classical ML and statistics with scikit-learn</td></tr>
+      <tr><td><code>float32</code></td><td>4</td><td>Deep learning default: half the memory, plenty of precision for neural networks</td></tr>
+      <tr><td><code>float16</code> / <code>bfloat16</code></td><td>2</td><td>Training and running large models on GPUs (Phase 6); bfloat16 keeps float32's range with less precision</td></tr>
+      <tr><td><code>int64</code>, <code>int32</code></td><td>8, 4</td><td>Counts, IDs, token IDs, class labels</td></tr>
+      <tr><td><code>int8</code>, <code>uint8</code></td><td>1</td><td>Image pixels (0–255); quantized model weights (Phase 6)</td></tr>
+      <tr><td><code>bool</code></td><td>1</td><td>Masks</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">How much memory does an embedding matrix need?</div><div class="w-body">
+    <p>You store embeddings for 1 million document chunks, each a vector of 1,024 numbers.</p>
+    <ol class="w-steps">
+      <li>Number of elements: \( 10^6 \times 1024 = 1.024 \times 10^9 \).</li>
+      <li>In <code>float64</code>: \( 1.024 \times 10^9 \times 8 \) bytes ≈ 8.2 GB.</li>
+      <li>In <code>float32</code>: ≈ 4.1 GB. In <code>float16</code>: ≈ 2.0 GB. With 8-bit quantization: ≈ 1.0 GB.</li>
+    </ol>
+    <div class="answer">The dtype alone changes memory (and memory bandwidth, hence speed) by up to 8×. That's why vector databases and LLM serving care so much about precision (Phases 6, 8 and 13). Check any array with <code>a.nbytes</code>.</div>
+  </div></div>
+  <div class="callout warn"><span class="callout-title">Integer overflow and float precision</span><p>Unlike Python integers (which grow without limit), NumPy integers have a fixed size and silently wrap around: <code>np.array([200], dtype=np.uint8) + 100</code> gives 44, not 300. Floats have limited precision too: <code>0.1 + 0.2 == 0.3</code> is <code>False</code> in every language using IEEE-754, Java included. Compare floats with a tolerance: <code>np.isclose(a, b)</code> or <code>np.allclose(A, B)</code>.</p></div>
+
+  <h3 id="np-shapes">Arrays, shapes &amp; axes</h3>
+  <p>Every array has a <strong>shape</strong>: a tuple giving its size along each dimension (called <strong>axes</strong>). Getting shapes right is about 50% of practical deep learning, and "shape mismatch" is the most common error you'll see.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Dimensions</th><th>Name</th><th>Example shape</th><th>Real-world ML example</th></tr></thead>
+      <tbody>
+        <tr><td>0-D</td><td>Scalar</td><td><code>()</code></td><td>A single loss value: <code>0.0342</code></td></tr>
+        <tr><td>1-D</td><td>Vector</td><td><code>(768,)</code></td><td>One sentence embedding with 768 numbers</td></tr>
+        <tr><td>2-D</td><td>Matrix</td><td><code>(1000, 20)</code></td><td>A dataset: 1000 rows (samples) × 20 columns (features)</td></tr>
+        <tr><td>3-D</td><td>Tensor</td><td><code>(32, 128, 768)</code></td><td>A batch of 32 sentences × 128 tokens × 768-dim embeddings</td></tr>
+        <tr><td>4-D</td><td>Tensor</td><td><code>(64, 3, 224, 224)</code></td><td>A batch of 64 RGB images, 224×224 pixels</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>An <strong>axis</strong> is a direction you can move along. For a 2-D array, <code>axis=0</code> runs <em>down</em> the rows and <code>axis=1</code> runs <em>across</em> the columns. When you aggregate along an axis, that axis <strong>disappears</strong>: <code>sum(axis=0)</code> on a <code>(3, 4)</code> array collapses the 3 rows and gives a <code>(4,)</code> result, one total per column. Try it:</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧊</span><h4>Shape &amp; Axis Explorer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-axis"></div>
+  </div>
+
+  <pre data-lang="python" data-title="arrays.py"><code>import numpy as np
+
+a = np.array([[1, 2, 3, 4],
+              [5, 6, 7, 8],
+              [9, 10, 11, 12]])
+a.shape         # (3, 4)
+a.ndim          # 2
+a.dtype         # dtype('int64')
+a.sum(axis=0)   # array([15, 18, 21, 24])  -> column totals
+a.sum(axis=1)   # array([10, 26, 42])      -> row totals
+a.reshape(2, 6) # same 12 numbers, new shape (no copy!)
+a.T             # transpose: shape (4, 3)
+
+np.zeros((2, 3)); np.ones(5); np.full((2, 2), 7)      # constructors
+np.arange(0, 10, 2)   # [0 2 4 6 8] (like range, end exclusive)
+np.linspace(0, 1, 5)  # [0. , 0.25, 0.5 , 0.75, 1.] (5 evenly spaced, end inclusive)</code></pre>
+
+  <h4>Indexing in several dimensions</h4>
+  <p>Indexing generalizes Python slicing: give one index or slice <em>per axis</em>, separated by commas. Using a single integer for an axis removes that axis from the result; using a slice keeps it.</p>
+  <pre data-lang="python" data-title="indexing.py"><code>a[1, 2]        # 7            -> row 1, column 2 (a scalar)
+a[1]           # [5 6 7 8]    -> row 1, shape (4,)
+a[:, 2]        # [3 7 11]     -> column 2 of every row, shape (3,)
+a[:, 2:3]      # [[3],[7],[11]] -> same values but shape (3, 1): the axis is kept
+a[0:2, 1:3]    # [[2 3],[6 7]] -> a 2x2 block
+a[::2, ::-1]   # every other row, columns reversed
+
+# A batch of images with shape (64, 3, 224, 224) = (batch, channel, height, width):
+# images[0]           -> the first image, shape (3, 224, 224)
+# images[:, 0]        -> the red channel of every image, shape (64, 224, 224)
+# images[..., 50:150] -> '...' means "all remaining axes": crop columns 50-149</code></pre>
+
+  <h4>Views versus copies (a common source of bugs)</h4>
+  <p>Because of the shape-and-strides design, <strong>basic slicing returns a view</strong>: a new array object that shares the same memory. Writing into a view modifies the original. In contrast, <strong>boolean masks and integer-list ("fancy") indexing always return copies</strong>.</p>
+  <pre data-lang="python" data-title="views.py"><code>x = np.arange(6)          # [0 1 2 3 4 5]
+v = x[1:4]                # a VIEW of elements 1..3
+v[0] = 100
+print(x)                  # [  0 100   2   3   4   5]  -> the original changed!
+
+c = x[[1, 2, 3]]          # fancy indexing -> a COPY
+c[0] = -1
+print(x[1])               # 100 -> unchanged
+
+safe = x[1:4].copy()      # explicitly copy when you need independence
+print(np.shares_memory(x, v), np.shares_memory(x, safe))   # True False</code></pre>
+  <p>Views are a feature: slicing a 10 GB array costs nothing. Just be deliberate: if a function will modify a slice and you need the original intact, call <code>.copy()</code>.</p>
+
+  <h4>Reshaping, adding axes and combining arrays</h4>
+  <p><code>reshape</code> reinterprets the same elements with a new shape; the total number of elements must stay the same. You can pass <code>-1</code> for one dimension and NumPy computes it: <code>X.reshape(-1, 784)</code> turns a stack of 28×28 images into rows of 784 pixels, however many images there are. To add an axis of length 1 (often needed for broadcasting), use <code>a[:, None]</code> (also written <code>a[:, np.newaxis]</code>) or <code>np.expand_dims</code>.</p>
+  <pre data-lang="python" data-title="reshape_stack.py"><code>v = np.array([1, 2, 3])        # shape (3,)
+v[:, None].shape               # (3, 1): a column
+v[None, :].shape               # (1, 3): a row
+
+np.concatenate([A, B], axis=0) # glue along an EXISTING axis (more rows)
+np.stack([v, v, v], axis=0)    # create a NEW axis: shape (3, 3)
+np.vstack / np.hstack          # convenience versions for rows / columns
+X.flatten()                    # always a 1-D copy;  X.ravel() returns a view when possible</code></pre>
+
+  <h3 id="np-broadcasting">Broadcasting</h3>
+  <p><strong>Broadcasting</strong> is how NumPy combines arrays of <em>different</em> shapes without copying data. When you write <code>matrix + vector</code>, NumPy virtually "stretches" the smaller array to match the larger one. It's what lets you normalize a whole dataset in one line: <code>(X - X.mean(axis=0)) / X.std(axis=0)</code>.</p>
+  <p>The rules are mechanical. Compare the shapes <strong>from right to left</strong>, dimension by dimension. Two dimensions are compatible if:</p>
+  <ol>
+    <li>they are <strong>equal</strong>, or</li>
+    <li>one of them is <strong>1</strong> (it gets stretched), or</li>
+    <li>one of them is <strong>missing</strong> (treated as 1).</li>
+  </ol>
+  <p>If any pair breaks these rules, you get <code>ValueError: operands could not be broadcast together</code>. Pick shapes below to watch the rules in action:</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📡</span><h4>Broadcasting Visualizer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-broadcast"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Standardizing a dataset with broadcasting, step by step</div><div class="w-body">
+    <p>A tiny dataset has 3 samples (rows) and 2 features (columns): height in cm and weight in kg. We want each column to have mean 0 and standard deviation 1, a step called <em>standardization</em> that Phase 1 explains is essential for many models.</p>
+    $$X = \begin{bmatrix} 170 & 60 \\ 180 & 80 \\ 160 & 70 \end{bmatrix}$$
+    <ol class="w-steps">
+      <li><strong>Column means.</strong> <code>X.mean(axis=0)</code> collapses the rows: \( \mu = [\,170,\; 70\,] \), shape <code>(2,)</code>.</li>
+      <li><strong>Column standard deviations.</strong> Heights deviate by \(0, 10, -10\), so \( \sigma_1 = \sqrt{(0 + 100 + 100)/3} \approx 8.165 \). Weights deviate by \(-10, 10, 0\), so \( \sigma_2 \approx 8.165 \) as well. Shape <code>(2,)</code>.</li>
+      <li><strong>Broadcast the subtraction.</strong> <code>X - mu</code> pairs shape <code>(3, 2)</code> with <code>(2,)</code>. From the right: 2 vs 2 match; the missing dimension is treated as 1 and stretched to 3. So \( \mu \) is subtracted from <em>every row</em>: \( \begin{bmatrix} 0 & -10 \\ 10 & 10 \\ -10 & 0 \end{bmatrix} \).</li>
+      <li><strong>Broadcast the division</strong> by \( \sigma \) the same way, giving \( \begin{bmatrix} 0 & -1.22 \\ 1.22 & 1.22 \\ -1.22 & 0 \end{bmatrix} \).</li>
+    </ol>
+    <pre data-lang="python" data-title="standardize.py"><code>X = np.array([[170, 60], [180, 80], [160, 70]], dtype=float)
+Z = (X - X.mean(axis=0)) / X.std(axis=0)      # one line, no loops
+print(Z.mean(axis=0), Z.std(axis=0))          # [0. 0.] [1. 1.]</code></pre>
+    <div class="answer">Both features now live on the same scale, so neither dominates just because of its units. No Python loop and no copy of \( \mu \) was ever made: broadcasting did it virtually.</div>
+  </div></div>
+
+  <div class="worked"><div class="w-head">All pairwise distances without a loop</div><div class="w-body">
+    <p>Given \( n \) points in \( d \) dimensions (array <code>P</code> of shape <code>(n, d)</code>), compute the \( n \times n \) matrix of Euclidean distances, a core step in k-nearest-neighbors (Phase 2) and clustering.</p>
+    <ol class="w-steps">
+      <li><code>P[:, None, :]</code> has shape <code>(n, 1, d)</code>, and <code>P[None, :, :]</code> has shape <code>(1, n, d)</code>.</li>
+      <li>Subtracting them broadcasts to <code>(n, n, d)</code>: element <code>[i, j]</code> holds the difference vector between point i and point j.</li>
+      <li>Square, sum over the last axis and take the square root: shape <code>(n, n)</code>.</li>
+    </ol>
+    <pre data-lang="python" data-title="pairwise.py"><code>diff = P[:, None, :] - P[None, :, :]          # (n, n, d)
+D = np.sqrt((diff ** 2).sum(axis=-1))         # (n, n) distance matrix</code></pre>
+    <div class="answer">Two lines replace a double loop. The trade-off: the intermediate array has \( n^2 d \) elements, so for large \( n \) you process it in blocks or use the algebraic identity \( \lVert a-b \rVert^2 = \lVert a\rVert^2 + \lVert b\rVert^2 - 2\,a\cdot b \), which needs only a matrix product.</div>
+  </div></div>
+
+  <h4>Boolean masks and fancy indexing</h4>
+  <pre data-lang="python" data-title="masks.py"><code>scores = np.array([0.91, 0.42, 0.77, 0.15, 0.88])
+mask = scores > 0.5          # array([ True, False,  True, False,  True])
+scores[mask]                 # array([0.91, 0.77, 0.88])  -> filter, no loop
+scores[scores &lt; 0.2] = 0     # conditional assignment
+np.where(scores > 0.5, "keep", "drop")
+np.argmax(scores)            # 0 -> index of the highest score (used for predictions!)
+np.argsort(scores)[::-1][:3] # indices of the top-3 scores (top-k retrieval)</code></pre>
+  <p>That last line is, in essence, what a vector database does when it returns the top-k most similar documents (Phase 8), at a much larger scale and with clever indexing.</p>
+
+  <h4>Universal functions and aggregations</h4>
+  <p>NumPy's element-wise math functions are called <strong>ufuncs</strong>: <code>np.exp</code>, <code>np.log</code>, <code>np.sqrt</code>, <code>np.abs</code>, <code>np.maximum</code> and the arithmetic operators. They work on arrays of any shape and broadcast automatically. <strong>Aggregations</strong> reduce along an axis: <code>sum</code>, <code>mean</code>, <code>std</code>, <code>min</code>/<code>max</code>, <code>argmin</code>/<code>argmax</code>, <code>cumsum</code>, <code>percentile</code>. Pass <code>keepdims=True</code> to keep the reduced axis with length 1, which makes the result broadcast cleanly back against the original: <code>X / X.sum(axis=1, keepdims=True)</code> normalizes each row to sum to 1.</p>
+  <p>Missing values in NumPy are represented by <code>np.nan</code> ("not a number"), which poisons arithmetic: <code>np.mean([1, np.nan])</code> is <code>nan</code>. Use the <code>nan</code>-aware variants <code>np.nanmean</code>, <code>np.nansum</code>, and detect with <code>np.isnan</code>.</p>
+
+  <h4>Random numbers and reproducibility</h4>
+  <p>ML uses randomness everywhere: shuffling data, splitting train and test sets, initializing weights. For results to be reproducible, randomness must be <em>seeded</em>. Modern NumPy uses an explicit generator object:</p>
+  <pre data-lang="python" data-title="random.py"><code>rng = np.random.default_rng(seed=42)    # same seed -> same "random" sequence
+rng.normal(loc=0, scale=1, size=(3, 2)) # Gaussian samples
+rng.integers(0, 10, size=5)             # random integers in [0, 10)
+rng.permutation(100)                    # a shuffled 0..99 (e.g. to shuffle row indices)
+rng.choice(["a", "b"], size=4, p=[0.9, 0.1])   # sample with given probabilities</code></pre>
+
+  <h4>Linear algebra</h4>
+  <p>The <code>@</code> operator is matrix multiplication (Section 0.3), and <code>np.linalg</code> provides the rest: <code>norm</code> (vector length), <code>inv</code> (inverse), <code>solve</code> (solve \(A\mathbf{x} = \mathbf{b}\), preferred over computing the inverse), <code>eig</code> (eigenvalues), <code>svd</code> (singular value decomposition, the engine behind PCA in Phase 2 and LoRA in Phase 11). These call highly optimized BLAS and LAPACK libraries written in C and Fortran.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 0.2a</span>
+    <ol>
+      <li>An array has shape <code>(10, 3, 32, 32)</code>. What is the shape of <code>a[2]</code>, <code>a[:, 0]</code>, <code>a[:, :, ::2, ::2]</code> and <code>a.mean(axis=(2, 3))</code>?</li>
+      <li>You compute <code>row_sums = X.sum(axis=1)</code> for <code>X</code> of shape <code>(5, 4)</code> and then <code>X / row_sums</code>. What goes wrong, and how do you fix it?</li>
+      <li>How many bytes does a <code>float32</code> array of shape <code>(32, 128, 768)</code> occupy?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>(3, 32, 32)</code>; <code>(10, 32, 32)</code>; <code>(10, 3, 16, 16)</code>; <code>(10, 3)</code> (average over the height and width of each channel, a step called global average pooling).</p>
+      <p><b>2.</b> <code>row_sums</code> has shape <code>(5,)</code>. Broadcasting compares 4 (columns of X) with 5 from the right and fails. Use <code>X.sum(axis=1, keepdims=True)</code> (shape <code>(5, 1)</code>) or <code>row_sums[:, None]</code>.</p>
+      <p><b>3.</b> \( 32 \times 128 \times 768 = 3{,}145{,}728 \) elements × 4 bytes = 12,582,912 bytes ≈ 12.6 MB.</p>
+    </div></details>
+  </div>
+
+  <h3 id="pandas">Pandas: SQL tables in Python</h3>
+  <p><strong>Pandas</strong> provides the <strong>DataFrame</strong>: a 2-D table with labeled columns of potentially different types, plus a row index. If NumPy is a <code>double[][]</code>, a DataFrame is a <code>ResultSet</code> you can manipulate in memory. Each column is a <strong>Series</strong> (a 1-D labeled array built on NumPy).</p>
+  <div class="callout java"><span class="callout-title">Coming from SQL</span><p>You already know how to work with data in Pandas: you just know it as SQL. <code>WHERE</code> becomes a boolean mask, <code>GROUP BY</code> becomes <code>groupby()</code>, <code>JOIN</code> becomes <code>merge()</code>, and <code>ORDER BY</code> becomes <code>sort_values()</code>. The big difference is that it all happens in memory on your machine, so it's ideal for data up to a few GB.</p></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🐼</span><h4>Pandas ⇄ SQL Translator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-pandas"></div>
+  </div>
+
+  <h4>The essential Pandas workflow</h4>
+  <pre data-lang="python" data-title="pandas_basics.py"><code>import pandas as pd
+
+df = pd.read_csv("fellowship.csv")      # also read_json, read_parquet, read_sql
+df.head()                               # first 5 rows
+df.info()                               # column types + non-null counts
+df.describe()                           # count, mean, std, min, quartiles, max
+df.shape                                # (rows, columns)
+
+df["race"]                              # one column -> Series
+df[["name", "age"]]                     # several columns -> DataFrame
+df.loc[df["age"] > 100, ["name", "race"]]   # loc: by LABEL (+ mask)
+df.iloc[0:5, 0:2]                       # iloc: by integer POSITION
+
+df["age_months"] = df["age"] * 12       # new column (vectorized)
+df.groupby("race")["age"].agg(["mean", "count"])
+df.sort_values("age", ascending=False)
+df.merge(weapons, on="name", how="left")   # LEFT JOIN
+df["race"].value_counts()               # frequency table</code></pre>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>SQL</th><th>Pandas</th></tr></thead>
+      <tbody>
+        <tr><td><code>SELECT name, age FROM df</code></td><td><code>df[["name", "age"]]</code></td></tr>
+        <tr><td><code>WHERE age &gt; 50 AND race = 'Elf'</code></td><td><code>df[(df.age &gt; 50) &amp; (df.race == "Elf")]</code></td></tr>
+        <tr><td><code>WHERE race IN ('Elf','Dwarf')</code></td><td><code>df[df.race.isin(["Elf", "Dwarf"])]</code></td></tr>
+        <tr><td><code>ORDER BY age DESC LIMIT 3</code></td><td><code>df.sort_values("age", ascending=False).head(3)</code></td></tr>
+        <tr><td><code>GROUP BY race</code> + <code>AVG(age)</code></td><td><code>df.groupby("race")["age"].mean()</code></td></tr>
+        <tr><td><code>COUNT(DISTINCT race)</code></td><td><code>df["race"].nunique()</code></td></tr>
+        <tr><td><code>LEFT JOIN w ON df.id = w.id</code></td><td><code>df.merge(w, on="id", how="left")</code></td></tr>
+        <tr><td><code>WHERE x IS NULL</code></td><td><code>df[df.x.isna()]</code></td></tr>
+        <tr><td><code>UNION ALL</code></td><td><code>pd.concat([df1, df2])</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout warn"><span class="callout-title">Python's <code>and</code> doesn't work on columns</span><p>Combine masks with <code>&amp;</code> (and), <code>|</code> (or) and <code>~</code> (not), and <strong>always wrap each condition in parentheses</strong>: <code>(df.a &gt; 1) &amp; (df.b &lt; 5)</code>. Writing <code>df.a &gt; 1 and df.b &lt; 5</code> raises "The truth value of a Series is ambiguous".</p></div>
+
+  <h4>The index: Pandas' row labels</h4>
+  <p>Every DataFrame and Series has an <strong>index</strong>: a label for each row. By default it's just 0, 1, 2, … but it can be anything, such as customer IDs or timestamps. The index is what makes Pandas different from a plain 2-D array, and it explains two behaviors that surprise newcomers:</p>
+  <ul>
+    <li><strong>Alignment.</strong> Arithmetic between two Series lines them up <em>by label</em>, not by position. Adding a Series indexed <code>[a, b, c]</code> to one indexed <code>[b, c, d]</code> gives values for <code>b</code> and <code>c</code>, and <code>NaN</code> for <code>a</code> and <code>d</code>. That's like a full outer join followed by addition, and it's a frequent source of unexpected <code>NaN</code>s.</li>
+    <li><strong><code>loc</code> versus <code>iloc</code>.</strong> <code>df.loc[...]</code> selects by <em>label</em> (and its slices include the end label!), while <code>df.iloc[...]</code> selects by integer <em>position</em> (slices exclude the end, like Python). With the default 0..n−1 index the two look identical, until you filter or sort the frame and the labels no longer match the positions.</li>
+  </ul>
+  <p>After filtering or sorting, call <code>df.reset_index(drop=True)</code> to get a fresh 0..n−1 index. Use <code>df.set_index("customer_id")</code> when you want fast lookups and joins by a key column.</p>
+
+  <h4>Modifying data safely</h4>
+  <p>In older Pandas versions, writing <code>df[df.age &gt; 30]["flag"] = 1</code> raised the infamous <em>SettingWithCopyWarning</em>, because it was unclear whether the filtered result was a view or a copy, and the assignment was often silently lost. The rule that always works: <strong>select and assign in one <code>loc</code> call</strong>, as in <code>df.loc[df.age &gt; 30, "flag"] = 1</code>. Pandas 3.0 makes <em>copy-on-write</em> the default, which removes the ambiguity: any derived DataFrame behaves as an independent copy, and only explicit <code>loc</code> assignments on the original change it. Write code that's correct under both models by using <code>loc</code> for assignment and <code>.copy()</code> when you intend a separate table.</p>
+
+  <h4>groupby: split, apply, combine</h4>
+  <p><code>groupby</code> follows a three-step pattern. <strong>Split</strong> the rows into groups by one or more keys; <strong>apply</strong> a function to each group; <strong>combine</strong> the results into a new table. The apply step comes in three flavors:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Flavor</th><th>Output size</th><th>Example</th><th>SQL analogue</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Aggregate</strong></td><td>one row per group</td><td><code>df.groupby("race").agg(avg_age=("age", "mean"), n=("name", "count"))</code></td><td><code>GROUP BY</code> with aggregates</td></tr>
+      <tr><td><strong>Transform</strong></td><td>same rows as input</td><td><code>df["age_vs_race"] = df.age - df.groupby("race").age.transform("mean")</code></td><td>window function: <code>AVG(age) OVER (PARTITION BY race)</code></td></tr>
+      <tr><td><strong>Filter</strong></td><td>subset of rows</td><td><code>df.groupby("race").filter(lambda g: len(g) &gt;= 2)</code></td><td><code>HAVING COUNT(*) &gt;= 2</code></td></tr>
+    </tbody>
+  </table></div>
+  <p><code>transform</code> is the one SQL users find most valuable once they know it: it's exactly a window function, and it's the standard way to build features like "this customer's spend compared with the average of their segment".</p>
+
+  <h4>merge: joins and their traps</h4>
+  <p><code>df.merge(other, on="key", how="left")</code> supports <code>inner</code>, <code>left</code>, <code>right</code>, <code>outer</code> and <code>cross</code> joins, with <code>left_on</code>/<code>right_on</code> for differently named keys. The trap is the same as in SQL: if the key isn't unique on the right side, rows are <strong>duplicated</strong> (a one-to-many join), and your row count silently grows. Protect yourself with <code>validate="many_to_one"</code>, which raises an error if the right-hand keys aren't unique, and <code>indicator=True</code>, which adds a <code>_merge</code> column showing whether each row matched.</p>
+
+  <h4>Reshaping: wide versus long</h4>
+  <p>The same data can be laid out <strong>wide</strong> (one row per entity, one column per measurement) or <strong>long</strong> (one row per entity-measurement pair). Plotting libraries and databases often want long format; ML models want wide format with one row per sample.</p>
+  <pre data-lang="python" data-title="reshape.py"><code># long: one row per (model, metric) pair
+long = pd.DataFrame({"model": ["A", "A", "B", "B"],
+                     "metric": ["accuracy", "f1", "accuracy", "f1"],
+                     "value": [0.91, 0.88, 0.86, 0.84]})
+
+wide = long.pivot(index="model", columns="metric", values="value")
+#        accuracy    f1
+# model
+# A          0.91  0.88
+# B          0.86  0.84
+
+back = wide.reset_index().melt(id_vars="model", var_name="metric", value_name="value")
+pd.pivot_table(df, index="race", columns="weapon", values="age", aggfunc="mean")  # pivot + aggregate</code></pre>
+
+  <h4>Vectorize, don't <code>apply</code></h4>
+  <p><code>df.apply(func, axis=1)</code> calls a Python function once per row. It's convenient but runs at Python-loop speed, often 100× slower than a vectorized expression. Prefer built-in vectorized operations: arithmetic on columns, <code>np.where</code> for conditions, the <code>.str</code> accessor for text (<code>df.email.str.lower().str.endswith(".org")</code>), the <code>.dt</code> accessor for dates (<code>df.joined.dt.year</code>), and <code>map</code> with a dict for lookups. Reach for <code>apply</code> only when no vectorized form exists, for example calling an external function on each row.</p>
+
+  <h4>Memory and file formats</h4>
+  <p>Pandas holds everything in RAM, typically using several times the CSV file's size. A few habits go a long way: read only the columns you need (<code>usecols=</code>); convert repetitive strings to the <code>category</code> dtype (stored as small integer codes); downcast numbers (<code>float64</code> → <code>float32</code>); and process huge CSVs in pieces with <code>pd.read_csv(path, chunksize=100_000)</code>, which returns an iterator of DataFrames. For storage, prefer <strong>Parquet</strong> over CSV: it's a compressed, columnar binary format that preserves dtypes and loads far faster. When data outgrows one machine's memory, look at <strong>Polars</strong> (a fast, multi-threaded DataFrame library), DuckDB (SQL directly over Parquet files) or Spark.</p>
+
+  <div class="worked"><div class="w-head">An end-to-end mini analysis</div><div class="w-body">
+    <p>A table of support tickets: which product has the slowest resolution time, and how does each ticket compare with its product's average?</p>
+    <pre data-lang="python" data-title="tickets.py"><code>tickets = pd.DataFrame({
+    "id":      [1, 2, 3, 4, 5, 6],
+    "product": ["api", "app", "api", "web", "app", "api"],
+    "opened":  pd.to_datetime(["2026-01-02", "2026-01-02", "2026-01-03",
+                               "2026-01-04", "2026-01-05", "2026-01-05"]),
+    "hours":   [4.0, 30.0, 6.0, 12.0, 18.0, 2.0],
+})
+
+summary = (tickets.groupby("product")
+                  .agg(n=("id", "count"), avg_hours=("hours", "mean"))
+                  .sort_values("avg_hours", ascending=False))
+#          n  avg_hours
+# product
+# app      2       24.0
+# web      1       12.0
+# api      3        4.0
+
+tickets["vs_product_avg"] = tickets.hours - tickets.groupby("product").hours.transform("mean")
+tickets["weekday"] = tickets.opened.dt.day_name()</code></pre>
+    <ol class="w-steps">
+      <li><code>groupby("product")</code> splits 6 rows into 3 groups (<code>api</code>: 3 rows, <code>app</code>: 2, <code>web</code>: 1).</li>
+      <li><code>agg</code> with named aggregations produces one row per group with clearly named columns; <code>sort_values</code> is the <code>ORDER BY</code>.</li>
+      <li><code>transform("mean")</code> returns each ticket's product average aligned to the original 6 rows, so ticket 2 (app, 30 h) gets \(30 - 24 = +6\) hours versus its product.</li>
+      <li>Method chaining (each step returning a new DataFrame, wrapped in parentheses) keeps the pipeline readable, like a fluent Java stream.</li>
+    </ol>
+    <div class="answer">The app product is slowest at 24 hours on average. The new <code>vs_product_avg</code> column is a typical engineered feature for a model that predicts resolution time.</div>
+  </div></div>
+
+  <h3 id="cleaning">Data cleaning: where 80% of the time goes</h3>
+  <p>Real data is messy. A common saying in ML is <em>"garbage in, garbage out"</em>: no model can overcome bad data. The standard checklist:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🕳️</span>Missing values</h5><p>Find them with <code>df.isna().sum()</code>. Then <strong>drop</strong> (<code>dropna()</code>) if few, or <strong>impute</strong> with mean/median for numbers, mode for categories, or a constant like "unknown". The choice can change model results.</p></div>
+    <div class="card"><h5><span class="ico">👯</span>Duplicates</h5><p><code>df.duplicated().sum()</code> then <code>df.drop_duplicates()</code>. Duplicates bias training and, worse, can leak between your train and test sets.</p></div>
+    <div class="card"><h5><span class="ico">🔤</span>Wrong types</h5><p>Numbers stored as strings ("1,200"), dates as text. Fix with <code>pd.to_numeric()</code>, <code>pd.to_datetime()</code>, <code>astype()</code>.</p></div>
+    <div class="card"><h5><span class="ico">📈</span>Outliers</h5><p>An "age" of 999 or a salary of -5. Detect with <code>describe()</code>, box plots or the IQR rule; then decide whether each one is an error (fix or drop) or genuinely rare (keep).</p></div>
+  </div>
+  <pre data-lang="python" data-title="cleaning.py"><code>df.isna().sum()                                   # missing per column
+df["age"] = df["age"].fillna(df["age"].median())  # impute
+df = df.drop_duplicates()
+df["salary"] = pd.to_numeric(df["salary"].str.replace(",", ""), errors="coerce")
+df["joined"] = pd.to_datetime(df["joined"])
+q1, q3 = df["salary"].quantile([0.25, 0.75])
+iqr = q3 - q1
+df = df[df["salary"].between(q1 - 1.5 * iqr, q3 + 1.5 * iqr)]   # IQR outlier filter</code></pre>
+
+  <h4>Why values are missing matters</h4>
+  <p>Before filling a gap, ask <em>why</em> it's missing. Statisticians distinguish three mechanisms, and the right treatment depends on which one you have:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mechanism</th><th>Meaning</th><th>Example</th><th>Consequence</th></tr></thead>
+    <tbody>
+      <tr><td><strong>MCAR</strong>: missing completely at random</td><td>Missingness is unrelated to anything</td><td>A sensor randomly drops 1% of readings</td><td>Dropping rows loses data but introduces no bias</td></tr>
+      <tr><td><strong>MAR</strong>: missing at random</td><td>Missingness depends on <em>other observed</em> columns</td><td>Older customers skip the "income" field more often</td><td>Impute using the other columns (e.g. median income per age group)</td></tr>
+      <tr><td><strong>MNAR</strong>: missing not at random</td><td>Missingness depends on the <em>missing value itself</em></td><td>High earners decline to state income</td><td>Any simple imputation is biased; the fact that it's missing is itself informative</td></tr>
+    </tbody>
+  </table></div>
+  <p>A practical trick that handles MNAR reasonably: impute the value <em>and</em> add a binary indicator column such as <code>income_missing</code>, so the model can learn whether missingness itself predicts the target. Also remember the leakage rule from Phase 1: compute imputation statistics (such as the median) on the training data only.</p>
+
+  <h4>Detecting outliers: two standard rules</h4>
+  <div class="eq"><span class="eq-label">z-score rule and IQR rule</span>
+    $$z_i = \frac{x_i - \mu}{\sigma}, \quad \text{flag if } |z_i| > 3 \qquad\qquad \text{flag if } x_i < Q_1 - 1.5\,\mathrm{IQR} \;\text{ or }\; x_i > Q_3 + 1.5\,\mathrm{IQR}$$
+    <dl class="eq-legend">
+      <dt>\( z_i \)</dt><dd>how many standard deviations a value lies from the mean</dd>
+      <dt>\( Q_1, Q_3 \)</dt><dd>the 25th and 75th percentiles; \( \mathrm{IQR} = Q_3 - Q_1 \) is the interquartile range, the spread of the middle 50% of the data</dd>
+    </dl>
+    <p class="eq-plain">The z-score rule assumes roughly bell-shaped data and is itself distorted by the outliers it's hunting (they inflate σ). The IQR rule uses percentiles, which extreme values barely move, so it's more robust for skewed data like incomes or response times.</p>
+  </div>
+  <p>Outliers are not automatically errors. A salary of −5 is an error; a single CEO salary is real. Fraud detection is, by definition, the study of outliers. Decide per case: correct, remove, cap ("winsorize" at, say, the 1st and 99th percentiles), or keep and use a model that's robust to them.</p>
+
+  <h4>Text and categorical cleanup</h4>
+  <p>Categorical columns collect variants of the same value: <code>"Elf"</code>, <code>"elf "</code>, <code>"ELF"</code>, <code>"Elves"</code>. Normalize with <code>df.race.str.strip().str.lower()</code>, map synonyms with a dict, and check the result with <code>value_counts()</code>. For free text destined for an LLM or embedding model, cleaning usually means removing boilerplate (HTML tags, signatures, navigation menus), normalizing whitespace and Unicode, and deduplicating near-identical documents, all of which improve RAG quality in Phase 8.</p>
+
+  <div class="callout tip"><span class="callout-title">Validate data like you validate API input</span><p>In production pipelines, encode your expectations as checks that fail loudly: column present, dtype correct, no nulls in the ID, values within range, row count within expectations. Libraries such as <strong>pandera</strong> (schemas for DataFrames, similar to Pydantic for tables) and <strong>Great Expectations</strong> make this declarative. A model trained on silently corrupted data fails in ways that are very hard to trace back.</p></div>
+
+  <h3 id="plotting">Plotting with Matplotlib &amp; Seaborn</h3>
+  <p><strong>Matplotlib</strong> is the foundational plotting library. Its object model has a <strong>Figure</strong> (the whole canvas or window) containing one or more <strong>Axes</strong> (individual plots, each with its own x/y axis). <strong>Seaborn</strong> sits on top of it with beautiful statistical charts in one line, and it understands DataFrames directly.</p>
+  <pre data-lang="python" data-title="plotting.py"><code>import matplotlib.pyplot as plt
+import seaborn as sns
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 4))          # 1 row, 2 plots
+axes[0].hist(df["age"], bins=30)                         # distribution
+axes[0].set_title("Age distribution")
+sns.scatterplot(data=df, x="age", y="salary", hue="race", ax=axes[1])
+plt.tight_layout(); plt.show()
+
+sns.heatmap(df.corr(numeric_only=True), annot=True, cmap="coolwarm")  # correlations</code></pre>
+  <p>Choosing the right chart is a skill in itself:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Question you're asking</th><th>Chart</th><th>Call</th></tr></thead>
+      <tbody>
+        <tr><td>How is one variable distributed?</td><td>Histogram / KDE</td><td><code>sns.histplot</code></td></tr>
+        <tr><td>How do two numeric variables relate?</td><td>Scatter plot</td><td><code>sns.scatterplot</code></td></tr>
+        <tr><td>How does something change over time? (e.g. training loss)</td><td>Line chart</td><td><code>plt.plot</code></td></tr>
+        <tr><td>How do categories compare?</td><td>Bar chart</td><td><code>sns.barplot</code></td></tr>
+        <tr><td>Where are the outliers? Spread per group?</td><td>Box / violin plot</td><td><code>sns.boxplot</code></td></tr>
+        <tr><td>Which features are correlated?</td><td>Heatmap</td><td><code>sns.heatmap</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4>Reading the shape of a distribution</h4>
+  <p>The first thing to do with any numeric column is look at its histogram and describe its shape. Three properties matter most:</p>
+  <ul>
+    <li><strong>Center and spread</strong>: mean and standard deviation, or, more robustly, median and IQR.</li>
+    <li><strong>Skew</strong>: a long tail to the right (incomes, prices, latencies, word counts) pulls the mean above the median. Right-skewed features often behave better in models after a log transform, <code>np.log1p(x)</code>, which compresses the tail.</li>
+    <li><strong>Modality</strong>: two humps (bimodal) usually mean two different populations mixed together, such as weekday versus weekend traffic, and suggest a feature that separates them.</li>
+  </ul>
+
+  <h4>Correlation, and its limits</h4>
+  <p>The <code>df.corr()</code> heatmap shows the <strong>Pearson correlation coefficient</strong> between each pair of numeric columns:</p>
+  <div class="eq"><span class="eq-label">Pearson correlation</span>
+    $$r_{xy} = \frac{\sum_{i}(x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\sum_i (x_i - \bar{x})^2}\,\sqrt{\sum_i (y_i - \bar{y})^2}} \in [-1, 1]$$
+    <p class="eq-plain">Center both variables, then compute the cosine similarity between them (Section 0.3). +1: perfectly increasing straight-line relationship; −1: perfectly decreasing; 0: no <em>linear</em> relationship.</p>
+  </div>
+  <p>Three caveats matter in practice. Correlation only captures <em>linear</em> relationships: \( y = x^2 \) over a symmetric range has \( r \approx 0 \) despite perfect dependence. A single outlier can create or destroy a strong correlation. And correlation is not causation: ice cream sales and drownings correlate because both rise in summer. Spearman's rank correlation (<code>df.corr(method="spearman")</code>) is a more robust alternative that captures any monotonic relationship.</p>
+
+  <div class="callout tip"><span class="callout-title">Always plot before modeling</span><p>This step is called <strong>EDA (Exploratory Data Analysis)</strong>. Five minutes of histograms and scatter plots will reveal skewed distributions, impossible values and obvious patterns that statistics alone hide. (Look up "Anscombe's quartet": four datasets with identical means, variances and correlations that look completely different when plotted.)</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 0.2b</span>
+    <ol>
+      <li><code>A</code> has shape <code>(32, 10)</code>. What is the shape of <code>A + b</code> for <code>b</code> of shape <code>(10,)</code>? What happens with <code>c</code> of shape <code>(32,)</code>, and how do you fix it?</li>
+      <li>For <code>X</code> of shape <code>(500, 4)</code>, what are the shapes of <code>X.mean(axis=0)</code> and <code>X.mean(axis=1)</code>, and what does each mean?</li>
+      <li>How much memory do one million 768-dimensional <code>float32</code> embeddings take?</li>
+      <li>What is the shape of <code>(64, 128) @ (128, 10)</code>, and how many multiply-add operations does it take?</li>
+      <li>Translate to Pandas: <code>SELECT dept, AVG(salary) FROM emp WHERE age &gt; 30 GROUP BY dept</code>.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>(32, 10)</code>: <code>b</code> is broadcast across all 32 rows. <code>A + c</code> raises an error, because broadcasting aligns trailing dimensions (10 vs 32). Use <code>c[:, None]</code> (shape <code>(32, 1)</code>) to add one value per row.</p>
+      <p><b>2.</b> <code>(4,)</code>: the mean of each column (feature) over all 500 rows. <code>(500,)</code>: the mean of each row over its 4 features. The axis you name is the one that disappears.</p>
+      <p><b>3.</b> \( 10^6 \times 768 \times 4 \) bytes \( \approx 3.07 \) GB.</p>
+      <p><b>4.</b> <code>(64, 10)</code>; \( 64 \times 128 \times 10 = 81{,}920 \) multiply-adds. This is one dense layer applied to a batch of 64 (Phase 3).</p>
+      <p><b>5.</b> <code>df[df["age"] &gt; 30].groupby("dept")["salary"].mean()</code>: the boolean filter is the <code>WHERE</code>, <code>groupby</code> is the <code>GROUP BY</code>, and <code>.mean()</code> is the aggregate.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · NumPy & Pandas">
+    <div class="q" data-answer="1">
+      <div class="q-text">An array <code>X</code> has shape <code>(500, 8)</code>: 500 samples, 8 features. What is the shape of <code>X.mean(axis=0)</code>?</div>
+      <div class="q-opts">
+        <button class="q-opt">(500,)</button>
+        <button class="q-opt">(8,)</button>
+        <button class="q-opt">(500, 8)</button>
+        <button class="q-opt">() (a single number)</button>
+      </div>
+      <div class="q-explain"><b>(8,).</b> Aggregating along <code>axis=0</code> collapses the 500 rows, leaving one mean <em>per feature</em>. This is the first step of feature standardization.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Which shape pair <strong>cannot</strong> be broadcast together?</div>
+      <div class="q-opts">
+        <button class="q-opt">(4, 3) and (3,)</button>
+        <button class="q-opt">(4, 1) and (1, 5)</button>
+        <button class="q-opt">(4, 3) and (4,)</button>
+        <button class="q-opt">(2, 4, 3) and (4, 3)</button>
+      </div>
+      <div class="q-explain"><b>(4, 3) and (4,).</b> Comparing from the right: 3 vs 4 are neither equal nor 1, so it fails. To add a per-row value you'd reshape it to <code>(4, 1)</code>.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What's the Pandas equivalent of <code>SELECT race, AVG(age) FROM df GROUP BY race</code>?</div>
+      <div class="q-opts">
+        <button class="q-opt"><code>df.groupby("race")["age"].mean()</code></button>
+        <button class="q-opt"><code>df["race"].mean("age")</code></button>
+        <button class="q-opt"><code>df.sort_values("race").mean()</code></button>
+        <button class="q-opt"><code>df.merge("race", "age")</code></button>
+      </div>
+      <div class="q-explain"><b><code>groupby().mean()</code></b> splits the table by race, selects the age column and averages each group. This is the "split-apply-combine" pattern.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<!-- SECTION 3 · MATH                                                -->
+<!-- =============================================================== -->
+<section class="section" id="math">
+  <div class="section-head">
+    <span class="section-num">0.3</span>
+    <div><h2>Mathematical Foundations for ML</h2><p>Built from intuition, then worked through with real numbers.</p></div>
+  </div>
+
+  <p class="lead-p">You don't need a math degree to be AI literate. But five ideas come up so constantly, in every phase from linear regression to transformers, that skipping them would leave you memorizing words without understanding. Here they are, each built from intuition and explored hands-on: <strong>vectors</strong>, <strong>matrices</strong>, <strong>derivatives &amp; gradients</strong>, <strong>probability</strong> and <strong>softmax</strong>.</p>
+
+  <div class="callout analogy"><span class="callout-title">The big picture in one sentence</span><p>A neural network takes <strong>vectors</strong> in, transforms them with <strong>matrices</strong>, turns the results into <strong>probabilities</strong> (often via <strong>softmax</strong>), measures how wrong it was, and uses <strong>gradients</strong> to nudge its numbers to be less wrong next time. That's it. Everything else is detail.</p></div>
+
+  <h3 id="vectors">Vectors &amp; the dot product</h3>
+  <p>A <strong>vector</strong> is just an ordered list of numbers, like a Java <code>double[]</code>. You can picture it two ways: as a <em>point</em> in space, or as an <em>arrow</em> from the origin to that point. A 2-D vector \( \mathbf{v} = [3, 2] \) is an arrow going 3 right and 2 up.</p>
+  <p>The key ML insight: <strong>anything can be represented as a vector</strong>. A house becomes [square meters, bedrooms, age, distance to city]. A 28×28 image becomes a vector of 784 pixel brightnesses. A word or sentence becomes an <em>embedding</em>, a vector of 768 or more numbers that captures its meaning (Phase 4 and 8). Once things are vectors, "similar things" become "nearby arrows", and you can compute with meaning.</p>
+
+  <div class="eq"><span class="eq-label">Vector &amp; magnitude</span>
+    $$\mathbf{v} = \begin{bmatrix} v_1 \\ v_2 \\ \vdots \\ v_n \end{bmatrix}, \qquad \lVert \mathbf{v} \rVert = \sqrt{v_1^2 + v_2^2 + \cdots + v_n^2}$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{v} \)</dt><dd>a vector with \( n \) components (bold letters usually mean vectors)</dd>
+      <dt>\( v_i \)</dt><dd>the \( i \)-th number in the vector</dd>
+      <dt>\( \lVert \mathbf{v} \rVert \)</dt><dd>the <strong>magnitude</strong> (length) of the arrow: Pythagoras' theorem extended to \( n \) dimensions</dd>
+    </dl>
+    <p class="eq-plain">Square every component, add them up, take the square root: that's how long the arrow is.</p>
+  </div>
+
+  <h4>Vector arithmetic</h4>
+  <p>Two operations define everything else. <strong>Addition</strong> adds component by component: \( [1, 2] + [3, 1] = [4, 3] \). Geometrically, you place the second arrow's tail at the first arrow's tip, and the sum is the arrow from the origin to where you end up. <strong>Scalar multiplication</strong> multiplies every component by one number: \( 2 \cdot [1, 2] = [2, 4] \) doubles the length without changing the direction, and a negative scalar flips the direction. Both only make sense for vectors of the same dimension, which is why "shape mismatch" errors exist.</p>
+  <p>Combining the two gives a <strong>linear combination</strong>: \( c_1\mathbf{v}_1 + c_2\mathbf{v}_2 + \dots + c_k\mathbf{v}_k \). This idea is everywhere. A prediction from a linear model is a linear combination of features; a pixel color mixes red, green and blue; and in Phase 4 you'll see that word embeddings support analogies through linear combinations, such as \( \text{king} - \text{man} + \text{woman} \approx \text{queen} \).</p>
+
+  <h4>Measuring length: norms</h4>
+  <p>The magnitude above is the <strong>L2 norm</strong> (Euclidean length). Machine learning also uses the <strong>L1 norm</strong>, the sum of absolute values. They measure "size" differently, and Phase 1's regularization uses both:</p>
+  <div class="eq"><span class="eq-label">L1 and L2 norms, and distance</span>
+    $$\lVert \mathbf{v} \rVert_1 = \sum_{i=1}^{n} |v_i| \qquad \lVert \mathbf{v} \rVert_2 = \sqrt{\sum_{i=1}^{n} v_i^2} \qquad d(\mathbf{a}, \mathbf{b}) = \lVert \mathbf{a} - \mathbf{b} \rVert_2$$
+    <p class="eq-plain">L1 is the "taxicab" distance you'd walk along a city grid; L2 is the straight-line, as-the-crow-flies distance. The distance between two points is the length of the vector connecting them.</p>
+  </div>
+  <p>Dividing a vector by its L2 norm produces a <strong>unit vector</strong> of length 1 pointing the same way: \( \hat{\mathbf{v}} = \mathbf{v} / \lVert \mathbf{v} \rVert \). This is called <em>normalizing</em>, and many embedding models return normalized vectors.</p>
+
+  <p>The single most important vector operation in all of AI is the <strong>dot product</strong>. Multiply matching components and add the results:</p>
+
+  <div class="eq"><span class="eq-label">Dot product: two equivalent views</span>
+    $$\mathbf{a} \cdot \mathbf{b} \;=\; \sum_{i=1}^{n} a_i b_i \;=\; \lVert \mathbf{a} \rVert \, \lVert \mathbf{b} \rVert \cos\theta$$
+    <dl class="eq-legend">
+      <dt>\( \sum_{i=1}^{n} a_i b_i \)</dt><dd>the <em>algebraic</em> view: \( a_1b_1 + a_2b_2 + \cdots + a_nb_n \), one multiply-add loop</dd>
+      <dt>\( \theta \)</dt><dd>the angle between the two arrows</dd>
+      <dt>\( \cos\theta \)</dt><dd>the <em>geometric</em> view: 1 when the arrows point the same way, 0 when perpendicular, −1 when opposite</dd>
+    </dl>
+    <p class="eq-plain">The dot product measures how much two vectors point in the same direction, scaled by how long they are.</p>
+  </div>
+
+  <p>Divide out the lengths and you get <strong>cosine similarity</strong>, which keeps only the <em>direction</em>:</p>
+  <div class="eq"><span class="eq-label">Cosine similarity</span>
+    $$\text{cos\_sim}(\mathbf{a}, \mathbf{b}) = \frac{\mathbf{a} \cdot \mathbf{b}}{\lVert \mathbf{a} \rVert \, \lVert \mathbf{b} \rVert} \in [-1, 1]$$
+    <p class="eq-plain">How similar is the direction of two arrows, ignoring their lengths? +1 = identical direction, 0 = unrelated, −1 = opposite.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Dot product, lengths and cosine similarity by hand</div><div class="w-body">
+    <p>Let \( \mathbf{a} = [3, 4] \) and \( \mathbf{b} = [4, 3] \).</p>
+    <ol class="w-steps">
+      <li><strong>Dot product:</strong> \( \mathbf{a}\cdot\mathbf{b} = 3 \cdot 4 + 4 \cdot 3 = 24 \).</li>
+      <li><strong>Lengths:</strong> \( \lVert\mathbf{a}\rVert = \sqrt{9 + 16} = 5 \) and \( \lVert\mathbf{b}\rVert = \sqrt{16 + 9} = 5 \).</li>
+      <li><strong>Cosine similarity:</strong> \( 24 / (5 \cdot 5) = 0.96 \), so the angle is \( \arccos(0.96) \approx 16.3^\circ \).</li>
+      <li><strong>Euclidean distance:</strong> \( \lVert\mathbf{a} - \mathbf{b}\rVert = \lVert[-1, 1]\rVert = \sqrt{2} \approx 1.41 \).</li>
+      <li><strong>Compare with</strong> \( \mathbf{c} = [6, 8] = 2\mathbf{a} \): the cosine similarity of \(\mathbf{a}\) and \(\mathbf{c}\) is exactly 1 (same direction), even though their distance is 5.</li>
+    </ol>
+    <div class="answer">Cosine similarity ignores length and sees \(\mathbf{a}\) and \(\mathbf{c}\) as identical in direction; Euclidean distance sees them as far apart. For text embeddings, direction usually encodes meaning while length reflects incidental things, which is why cosine is the default similarity.</div>
+  </div></div>
+
+  <details class="deep"><summary>Why the two formulas for the dot product agree, and how cosine relates to distance</summary><div class="deep-body">
+    <p>Take the triangle formed by \(\mathbf{a}\), \(\mathbf{b}\) and \(\mathbf{a} - \mathbf{b}\). The <em>law of cosines</em> from school geometry says</p>
+    $$\lVert\mathbf{a} - \mathbf{b}\rVert^2 = \lVert\mathbf{a}\rVert^2 + \lVert\mathbf{b}\rVert^2 - 2\lVert\mathbf{a}\rVert\lVert\mathbf{b}\rVert\cos\theta.$$
+    <p>Expanding the left side algebraically, component by component, gives</p>
+    $$\sum_i (a_i - b_i)^2 = \sum_i a_i^2 + \sum_i b_i^2 - 2\sum_i a_i b_i.$$
+    <p>Comparing the two lines term by term, \( \sum_i a_i b_i = \lVert\mathbf{a}\rVert\lVert\mathbf{b}\rVert\cos\theta \). The algebraic and geometric definitions are the same thing.</p>
+    <p>A useful corollary: if both vectors are normalized to length 1, then \( \lVert\mathbf{a} - \mathbf{b}\rVert^2 = 2 - 2\cos\theta \). For unit vectors, ranking by smallest Euclidean distance, by largest dot product and by largest cosine similarity gives <em>exactly the same order</em>. That's why vector databases (Phase 8) can use whichever is fastest once embeddings are normalized.</p>
+  </div></details>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎯</span><h4>Vector Playground: drag the arrow tips</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-vectors"></div>
+  </div>
+
+  <div class="callout key"><span class="callout-title">Where you'll see this again</span>
+    <ul>
+      <li><strong>Semantic search &amp; RAG (Phase 8):</strong> "find documents similar to this question" means "find embedding vectors with the highest cosine similarity to the question's vector".</li>
+      <li><strong>Attention in transformers (Phase 5):</strong> every token computes dot products between its "query" vector and every other token's "key" vector to decide what to pay attention to.</li>
+      <li><strong>Every neuron (Phase 3):</strong> a neuron computes a dot product between its inputs and its weights, then adds a bias.</li>
+    </ul>
+  </div>
+
+  <h3 id="matrices">Matrices: data tables and transformations</h3>
+  <p>A <strong>matrix</strong> is a 2-D grid of numbers with \( m \) rows and \( n \) columns (an "\( m \times n \) matrix"). There are two ways to think about one, and both matter:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🗂️</span>View 1: a data table</h5><p>Each row is a sample, each column a feature. Your dataset of 1000 houses with 4 features is a \( 1000 \times 4 \) matrix \( X \). This is the Pandas or NumPy view.</p></div>
+    <div class="card"><h5><span class="ico">🌀</span>View 2: a transformation</h5><p>A matrix is a <em>function</em> that moves vectors: it can rotate, stretch, squash or shear space. Multiplying a vector by a matrix applies that transformation. This is the neural network view.</p></div>
+  </div>
+
+  <h4>Matrix multiplication</h4>
+  <p>To multiply \( A \) (shape \( m \times n \)) by \( B \) (shape \( n \times p \)), each entry of the result is the <strong>dot product of a row of \( A \) with a column of \( B \)</strong>. The inner dimensions must match (\( n = n \)), and the result has the outer dimensions:</p>
+  <div class="eq"><span class="eq-label">Shape rule</span>
+    $$\underbrace{A}_{m \times n} \; \underbrace{B}_{n \times p} = \underbrace{C}_{m \times p}, \qquad C_{ij} = \sum_{k=1}^{n} A_{ik} B_{kj}$$
+    <p class="eq-plain">Entry (row i, column j) of the result = row i of A "dotted" with column j of B. In NumPy: <code>A @ B</code>.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Multiplying a 2×3 matrix by a 3×2 matrix by hand</div><div class="w-body">
+    $$A = \begin{bmatrix} 1 & 2 & 0 \\ 0 & 1 & 3 \end{bmatrix}_{2\times3}, \qquad B = \begin{bmatrix} 2 & 1 \\ 1 & 0 \\ 4 & 1 \end{bmatrix}_{3\times2}$$
+    <ol class="w-steps">
+      <li>Check shapes: \( (2\times\mathbf{3})(\mathbf{3}\times2) \). The inner 3s match, so the result \(C\) is \( 2\times2 \).</li>
+      <li>\( C_{11} \) = row 1 of A · column 1 of B = \( 1\cdot2 + 2\cdot1 + 0\cdot4 = 4 \).</li>
+      <li>\( C_{12} \) = row 1 · column 2 = \( 1\cdot1 + 2\cdot0 + 0\cdot1 = 1 \).</li>
+      <li>\( C_{21} \) = row 2 · column 1 = \( 0\cdot2 + 1\cdot1 + 3\cdot4 = 13 \).</li>
+      <li>\( C_{22} \) = row 2 · column 2 = \( 0\cdot1 + 1\cdot0 + 3\cdot1 = 3 \).</li>
+    </ol>
+    <div class="answer">\( C = AB = \begin{bmatrix} 4 & 1 \\ 13 & 3 \end{bmatrix} \). Each of the 4 entries took 3 multiplications and 2 additions. In general an \((m\times n)(n\times p)\) product needs \( m \cdot n \cdot p \) multiply-adds, which is why the cost of large models is measured in FLOPs (floating-point operations).</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Matrix Multiplication, Step by Step</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-matmul"></div>
+  </div>
+
+  <h4>A second way to see matrix–vector multiplication</h4>
+  <p>The row-times-column rule is how you <em>compute</em> a product. There's another view that is better for <em>understanding</em> it: multiplying a matrix by a vector produces a <strong>linear combination of the matrix's columns</strong>, weighted by the vector's entries.</p>
+  $$\begin{bmatrix} 2 & -1 \\ 1 & 3 \end{bmatrix}\begin{bmatrix} 4 \\ 2 \end{bmatrix} = 4\begin{bmatrix} 2 \\ 1 \end{bmatrix} + 2\begin{bmatrix} -1 \\ 3 \end{bmatrix} = \begin{bmatrix} 6 \\ 10 \end{bmatrix}$$
+  <p>Read it as: "take 4 of the first column and 2 of the second, and add them up". This column picture is exactly why the transformation visualizer below works the way it does: the columns are where the basis arrows land, and every other vector is a combination of them.</p>
+
+  <h4>Rules of matrix algebra worth knowing</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Property</th><th>Statement</th><th>Why it matters</th></tr></thead>
+    <tbody>
+      <tr><td>Not commutative</td><td>\( AB \neq BA \) in general (often \(BA\) doesn't even have valid shapes)</td><td>Order matters: rotating then stretching differs from stretching then rotating</td></tr>
+      <tr><td>Associative</td><td>\( (AB)C = A(BC) \)</td><td>Libraries choose the cheapest order; stacked linear layers collapse into one matrix</td></tr>
+      <tr><td>Transpose</td><td>\( (A^\top)_{ij} = A_{ji} \), and \( (AB)^\top = B^\top A^\top \)</td><td>Appears constantly in derivations; in NumPy <code>A.T</code></td></tr>
+      <tr><td>Identity</td><td>\( IA = AI = A \), with 1s on the diagonal</td><td>The "do nothing" transformation, like multiplying by 1</td></tr>
+      <tr><td>Inverse</td><td>\( A^{-1}A = I \), exists only if \( \det A \neq 0 \)</td><td>"Undo" a transformation; solving linear systems</td></tr>
+      <tr><td>Element-wise product</td><td>\( (A \odot B)_{ij} = A_{ij}B_{ij} \), same shapes required</td><td>A different operation! In NumPy <code>A * B</code> is element-wise, <code>A @ B</code> is matrix multiplication</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout warn"><span class="callout-title">The most common NumPy math bug</span><p>Writing <code>A * B</code> when you meant <code>A @ B</code>. If both are square and the same shape, no error is raised: you silently get the element-wise product. Java has no operator overloading, so this trap is new to you.</p></div>
+
+  <h4>Matrices as transformations</h4>
+  <p>Here's the beautiful part. A \( 2 \times 2 \) matrix tells you where the two basis arrows \( \hat{\imath} = [1, 0] \) and \( \hat{\jmath} = [0, 1] \) land. Its first column is the new \( \hat{\imath} \) and its second column is the new \( \hat{\jmath} \). Every other point follows along, because space is transformed <em>linearly</em>: grid lines stay straight, parallel and evenly spaced. Play with the matrix below and watch space warp:</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🌀</span><h4>Linear Transformation Visualizer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-transform"></div>
+  </div>
+
+  <p>The <strong>determinant</strong> shown in the demo is the factor by which the transformation scales <em>area</em>. Determinant 2 means areas double. Determinant 0 means space is squashed flat onto a line, so information is lost and can't be undone (the matrix has no inverse). A negative determinant means space was flipped like a mirror.</p>
+
+  <div class="callout key"><span class="callout-title">A neural network layer is exactly this</span>
+    <p>The core computation of every neural network layer is:</p>
+    $$\mathbf{y} = W\mathbf{x} + \mathbf{b}$$
+    <p>The weight matrix \( W \) transforms the input vector \( \mathbf{x} \), and the bias vector \( \mathbf{b} \) shifts it. <em>Training</em> a network means finding the numbers inside \( W \) and \( \mathbf{b} \). A model like GPT is, mechanically, billions of numbers arranged in matrices, applied over and over. GPUs exist in AI because they perform huge numbers of these multiply-adds in parallel.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Shapes through a layer, for a whole batch at once</div><div class="w-body">
+    <p>In practice we push a whole <em>batch</em> of inputs through a layer in one matrix product. Suppose 32 inputs, each with 768 features, go through a layer with 10 outputs.</p>
+    <ol class="w-steps">
+      <li>Stack the inputs as rows: \( X \) has shape \( (32, 768) \).</li>
+      <li>The weights are stored as \( W \) with shape \( (768, 10) \), one column per output neuron. (Libraries differ: PyTorch stores \( (10, 768) \) and computes \( XW^\top \). The math is the same.)</li>
+      <li>\( Y = XW + \mathbf{b} \): \( (32, 768) \times (768, 10) = (32, 10) \), and the bias of shape \( (10,) \) is <em>broadcast</em> across all 32 rows.</li>
+      <li>The layer has \( 768 \times 10 + 10 = 7{,}690 \) learnable parameters, and the product costs \( 32 \times 768 \times 10 \approx 246{,}000 \) multiply-adds.</li>
+    </ol>
+    <div class="answer">Row \(i\) of \(Y\) holds the 10 outputs for input \(i\). One <code>X @ W + b</code> processes the entire batch, which is precisely the kind of work GPUs are built to do.</div>
+  </div></div>
+
+  <h4>Eigenvectors: the directions a matrix doesn't turn</h4>
+  <p>Most vectors change direction when a matrix transforms them. Some special vectors only get stretched or shrunk, staying on the same line through the origin. These are <strong>eigenvectors</strong>, and the stretch factor is the <strong>eigenvalue</strong>:</p>
+  <div class="eq"><span class="eq-label">Eigenvector equation</span>
+    $$A\mathbf{v} = \lambda\mathbf{v}$$
+    <p class="eq-plain">Applying \(A\) to \(\mathbf{v}\) gives the same vector, just scaled by the number \(\lambda\) (lambda).</p>
+  </div>
+  <p>For example, \( \begin{bmatrix} 2 & 0 \\ 0 & 0.5 \end{bmatrix} \) stretches the x-axis by 2 and squashes the y-axis by half, so its eigenvectors are \([1, 0]\) (eigenvalue 2) and \([0, 1]\) (eigenvalue 0.5). Eigenvectors reveal a matrix's "natural axes". You'll meet them in Phase 2: <strong>PCA</strong> finds the eigenvectors of a dataset's covariance matrix, which are the directions along which the data varies most. A closely related tool, the <strong>singular value decomposition (SVD)</strong>, underlies LoRA fine-tuning in Phase 11.</p>
+
+  <h3 id="derivatives">Derivatives, gradients &amp; how machines learn</h3>
+  <p>This is the idea that makes machine learning <em>learn</em>. Stay with it, because it's simpler than it sounds.</p>
+  <p>A <strong>derivative</strong> answers one question: <em>"If I nudge the input a tiny bit, how much does the output change, and in which direction?"</em> It's the <strong>slope</strong> of a function at a point: the steepness of the tangent line that just touches the curve there.</p>
+
+  <div class="eq"><span class="eq-label">Derivative</span>
+    $$f'(x) = \frac{df}{dx} = \lim_{h \to 0} \frac{f(x + h) - f(x)}{h}$$
+    <dl class="eq-legend">
+      <dt>\( f(x+h) - f(x) \)</dt><dd>how much the output changed ("rise")</dd>
+      <dt>\( h \)</dt><dd>how much we nudged the input ("run")</dd>
+      <dt>\( \lim_{h \to 0} \)</dt><dd>make the nudge infinitely small, so we get the slope <em>exactly at</em> \( x \)</dd>
+    </dl>
+    <p class="eq-plain">Slope = rise over run, measured with a microscopically small step.</p>
+  </div>
+
+  <p>A few derivatives worth recognizing (you'll never compute them by hand; frameworks do it automatically):</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Function \( f(x) \)</th><th>Derivative \( f'(x) \)</th><th>Intuition</th></tr></thead>
+      <tbody>
+        <tr><td>\( c \) (constant)</td><td>\( 0 \)</td><td>A flat line has no slope</td></tr>
+        <tr><td>\( ax \)</td><td>\( a \)</td><td>A straight line has the same slope everywhere</td></tr>
+        <tr><td>\( x^2 \)</td><td>\( 2x \)</td><td>Gets steeper the further you go from 0</td></tr>
+        <tr><td>\( e^x \)</td><td>\( e^x \)</td><td>The only function that is its own slope</td></tr>
+        <tr><td>\( \ln x \)</td><td>\( 1/x \)</td><td>Flattens out as \( x \) grows</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="worked"><div class="w-head">Approximating a derivative with numbers</div><div class="w-body">
+    <p>Take \( f(x) = x^2 \) at \( x = 3 \), and shrink the nudge \( h \):</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>\( h \)</th><th>\( f(3+h) \)</th><th>\( \frac{f(3+h) - f(3)}{h} \)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>16</td><td>7</td></tr>
+        <tr><td>0.1</td><td>9.61</td><td>6.1</td></tr>
+        <tr><td>0.01</td><td>9.0601</td><td>6.01</td></tr>
+        <tr><td>0.001</td><td>9.006001</td><td>6.001</td></tr>
+      </tbody>
+    </table></div>
+    <p>Algebraically, \( \frac{(3+h)^2 - 9}{h} = \frac{6h + h^2}{h} = 6 + h \), which approaches 6 as \( h \to 0 \).</p>
+    <div class="answer">\( f'(3) = 6 \), matching the rule \( f'(x) = 2x \). Near \( x = 3 \), increasing \(x\) by a small amount increases \(f\) by about 6 times that amount. Engineers use this "finite difference" trick to <em>check</em> that automatically computed gradients are correct (gradient checking).</div>
+  </div></div>
+
+  <h4>The rules that build every derivative</h4>
+  <p>You'll never differentiate a neural network by hand, but five rules are enough to follow any derivation in this course. Each is an exact statement about how small changes propagate:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Rule</th><th>Formula</th><th>Example</th></tr></thead>
+    <tbody>
+      <tr><td>Constant multiple</td><td>\( (c\,f)' = c\,f' \)</td><td>\( (5x^2)' = 10x \)</td></tr>
+      <tr><td>Sum</td><td>\( (f + g)' = f' + g' \)</td><td>\( (x^2 + 3x)' = 2x + 3 \)</td></tr>
+      <tr><td>Power</td><td>\( (x^n)' = n\,x^{n-1} \)</td><td>\( (x^3)' = 3x^2 \), \( (1/x)' = -1/x^2 \)</td></tr>
+      <tr><td>Product</td><td>\( (f g)' = f' g + f g' \)</td><td>\( (x\,e^x)' = e^x + x e^x \)</td></tr>
+      <tr><td>Chain</td><td>\( \big(f(g(x))\big)' = f'(g(x))\cdot g'(x) \)</td><td>\( \big((3x+1)^2\big)' = 2(3x+1)\cdot 3 \)</td></tr>
+    </tbody>
+  </table></div>
+  <p>The sum rule is why the loss over a whole dataset (a sum of per-example losses) has a gradient equal to the sum of per-example gradients, which is what makes mini-batch training possible (Phase 1). The chain rule, covered below, is what makes deep networks trainable at all.</p>
+
+  <h4>Where the slope is zero: minima</h4>
+  <p>At the bottom of a valley the tangent line is flat, so the derivative is zero. That gives a recipe for finding minima of simple functions: solve \( f'(x) = 0 \). For \( f(x) = (x - 4)^2 + 1 \), \( f'(x) = 2(x - 4) = 0 \) gives \( x = 4 \). For a neural network with millions of parameters there is no such closed-form solution, so we use the iterative approach of gradient descent instead. A zero derivative can also mean a maximum, or a flat "saddle" region, which is one reason optimizing deep networks is subtle.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📐</span><h4>Derivative Explorer: drag along the curve</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-derivative"></div>
+  </div>
+
+  <h4>From one input to millions: the gradient</h4>
+  <p>Real models have millions or billions of parameters, not one \( x \). A <strong>partial derivative</strong> \( \frac{\partial L}{\partial w_i} \) asks: <em>"if I nudge only parameter \( w_i \), holding all others fixed, how does the output \( L \) change?"</em> Collect all those partial derivatives into one vector and you get the <strong>gradient</strong>:</p>
+  <div class="eq"><span class="eq-label">Gradient</span>
+    $$\nabla L = \left[ \frac{\partial L}{\partial w_1}, \frac{\partial L}{\partial w_2}, \ldots, \frac{\partial L}{\partial w_n} \right]$$
+    <p class="eq-plain">The gradient is an arrow pointing in the direction of steepest uphill. Its length tells you how steep that slope is.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Partial derivatives and a gradient by hand</div><div class="w-body">
+    <p>Let \( f(w, b) = w^2 + 3wb + 2b^2 \). Evaluate the gradient at \( (w, b) = (1, 2) \).</p>
+    <ol class="w-steps">
+      <li><strong>Partial with respect to \(w\):</strong> treat \(b\) as a constant. \( \frac{\partial f}{\partial w} = 2w + 3b \).</li>
+      <li><strong>Partial with respect to \(b\):</strong> treat \(w\) as a constant. \( \frac{\partial f}{\partial b} = 3w + 4b \).</li>
+      <li><strong>Plug in \((1, 2)\):</strong> \( \frac{\partial f}{\partial w} = 2 + 6 = 8 \) and \( \frac{\partial f}{\partial b} = 3 + 8 = 11 \).</li>
+    </ol>
+    <div class="answer">\( \nabla f(1, 2) = [8, 11] \). Increasing \(b\) raises \(f\) faster than increasing \(w\) does. To <em>decrease</em> \(f\) fastest, move in the direction \( -[8, 11] \).</div>
+  </div></div>
+  <details class="deep"><summary>Why the negative gradient is the steepest way down</summary><div class="deep-body">
+    <p>For a tiny step \( \Delta\boldsymbol{\theta} \), the change in a smooth function is approximately the dot product of the gradient with the step: \( \Delta L \approx \nabla L \cdot \Delta\boldsymbol{\theta} \). That's the multi-dimensional version of "change ≈ slope × nudge".</p>
+    <p>Among all steps of a fixed small length, which one decreases \( L \) the most? From Section 0.3's geometric dot product, \( \nabla L \cdot \Delta\boldsymbol{\theta} = \lVert\nabla L\rVert\,\lVert\Delta\boldsymbol{\theta}\rVert\cos\theta \). This is most negative when \( \cos\theta = -1 \), meaning the step points exactly opposite the gradient. So \( -\nabla L \) is the direction of steepest descent, and the gradient's length tells you how fast the loss changes in that direction.</p>
+  </div></details>
+
+  <h4>Gradient descent: the learning algorithm</h4>
+  <p>Now combine everything. In ML we define a <strong>loss function</strong> \( L \) that measures how wrong the model's predictions are (Phase 1). Lower loss means a better model. We want the parameter values at the bottom of the loss "landscape". The gradient points <em>uphill</em>, so we step in the <em>opposite</em> direction, repeatedly:</p>
+
+  <div class="eq"><span class="eq-label">Gradient descent update rule</span>
+    $$\theta_{\text{new}} = \theta_{\text{old}} - \eta \, \nabla L(\theta_{\text{old}})$$
+    <dl class="eq-legend">
+      <dt>\( \theta \)</dt><dd>(theta) all the model's parameters: weights and biases</dd>
+      <dt>\( \nabla L \)</dt><dd>gradient of the loss: which way is uphill</dd>
+      <dt>\( \eta \)</dt><dd>(eta) the <strong>learning rate</strong>: how big a step to take</dd>
+      <dt>\( - \)</dt><dd>minus sign = go <em>downhill</em></dd>
+    </dl>
+    <p class="eq-plain">Look at which way is uphill, take a small step the other way, repeat thousands of times.</p>
+  </div>
+
+  <div class="callout analogy"><span class="callout-title">Analogy: lost in fog on a mountain</span><p>You're on a foggy mountain at night and want to reach the valley. You can't see the valley, but you can feel the slope under your feet. Strategy: feel which way is steepest downhill, take a step, repeat. The <em>learning rate</em> is your stride length. Tiny steps take forever. Giant leaps can jump across the valley onto the opposite slope, and you may end up <em>higher</em> than before. Find out in the demo:</p></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⛰️</span><h4>Gradient Descent Simulator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-gd"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Training a one-parameter model by hand</div><div class="w-body">
+    <p>This is a complete machine-learning training run, small enough to do on paper. We want a model \( \hat{y} = w\,x \) that fits three data points: \( (1, 2), (2, 4), (3, 6) \). (The right answer is obviously \( w = 2 \); the point is to watch gradient descent find it.)</p>
+    <ol class="w-steps">
+      <li><strong>Choose a loss.</strong> Mean squared error: \( L(w) = \frac{1}{3}\sum_{i}(w x_i - y_i)^2 \).</li>
+      <li><strong>Differentiate it.</strong> By the chain rule, each term's derivative is \( 2(w x_i - y_i)\cdot x_i \). So \( L'(w) = \frac{2}{3}\sum_i x_i(w x_i - y_i) \). Since \(y_i = 2x_i\), this simplifies to \( \frac{2}{3}(w - 2)\sum_i x_i^2 = \frac{2}{3}(w-2)\cdot 14 = \frac{28}{3}(w - 2) \approx 9.33(w-2) \).</li>
+      <li><strong>Start</strong> from \( w_0 = 0 \) with learning rate \( \eta = 0.05 \), and apply \( w \leftarrow w - \eta L'(w) \) repeatedly.</li>
+    </ol>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Step</th><th>\( w \)</th><th>Loss \( L(w) \)</th><th>Gradient \( L'(w) \)</th><th>Update \( -\eta L'(w) \)</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>0.000</td><td>18.67</td><td>−18.67</td><td>+0.933</td></tr>
+        <tr><td>1</td><td>0.933</td><td>5.31</td><td>−9.96</td><td>+0.498</td></tr>
+        <tr><td>2</td><td>1.431</td><td>1.51</td><td>−5.31</td><td>+0.265</td></tr>
+        <tr><td>3</td><td>1.697</td><td>0.43</td><td>−2.83</td><td>+0.142</td></tr>
+        <tr><td>4</td><td>1.838</td><td>0.12</td><td>−1.51</td><td>+0.076</td></tr>
+        <tr><td>10</td><td>1.996</td><td>≈ 0.0001</td><td>≈ −0.03</td><td>≈ +0.002</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">Each step closes about 47% of the remaining gap to \( w = 2 \), because \( 1 - \eta \cdot 9.33 \approx 0.53 \). Steps shrink automatically as the slope flattens. Try \( \eta = 0.25 \): now \( 1 - 0.25 \cdot 9.33 \approx -1.33 \), so each step overshoots and the error grows by a third each time. That's divergence, the same behavior you saw in the simulator. Gradient descent converges on this problem only when \( \eta < 2/9.33 \approx 0.21 \).</div>
+  </div></div>
+
+  <h4>The chain rule: the heart of backpropagation</h4>
+  <p>A neural network is a chain of functions: input → layer 1 → layer 2 → … → loss. To know how a weight deep inside layer 1 affects the final loss, we use the <strong>chain rule</strong>: multiply the local slopes along the path.</p>
+  <div class="eq"><span class="eq-label">Chain rule</span>
+    $$\text{if } y = f(g(x)) \text{ then } \frac{dy}{dx} = \frac{dy}{dg} \cdot \frac{dg}{dx}$$
+    <p class="eq-plain">If turning knob A by 1 moves gear B by 3, and moving gear B by 1 moves the needle by 2, then turning knob A by 1 moves the needle by 3 × 2 = 6.</p>
+  </div>
+  <p><strong>Backpropagation</strong> (Phase 3) is just the chain rule applied efficiently, layer by layer, from the loss back to the input. Frameworks like PyTorch do this automatically (<em>autograd</em>). You call <code>loss.backward()</code> and every parameter receives its gradient.</p>
+
+  <div class="worked"><div class="w-head">The chain rule through a tiny computation graph</div><div class="w-body">
+    <p>A one-neuron "network" computes \( z = w x + b \), then \( \hat{y} = z^2 \), then the loss \( L = (\hat{y} - y)^2 \). Take \( x = 2,\ w = 1,\ b = 1,\ y = 5 \). How does the loss change with \(w\)?</p>
+    <ol class="w-steps">
+      <li><strong>Forward pass</strong> (compute and remember each intermediate value): \( z = 1\cdot2 + 1 = 3 \); \( \hat{y} = 9 \); \( L = (9 - 5)^2 = 16 \).</li>
+      <li><strong>Local derivatives</strong> of each step: \( \frac{\partial L}{\partial \hat{y}} = 2(\hat{y} - y) = 8 \); \( \frac{\partial \hat{y}}{\partial z} = 2z = 6 \); \( \frac{\partial z}{\partial w} = x = 2 \); \( \frac{\partial z}{\partial b} = 1 \).</li>
+      <li><strong>Backward pass</strong> (multiply along the path, starting from the loss): \( \frac{\partial L}{\partial z} = 8 \times 6 = 48 \). Then \( \frac{\partial L}{\partial w} = 48 \times 2 = 96 \) and \( \frac{\partial L}{\partial b} = 48 \times 1 = 48 \).</li>
+      <li><strong>Update</strong> with \( \eta = 0.001 \): \( w \to 1 - 0.096 = 0.904 \) and \( b \to 1 - 0.048 = 0.952 \). Re-running the forward pass gives \( z = 2.76 \), \( \hat{y} \approx 7.62 \), \( L \approx 6.9 \): the loss dropped from 16.</li>
+    </ol>
+    <div class="answer">Notice that \( \frac{\partial L}{\partial z} = 48 \) was computed once and reused for both \(w\) and \(b\). Reusing these shared intermediate gradients is the entire efficiency trick of backpropagation: one backward pass costs about the same as one forward pass, no matter how many parameters there are.</div>
+  </div></div>
+  <pre data-lang="python" data-title="autograd.py — PyTorch does the same computation for you"><code>import torch
+x, y = torch.tensor(2.0), torch.tensor(5.0)
+w = torch.tensor(1.0, requires_grad=True)
+b = torch.tensor(1.0, requires_grad=True)
+
+loss = ((w * x + b) ** 2 - y) ** 2   # forward pass builds a graph
+loss.backward()                       # backward pass applies the chain rule
+print(loss.item(), w.grad.item(), b.grad.item())   # 16.0 96.0 48.0</code></pre>
+
+  <h3 id="probability">Probability &amp; statistics</h3>
+  <p>ML models don't deal in certainties. A spam filter says "97% likely spam". An LLM picks its next word from a probability distribution over about 100,000 possible tokens. Probability is the language of uncertainty, and every model speaks it.</p>
+
+  <h4>The basics</h4>
+  <ul>
+    <li><strong>Probability</strong> \( P(A) \in [0, 1] \): how likely event \( A \) is. All outcomes of an experiment sum to 1.</li>
+    <li><strong>Random variable</strong>: a quantity whose value depends on chance (a dice roll, tomorrow's temperature, the next token).</li>
+    <li><strong>Distribution</strong>: the full description of which values are possible and how likely each is.</li>
+  </ul>
+
+  <h4>The rules of probability</h4>
+  <p>All of probability theory rests on a handful of rules. Let \(A\) and \(B\) be events (things that may or may not happen).</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Rule</th><th>Formula</th><th>In words</th></tr></thead>
+    <tbody>
+      <tr><td>Complement</td><td>\( P(\text{not } A) = 1 - P(A) \)</td><td>Something either happens or it doesn't</td></tr>
+      <tr><td>Sum rule</td><td>\( P(A \text{ or } B) = P(A) + P(B) - P(A \text{ and } B) \)</td><td>Add, but don't double-count the overlap</td></tr>
+      <tr><td>Product rule</td><td>\( P(A \text{ and } B) = P(A \mid B)\,P(B) \)</td><td>For both to happen, B happens, then A happens given B</td></tr>
+      <tr><td>Independence</td><td>\( P(A \text{ and } B) = P(A)\,P(B) \)</td><td>Holds only if knowing B tells you nothing about A</td></tr>
+      <tr><td>Total probability</td><td>\( P(B) = P(B \mid A)P(A) + P(B \mid \text{not } A)P(\text{not } A) \)</td><td>Split by cases and add them up</td></tr>
+    </tbody>
+  </table></div>
+  <p>The conditional probability is defined from the product rule: \( P(A \mid B) = P(A \text{ and } B) / P(B) \). It means "restrict attention to the cases where B happened, and ask how often A also happened in them".</p>
+
+  <div class="worked"><div class="w-head">Joint, marginal and conditional probabilities from a table</div><div class="w-body">
+    <p>1,000 emails were labeled. The table counts them by whether they're spam and whether they contain the word "winner":</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>contains "winner"</th><th>no "winner"</th><th>total</th></tr></thead>
+      <tbody>
+        <tr><td><strong>spam</strong></td><td>80</td><td>120</td><td>200</td></tr>
+        <tr><td><strong>not spam</strong></td><td>20</td><td>780</td><td>800</td></tr>
+        <tr><td><strong>total</strong></td><td>100</td><td>900</td><td>1000</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><strong>Joint:</strong> \( P(\text{spam and winner}) = 80/1000 = 0.08 \).</li>
+      <li><strong>Marginals</strong> (the row and column totals): \( P(\text{spam}) = 0.2 \) and \( P(\text{winner}) = 0.1 \).</li>
+      <li><strong>Conditional:</strong> \( P(\text{spam} \mid \text{winner}) = 80/100 = 0.8 \). Among emails containing "winner", 80% are spam.</li>
+      <li><strong>The reverse conditional</strong> is different: \( P(\text{winner} \mid \text{spam}) = 80/200 = 0.4 \).</li>
+      <li><strong>Independence check:</strong> \( P(\text{spam})\,P(\text{winner}) = 0.02 \neq 0.08 \), so the word and spam are strongly dependent, which is exactly what makes the word a useful feature.</li>
+    </ol>
+    <div class="answer">Confusing \( P(A \mid B) \) with \( P(B \mid A) \) is one of the most common reasoning errors in statistics. Bayes' rule, below, is the precise way to convert between them.</div>
+  </div></div>
+
+  <h4>Random variables and expected value</h4>
+  <p>A <strong>random variable</strong> \(X\) is discrete if it takes countable values (a die roll, a token ID, a class label) and continuous if it takes values on a range (a height, a latency). Its <strong>expected value</strong> is the probability-weighted average of its outcomes, the value you'd get on average over many repetitions:</p>
+  <div class="eq"><span class="eq-label">Expected value</span>
+    $$\mathbb{E}[X] = \sum_{x} x\,P(X = x) \qquad \text{(discrete)}$$
+    <p class="eq-plain">For a fair die: \( (1+2+3+4+5+6)/6 = 3.5 \). You'll never roll a 3.5, but it's the long-run average. A model's "expected loss" is the average loss over the data distribution, which is what training minimizes.</p>
+  </div>
+
+  <h4>Distributions you'll meet constantly</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Distribution</th><th>Describes</th><th>Parameters</th><th>Where in ML</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Bernoulli</strong></td><td>One yes/no trial</td><td>\( p \) = P(yes)</td><td>Binary classification output (spam or not)</td></tr>
+      <tr><td><strong>Binomial</strong></td><td>Number of yes outcomes in \(n\) independent trials</td><td>\( n, p \)</td><td>How many of 200 eval cases pass (Phase 12's eval noise)</td></tr>
+      <tr><td><strong>Categorical</strong></td><td>One draw from \(K\) options</td><td>\( p_1, \dots, p_K \) summing to 1</td><td>Multi-class output; an LLM's next-token choice</td></tr>
+      <tr><td><strong>Uniform</strong></td><td>All values in a range equally likely</td><td>\( a, b \)</td><td>Random initialization, random search</td></tr>
+      <tr><td><strong>Normal (Gaussian)</strong></td><td>Symmetric bell-shaped variation around a mean</td><td>\( \mu, \sigma \)</td><td>Noise, measurement error, weight initialization, diffusion models</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="eq"><span class="eq-label">Mean, variance &amp; standard deviation</span>
+    $$\mu = \frac{1}{n}\sum_{i=1}^{n} x_i \qquad \sigma^2 = \frac{1}{n}\sum_{i=1}^{n} (x_i - \mu)^2 \qquad \sigma = \sqrt{\sigma^2}$$
+    <dl class="eq-legend">
+      <dt>\( \mu \)</dt><dd>(mu) the <strong>mean</strong>: the average, or "center of mass" of the data</dd>
+      <dt>\( \sigma^2 \)</dt><dd>(sigma squared) the <strong>variance</strong>: the average squared distance from the mean</dd>
+      <dt>\( \sigma \)</dt><dd>the <strong>standard deviation</strong>: the typical distance from the mean, in the original units</dd>
+    </dl>
+    <p class="eq-plain">The mean tells you where the data is centered; the standard deviation tells you how spread out it is.</p>
+  </div>
+
+  <p>The most famous distribution is the <strong>normal (Gaussian) distribution</strong>, the bell curve. Heights, measurement errors and the initial weights of neural networks are often modeled with it. It's fully described by just \( \mu \) and \( \sigma \):</p>
+  <div class="eq"><span class="eq-label">Normal distribution</span>
+    $$\mathcal{N}(x \mid \mu, \sigma) = \frac{1}{\sigma\sqrt{2\pi}} \, e^{-\frac{(x-\mu)^2}{2\sigma^2}}$$
+    <p class="eq-plain">A bell centered at μ whose width is set by σ. Don't memorize the formula; remember the shape and the 68–95–99.7 rule.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔔</span><h4>Normal Distribution Explorer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-normal"></div>
+  </div>
+
+  <h4>Sample versus population</h4>
+  <p>The formulas above treat the data as the entire population. When your data is a <em>sample</em> from a larger population and you estimate the population's variance from it, divide by \( n - 1 \) instead of \( n \) ("Bessel's correction"). The sample mean sits slightly closer to the sample's own points than the true mean does, so dividing by \( n \) systematically underestimates the spread. Libraries disagree on the default: <code>np.std</code> divides by \(n\) (<code>ddof=0</code>), while Pandas' <code>Series.std</code> divides by \(n-1\) (<code>ddof=1</code>). For large datasets the difference is negligible.</p>
+
+  <h4>Two laws that make statistics work</h4>
+  <p>The <strong>law of large numbers</strong> says that the average of many independent samples converges to the expected value. That's why more data gives more reliable estimates, and why evaluating a model on 1,000 test cases is far more trustworthy than on 20.</p>
+  <p>The <strong>central limit theorem</strong> says that the average (or sum) of many independent random quantities is approximately normally distributed, <em>whatever</em> the shape of the individual quantities. That's why bell curves appear everywhere in nature (a person's height is the sum of many small genetic and environmental effects) and why we can attach confidence intervals to averages. The uncertainty of a sample mean shrinks like \( \sigma / \sqrt{n} \): to halve your uncertainty you need four times as much data.</p>
+
+  <h4>Conditional probability &amp; Bayes' rule</h4>
+  <p><strong>Conditional probability</strong> \( P(A \mid B) \) reads as "the probability of A <em>given that</em> B happened". Classifiers compute exactly this: \( P(\text{spam} \mid \text{email words}) \). An LLM computes \( P(\text{next token} \mid \text{all previous tokens}) \).</p>
+  <p><strong>Bayes' rule</strong> lets you flip a conditional around, from what you can measure to what you want to know:</p>
+  <div class="eq"><span class="eq-label">Bayes' rule</span>
+    $$P(A \mid B) = \frac{P(B \mid A)\,P(A)}{P(B)}$$
+    <dl class="eq-legend">
+      <dt>\( P(A) \)</dt><dd><strong>prior</strong>: what you believed before seeing evidence</dd>
+      <dt>\( P(B \mid A) \)</dt><dd><strong>likelihood</strong>: how likely the evidence is if A is true</dd>
+      <dt>\( P(A \mid B) \)</dt><dd><strong>posterior</strong>: your updated belief after seeing the evidence</dd>
+    </dl>
+    <p class="eq-plain">Start with a belief, look at the evidence, update the belief.</p>
+  </div>
+  <p>The classic example trips up even doctors. A disease affects 1% of people. A test catches 90% of sick people but also gives false alarms for 9% of healthy people. You test positive. What's the chance you're actually sick? Most people guess about 90%. Find the real answer below:</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🩺</span><h4>Bayes' Rule: the Medical Test Paradox</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-bayes"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Solving the medical test paradox with Bayes' rule</div><div class="w-body">
+    <p>Disease prevalence is 1%, the test detects 90% of sick people (sensitivity), and it falsely flags 9% of healthy people (false positive rate). You test positive.</p>
+    <ol class="w-steps">
+      <li><strong>Prior:</strong> \( P(\text{sick}) = 0.01 \), so \( P(\text{healthy}) = 0.99 \).</li>
+      <li><strong>Likelihoods:</strong> \( P(+ \mid \text{sick}) = 0.90 \) and \( P(+ \mid \text{healthy}) = 0.09 \).</li>
+      <li><strong>Evidence</strong> (total probability of a positive test): \( P(+) = 0.90 \times 0.01 + 0.09 \times 0.99 = 0.009 + 0.0891 = 0.0981 \).</li>
+      <li><strong>Posterior:</strong> \( P(\text{sick} \mid +) = \dfrac{0.009}{0.0981} \approx 0.092 \).</li>
+    </ol>
+    <p>The same result with counts, which most people find more intuitive: out of 10,000 people, 100 are sick and 90 of them test positive. Of the 9,900 healthy people, 891 also test positive. So 90 of the 981 positives are actually sick: about 9.2%.</p>
+    <div class="answer">A positive result raises the probability from 1% to about 9%, a ninefold increase, but you're still far more likely to be healthy than sick. The rare base rate dominates.</div>
+  </div></div>
+
+  <div class="callout key"><span class="callout-title">Why this matters for ML</span><p>When positives are rare (fraud, disease, defects), even a "90% accurate" model produces mostly false alarms. This is the <strong>base-rate fallacy</strong>, and it's why Phase 1 introduces precision and recall instead of plain accuracy.</p></div>
+
+  <h4>Likelihood and maximum likelihood estimation</h4>
+  <p>So far we've asked "given the model's parameters, how probable is this data?" Machine learning turns that question around: <em>"given this data, which parameters make it most probable?"</em> Viewed as a function of the parameters, the probability of the observed data is called the <strong>likelihood</strong>, and choosing the parameters that maximize it is <strong>maximum likelihood estimation (MLE)</strong>. It is the principle behind most loss functions you'll meet.</p>
+  <div class="worked"><div class="w-head">Estimating a coin's bias by maximum likelihood</div><div class="w-body">
+    <p>You flip a coin 10 times and see 7 heads. What is the most plausible probability of heads, \( p \)?</p>
+    <ol class="w-steps">
+      <li><strong>Likelihood:</strong> assuming independent flips, \( \mathcal{L}(p) = p^7 (1-p)^3 \).</li>
+      <li><strong>Take the log</strong> (it turns the product into a sum and has its maximum at the same \(p\)): \( \log\mathcal{L}(p) = 7\log p + 3\log(1-p) \).</li>
+      <li><strong>Set the derivative to zero:</strong> \( \frac{7}{p} - \frac{3}{1-p} = 0 \Rightarrow 7(1-p) = 3p \Rightarrow p = 0.7 \).</li>
+    </ol>
+    <div class="answer">The maximum likelihood estimate is \( \hat{p} = 7/10 = 0.7 \), the observed frequency, as intuition suggests. In ML we usually <em>minimize the negative log-likelihood</em> instead of maximizing the likelihood. For classifiers, that negative log-likelihood is exactly the <strong>cross-entropy loss</strong> (Phase 1). For regression with normally distributed noise, it reduces to <strong>mean squared error</strong>. Loss functions aren't arbitrary: they come from this principle.</div>
+  </div></div>
+
+  <h3 id="softmax">Exponentials, logarithms &amp; softmax</h3>
+  <p>Two last tools and then we bring it all together.</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📈</span>Exponential \( e^x \)</h5><p>Always <strong>positive</strong>, and it grows explosively: \( e^0 = 1 \), \( e^2 \approx 7.4 \), \( e^5 \approx 148 \). It turns any number, even a negative one, into a positive one while exaggerating differences. That makes it perfect for turning scores into probabilities.</p></div>
+    <div class="card"><h5><span class="ico">📉</span>Logarithm \( \ln x \)</h5><p>The inverse of \( e^x \). Its superpower is turning <strong>products into sums</strong>: \( \ln(ab) = \ln a + \ln b \). Multiplying thousands of tiny probabilities underflows to 0 on a computer; adding their logs doesn't. That's why losses are written with logs ("log-likelihood", "cross-entropy").</p></div>
+  </div>
+
+  <p>A classifier or an LLM's final layer outputs raw scores called <strong>logits</strong>, which can be any real numbers, like [2.0, 1.0, 0.1]. We need probabilities: all positive and summing to 1. <strong>Softmax</strong> does exactly that:</p>
+
+  <div class="eq"><span class="eq-label">Softmax with temperature</span>
+    $$\text{softmax}(z_i) = \frac{e^{z_i / T}}{\sum_{j=1}^{K} e^{z_j / T}}$$
+    <dl class="eq-legend">
+      <dt>\( z_i \)</dt><dd>the raw score (logit) for option \( i \)</dd>
+      <dt>\( e^{z_i/T} \)</dt><dd>exponentiate: make it positive and amplify differences</dd>
+      <dt>\( \sum_j \)</dt><dd>divide by the total, so everything sums to 1</dd>
+      <dt>\( T \)</dt><dd><strong>temperature</strong>: T &lt; 1 sharpens (more confident), T &gt; 1 flattens (more random)</dd>
+    </dl>
+    <p class="eq-plain">Turn a list of arbitrary scores into a probability distribution, where higher scores get much more of the probability.</p>
+  </div>
+
+  <h4>Rules of exponents and logarithms</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Exponentials</th><th>Logarithms (natural log, base \(e\))</th></tr></thead>
+    <tbody>
+      <tr><td>\( e^{a} e^{b} = e^{a+b} \)</td><td>\( \ln(ab) = \ln a + \ln b \)</td></tr>
+      <tr><td>\( e^{a} / e^{b} = e^{a-b} \)</td><td>\( \ln(a/b) = \ln a - \ln b \)</td></tr>
+      <tr><td>\( (e^{a})^{k} = e^{ka} \)</td><td>\( \ln(a^k) = k\ln a \)</td></tr>
+      <tr><td>\( e^{0} = 1 \)</td><td>\( \ln 1 = 0 \), and \( \ln x \to -\infty \) as \( x \to 0 \)</td></tr>
+      <tr><td>\( e^{\ln x} = x \)</td><td>\( \ln(e^{x}) = x \)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Why logs are indispensable in practice: the probability a language model assigns to a 1,000-token passage is the product of 1,000 per-token probabilities, each perhaps around 0.1. That's \( 10^{-1000} \), far below the smallest number a 64-bit float can represent (about \( 10^{-308} \)), so the product underflows to exactly 0. Its log, \( 1000 \times \ln 0.1 \approx -2303 \), is a perfectly ordinary number. Models therefore work with <strong>log-probabilities</strong> throughout.</p>
+
+  <div class="worked"><div class="w-head">Computing softmax by hand</div><div class="w-body">
+    <p>Logits for three candidate next words: \( z = [2.0,\ 1.0,\ 0.1] \).</p>
+    <ol class="w-steps">
+      <li><strong>Exponentiate:</strong> \( e^{2.0} = 7.389 \), \( e^{1.0} = 2.718 \), \( e^{0.1} = 1.105 \).</li>
+      <li><strong>Sum:</strong> \( 7.389 + 2.718 + 1.105 = 11.212 \).</li>
+      <li><strong>Divide:</strong> \( [0.659,\ 0.242,\ 0.099] \), which sums to 1.</li>
+      <li><strong>With temperature \(T = 0.5\)</strong> (divide the logits by 0.5 first): \( z/T = [4, 2, 0.2] \), giving \( [0.864,\ 0.117,\ 0.019] \). It's much sharper.</li>
+      <li><strong>With \(T = 2\):</strong> \( z/T = [1, 0.5, 0.05] \), giving \( [0.502,\ 0.304,\ 0.194] \). It's much flatter.</li>
+    </ol>
+    <div class="answer">A gap of 1.0 between logits means the higher one gets \( e^{1} \approx 2.7 \) times the probability. Softmax only cares about <em>differences</em> between logits: adding the same constant to all of them changes nothing.</div>
+  </div></div>
+
+  <details class="deep"><summary>Numerical stability: the log-sum-exp trick</summary><div class="deep-body">
+    <p>Computing softmax naively fails for large logits: \( e^{1000} \) overflows to infinity, and infinity divided by infinity is <code>nan</code>. Because softmax is unchanged by subtracting a constant from every logit, implementations subtract the maximum logit first:</p>
+    $$\text{softmax}(z)_i = \frac{e^{z_i - m}}{\sum_j e^{z_j - m}}, \qquad m = \max_j z_j$$
+    <p>Now the largest exponent is \( e^0 = 1 \) and nothing can overflow. The same idea computes the log of a sum of exponentials safely: \( \log\sum_j e^{z_j} = m + \log\sum_j e^{z_j - m} \). Every deep learning framework does this internally, which is one reason you should use built-in functions like <code>torch.nn.functional.cross_entropy</code> (which takes raw logits) instead of composing softmax and log yourself.</p>
+    <pre data-lang="python" data-title="stable_softmax.py"><code>def softmax(z, T=1.0):
+    z = np.asarray(z, dtype=float) / T
+    e = np.exp(z - z.max())        # shift for stability
+    return e / e.sum()
+
+softmax([2.0, 1.0, 0.1])          # array([0.659, 0.242, 0.099])
+softmax([1000, 999, 998])         # works: array([0.665, 0.245, 0.090])</code></pre>
+  </div></details>
+
+  <h4>The sigmoid: softmax for two classes</h4>
+  <p>For a yes/no prediction you only need one score \(z\). The <strong>sigmoid</strong> (logistic) function squashes any real number into the range (0, 1):</p>
+  <div class="eq"><span class="eq-label">Sigmoid</span>
+    $$\sigma(z) = \frac{1}{1 + e^{-z}}, \qquad \sigma(0) = 0.5,\quad \sigma(z) \to 1 \text{ as } z \to \infty,\quad \sigma(z) \to 0 \text{ as } z \to -\infty$$
+    <p class="eq-plain">It's exactly a two-class softmax with logits \([z, 0]\). Logistic regression (Phase 2) is a linear model followed by a sigmoid.</p>
+  </div>
+
+  <h4>Information, entropy and cross-entropy</h4>
+  <p>One more idea connects probability to the loss functions of Phase 1. The <strong>surprise</strong> of an event with probability \(p\) is \( -\log p \): a certain event (p = 1) carries no surprise, and a rare one carries a lot. The <strong>entropy</strong> of a distribution is its average surprise, a measure of how uncertain it is. <strong>Cross-entropy</strong> measures the average surprise when outcomes follow the true distribution \(p\) but you predicted with distribution \(q\):</p>
+  <div class="eq"><span class="eq-label">Entropy and cross-entropy</span>
+    $$H(p) = -\sum_i p_i \log p_i \qquad\qquad H(p, q) = -\sum_i p_i \log q_i$$
+    <dl class="eq-legend">
+      <dt>\( p \)</dt><dd>the true distribution (for a labeled example, 1 for the correct class and 0 elsewhere)</dd>
+      <dt>\( q \)</dt><dd>the model's predicted distribution, usually the output of softmax</dd>
+    </dl>
+    <p class="eq-plain">When the true distribution puts all its weight on one correct class \(c\), cross-entropy reduces to \( -\log q_c \): the negative log of the probability the model gave the right answer. Predict 0.9 for the right answer and the loss is 0.105; predict 0.01 and it's 4.6.</p>
+  </div>
+  <p>Cross-entropy is never smaller than the entropy, and the gap between them, \( H(p, q) - H(p) \), is the <strong>Kullback–Leibler (KL) divergence</strong>, a measure of how far \(q\) is from \(p\). You'll meet KL divergence again in VAEs (Phase 3) and in RLHF (Phase 6), where it keeps a fine-tuned model from drifting too far from the original.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🌡️</span><h4>Softmax &amp; Temperature: predict the next word</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-softmax"></div>
+  </div>
+
+  <div class="callout key"><span class="callout-title">You just learned what the "temperature" API parameter does</span><p>Many LLM APIs expose a <code>temperature</code> setting that applies exactly this scaling before sampling the next token. Near 0, the model almost always picks the highest-probability token, which suits code and data extraction; around 1, it samples from the natural distribution, which suits creative writing. (Some newer models, including current Claude models, no longer accept sampling parameters and steer output in other ways; Phases 5 and 7 cover this.) Either way, you now understand the core mechanism.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 0.3</span>
+    <ol>
+      <li>For \( \mathbf{a} = (1, 2, 2) \) and \( \mathbf{b} = (2, 0, 1) \), compute \( \mathbf{a}\cdot\mathbf{b} \), \( \lVert\mathbf{a}\rVert \), \( \lVert\mathbf{b}\rVert \) and the cosine similarity.</li>
+      <li>For \( f(x) = 3x^2 - 2x \), find \( f'(2) \). For \( g(x, y) = x^2 y + y^3 \), find \( \nabla g \) at \( (1, 2) \).</li>
+      <li>Minimize \( L(w) = (w - 3)^2 \) by gradient descent from \( w = 0 \) with learning rate 0.1. What is \( w \) after one step, and after two?</li>
+      <li>Use the chain rule to find \( dy/dx \) for \( y = (3x + 1)^2 \) at \( x = 1 \).</li>
+      <li>A disease affects 2% of people. A test detects 90% of cases and gives a false positive for 5% of healthy people. If you test positive, what is the probability that you have the disease?</li>
+      <li>Compute softmax of \( (2, 1, 0) \), then of the same scores divided by a temperature of 2. What does the temperature do?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \mathbf{a}\cdot\mathbf{b} = 2 + 0 + 2 = 4 \); \( \lVert\mathbf{a}\rVert = \sqrt{9} = 3 \); \( \lVert\mathbf{b}\rVert = \sqrt{5} \approx 2.236 \); cosine \( = 4/(3 \times 2.236) \approx 0.596 \).</p>
+      <p><b>2.</b> \( f'(x) = 6x - 2 \), so \( f'(2) = 10 \). \( \partial g/\partial x = 2xy = 4 \) and \( \partial g/\partial y = x^2 + 3y^2 = 13 \), so \( \nabla g(1, 2) = (4, 13) \).</p>
+      <p><b>3.</b> \( L'(w) = 2(w - 3) \). Step 1: \( w = 0 - 0.1 \times (-6) = 0.6 \). Step 2: \( w = 0.6 - 0.1 \times (-4.8) = 1.08 \). Each step closes 20% of the remaining gap to 3.</p>
+      <p><b>4.</b> \( dy/dx = 2(3x + 1) \times 3 \); at \( x = 1 \): \( 2 \times 4 \times 3 = 24 \).</p>
+      <p><b>5.</b> \( P(+) = 0.02 \times 0.9 + 0.98 \times 0.05 = 0.018 + 0.049 = 0.067 \). \( P(D \mid +) = 0.018/0.067 \approx 0.27 \). Only about 27%, because healthy people vastly outnumber sick ones, so false positives dominate.</p>
+      <p><b>6.</b> \( (0.665, 0.245, 0.090) \). With temperature 2 the scores become \( (1, 0.5, 0) \) and softmax gives \( (0.506, 0.307, 0.186) \). A higher temperature flattens the distribution; a lower one sharpens it. This is exactly the temperature setting when sampling from an LLM (Phase 5).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Just-enough math">
+    <div class="q" data-answer="1">
+      <div class="q-text">Two embedding vectors have cosine similarity ≈ 0.98. What does that suggest?</div>
+      <div class="q-opts">
+        <button class="q-opt">The two texts are about unrelated topics</button>
+        <button class="q-opt">The two texts have very similar meaning</button>
+        <button class="q-opt">The texts have the same length</button>
+        <button class="q-opt">The vectors have the same magnitude</button>
+      </div>
+      <div class="q-explain"><b>Very similar meaning.</b> Cosine similarity ignores length and measures direction only. Close to 1 means the arrows point the same way, and for embeddings that means similar meaning. This is the basis of semantic search.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What shape is the result of multiplying a \( (32 \times 768) \) matrix by a \( (768 \times 10) \) matrix?</div>
+      <div class="q-opts">
+        <button class="q-opt">(768 × 768)</button>
+        <button class="q-opt">(10 × 32)</button>
+        <button class="q-opt">It's invalid: shapes don't match</button>
+        <button class="q-opt">(32 × 10)</button>
+      </div>
+      <div class="q-explain"><b>(32 × 10).</b> The inner dimensions (768) match and disappear; the outer ones remain. This is a classifier layer mapping 32 inputs' 768-dim features to 10 class scores.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">During training, the loss starts bouncing around and grows larger with every step. What is the most likely cause?</div>
+      <div class="q-opts">
+        <button class="q-opt">The learning rate is too small</button>
+        <button class="q-opt">The gradient is always zero</button>
+        <button class="q-opt">The learning rate is too large, so steps overshoot the minimum</button>
+        <button class="q-opt">The model has too few parameters</button>
+      </div>
+      <div class="q-explain"><b>The learning rate is too large.</b> Each step leaps over the valley and lands higher up on the other side, so the loss diverges. You can reproduce this in the gradient descent simulator with η above 1.0.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What happens to softmax probabilities as temperature T approaches 0?</div>
+      <div class="q-opts">
+        <button class="q-opt">The highest-scoring option gets almost 100% of the probability</button>
+        <button class="q-opt">All options become equally likely</button>
+        <button class="q-opt">Probabilities no longer sum to 1</button>
+        <button class="q-opt">The lowest-scoring option wins</button>
+      </div>
+      <div class="q-explain"><b>The top option takes nearly everything.</b> Dividing logits by a tiny T magnifies the gaps between them enormously before exponentiating. The output becomes "greedy" and deterministic. High T does the opposite and flattens toward uniform.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<!-- RECAP                                                           -->
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Using <code>collections.Counter</code>, count the words in <code>"to be or not to be"</code>. What does <code>most_common(2)</code> return?</li>
+      <li><span class="lvl e">warm-up</span><code>X</code> has shape <code>(4, 3)</code>, <code>w</code> has shape <code>(3,)</code> and <code>b</code> is a scalar. What is the shape of <code>X @ w + b</code>, and what does each element represent?</li>
+      <li><span class="lvl m">core</span>Standardize the column \( (2, 4, 6, 8) \) using the population standard deviation (NumPy's default). Then write the one-line NumPy expression that standardizes every column of a matrix <code>X</code> at once.</li>
+      <li><span class="lvl m">core</span>For \( L(w_1, w_2) = (w_1 + 2w_2 - 4)^2 \), compute the gradient at \( (0, 0) \), take one gradient-descent step with learning rate 0.05, and compare the loss before and after.</li>
+      <li><span class="lvl m">core</span>30% of emails are spam. The word "free" appears in 40% of spam and 5% of legitimate emails. What is \( P(\text{spam} \mid \text{"free"}) \)?</li>
+      <li><span class="lvl h">challenge</span>Computing softmax of \( (1000, 1001, 1002) \) with <code>np.exp</code> directly returns <code>nan</code>. Explain why, show the standard fix, and compute the result. Then compute \( \log \text{softmax} \) of the largest score without ever forming a large exponential.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> <code>Counter({'to': 2, 'be': 2, 'or': 1, 'not': 1})</code>; <code>most_common(2)</code> returns <code>[('to', 2), ('be', 2)]</code> (ties keep first-seen order).</p>
+      <p><b>2.</b> <code>(4,)</code>: one prediction per row. Each element is \( \mathbf{x}_i \cdot \mathbf{w} + b \), a linear model applied to example \( i \), with <code>b</code> broadcast to every row.</p>
+      <p><b>3.</b> Mean 5, standard deviation \( \sqrt{5} \approx 2.236 \); result \( (-1.342, -0.447, 0.447, 1.342) \). For a whole matrix: <code>(X - X.mean(axis=0)) / X.std(axis=0)</code>, which broadcasts the per-column statistics over all rows.</p>
+      <p><b>4.</b> Let \( e = w_1 + 2w_2 - 4 \). Then \( \partial L/\partial w_1 = 2e \) and \( \partial L/\partial w_2 = 4e \). At \( (0, 0) \), \( e = -4 \), so \( \nabla L = (-8, -16) \). The step gives \( (0.4, 0.8) \); the loss falls from 16 to \( (0.4 + 1.6 - 4)^2 = 4 \). Note that \( w_2 \) moved twice as far, because the loss is twice as sensitive to it.</p>
+      <p><b>5.</b> \( P(\text{free}) = 0.3 \times 0.4 + 0.7 \times 0.05 = 0.155 \); \( P(\text{spam} \mid \text{free}) = 0.12/0.155 \approx 0.774 \). This is exactly the calculation a Naive Bayes classifier makes for every word (Phase 2).</p>
+      <p><b>6.</b> \( e^{1000} \) overflows <code>float64</code> (whose maximum is about \( 1.8\times10^{308} \)) to infinity, and \( \infty/\infty \) is <code>nan</code>. Softmax is unchanged by subtracting a constant from every score, so subtract the maximum: \( (-2, -1, 0) \) gives \( (0.090, 0.245, 0.665) \). For the log-probability, use the log-sum-exp identity: \( \log\text{softmax}(z)_3 = z_3 - \max z - \log\sum_j e^{z_j - \max z} = 0 - \log(e^{-2} + e^{-1} + 1) \approx -0.408 \). Every deep-learning library computes cross-entropy this way.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Fluent Python</span><span class="rl-meta">Luciano Ramalho · 2nd ed., O'Reilly, 2022</span><span class="rl-why">The best book for an experienced programmer who wants to write idiomatic Python: data model, iterators, generators, decorators, async.</span></li>
+    <li><span class="rl-title">Python for Data Analysis</span><span class="rl-meta">Wes McKinney · 3rd ed., O'Reilly, 2022 (free online)</span><span class="rl-why">NumPy and Pandas from the author of Pandas, with many worked examples.</span></li>
+    <li><span class="rl-title">Mathematics for Machine Learning</span><span class="rl-meta">Deisenroth, Faisal &amp; Ong · Cambridge University Press, 2020 (free PDF)</span><span class="rl-why">Linear algebra, calculus and probability exactly as machine learning uses them; read Chapters 2, 5 and 6 next.</span></li>
+    <li><span class="rl-title">Essence of Linear Algebra · Essence of Calculus</span><span class="rl-meta">3Blue1Brown · video series</span><span class="rl-why">Geometric intuition for vectors, matrices, derivatives and the chain rule, beautifully animated.</span></li>
+    <li><span class="rl-title">The Python Tutorial</span><span class="rl-meta">docs.python.org</span><span class="rl-why">The official, concise reference for the language features in Section 0.1.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Tap a card to flip it. If you can explain each one in your own words, you're ready for Phase 1.</p></div>
+  </div>
+
+  <div class="flashcards">
+    <div class="flash" data-front="Virtual environment">An isolated folder with its own Python interpreter link and packages, so each project gets its own dependency versions. Python's answer to a per-project classpath.</div>
+    <div class="flash" data-front="Comprehension">Compact syntax <code>[expr for x in xs if cond]</code> that maps and filters in one line. Python's replacement for most Java stream pipelines.</div>
+    <div class="flash" data-front="Pydantic">A runtime data-validation library: parse JSON into typed models, coerce types, generate JSON Schema. Central to structured LLM output.</div>
+    <div class="flash" data-front="async / await">Single-threaded concurrency for I/O. <code>await</code> pauses one coroutine so the event loop can run others. Great for parallel API calls.</div>
+    <div class="flash" data-front="Vectorization">Running an operation on a whole array at once in compiled C instead of a Python loop. Often 10 to 100 times faster.</div>
+    <div class="flash" data-front="Shape &amp; axis">Shape is the size along each dimension, e.g. (500, 8). Aggregating along an axis collapses that dimension.</div>
+    <div class="flash" data-front="Broadcasting">NumPy's rule for combining arrays of different shapes: compare dims from the right; each pair must be equal or contain a 1.</div>
+    <div class="flash" data-front="DataFrame">Pandas' labeled 2-D table, like a SQL table in memory. Columns are Series. Supports filter, groupby, merge and sort.</div>
+    <div class="flash" data-front="Dot product">\( \sum a_i b_i \). Measures how aligned two vectors are. It's the core operation of neurons, attention and similarity search.</div>
+    <div class="flash" data-front="Cosine similarity">The dot product divided by both lengths, giving a range of −1 to 1. Measures direction only. The standard similarity measure for embeddings.</div>
+    <div class="flash" data-front="Matrix as transformation">A matrix moves vectors: rotate, scale, shear. A neural layer computes \( W\mathbf{x} + \mathbf{b} \).</div>
+    <div class="flash" data-front="Determinant">How much a transformation scales area. 0 means space is squashed flat, so the matrix isn't invertible.</div>
+    <div class="flash" data-front="Gradient">The vector of partial derivatives. It points in the direction of steepest increase of the loss.</div>
+    <div class="flash" data-front="Learning rate η">The step size in gradient descent. Too small is slow; too big overshoots or diverges.</div>
+    <div class="flash" data-front="Bayes' rule">Posterior ∝ likelihood × prior. Update beliefs with evidence. Beware the base-rate fallacy.</div>
+    <div class="flash" data-front="Softmax &amp; temperature">Turns logits into probabilities. Low T is sharp and deterministic; high T is flat and creative.</div>
+  </div>
+
+  <h3 id="cheatsheet">One-page cheat sheet</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🐍</span>Python</h5><p><code>uv init</code> · <code>uv add pkg</code><br><code>[f(x) for x in xs if c]</code><br><code>xs[start:stop:step]</code><br><code>@dataclass</code> · <code>BaseModel</code><br><code>await asyncio.gather(...)</code></p></div>
+    <div class="card"><h5><span class="ico">🔢</span>NumPy / Pandas</h5><p><code>a.shape</code> · <code>a.reshape()</code><br><code>a.sum(axis=0)</code> · <code>a @ b</code><br><code>df[mask]</code> · <code>df.loc[]</code><br><code>df.groupby().agg()</code><br><code>df.merge(on=, how=)</code></p></div>
+    <div class="card"><h5><span class="ico">📐</span>Math</h5><p>\( \mathbf{a}\cdot\mathbf{b} = \sum a_ib_i \)<br>\( (m{\times}n)(n{\times}p) = (m{\times}p) \)<br>\( \theta \leftarrow \theta - \eta\nabla L \)<br>\( P(A|B) = \frac{P(B|A)P(A)}{P(B)} \)<br>\( \text{softmax}(z)_i = \frac{e^{z_i}}{\sum e^{z_j}} \)</p></div>
+  </div>
+
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Install <code>uv</code>, create a project, and add <code>numpy pandas matplotlib seaborn jupyter</code>.</li>
+      <li>Download any CSV from Kaggle (try the "Titanic" dataset). Load it with Pandas and answer 5 questions you'd normally answer with SQL.</li>
+      <li>Clean it: handle missing ages, drop duplicates, plot the age distribution and a correlation heatmap.</li>
+      <li>In NumPy, write cosine similarity yourself: <code>a @ b / (np.linalg.norm(a) * np.linalg.norm(b))</code>.</li>
+      <li>Write a Pydantic model for a "Character" and validate a few JSON strings, both good and bad ones.</li>
+    </ol>
+  </div>
+
+  <div class="callout key"><span class="callout-title">Up next: Phase 1, Core Machine Learning Concepts</span><p>You now have the language, the tools and the math intuition. In Phase 1 we put them together: what "learning from data" actually means, how loss functions and gradient descent train a model, why models overfit, and how to measure whether a model is any good.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/phases/phase-00-a.js"></script>
+<script src="../assets/js/phases/phase-00-b.js"></script>
+</body>
+</html>

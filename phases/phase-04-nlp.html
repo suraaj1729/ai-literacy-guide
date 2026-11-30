@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 4 · NLP Foundations — The One Guide</title>
+<meta name="description" content="How text becomes numbers: preprocessing, Bag of Words, TF-IDF, tokenization (BPE), word embeddings, Word2Vec and language modeling, interactively.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="4">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 04 · Book II · The Mines of Moria</span>
+      <h1>NLP <span class="accent">Foundations</span></h1>
+      <p class="lede">Neural networks only understand numbers, but language is made of symbols, ambiguity and context. This phase is the bridge between Phase 3 and the transformer: how raw text becomes <strong>counts</strong>, then <strong>tokens</strong>, then <strong>vectors that capture meaning</strong>, and how "predict the next word" turned out to be the most powerful training objective ever found.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>8</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🔤 Key idea: <b>meaning as vectors</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">04</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Explain classic text preprocessing and when it still matters</li>
+      <li>Build Bag-of-Words and TF-IDF vectors and use them for search</li>
+      <li>Explain word, character and subword tokenization</li>
+      <li>Walk through the BPE algorithm that GPT-style tokenizers use</li>
+      <li>Explain why tokens drive LLM cost, context limits and some odd failures</li>
+      <li>Describe word embeddings, Word2Vec and the distributional hypothesis</li>
+      <li>Tell static embeddings apart from contextual ones</li>
+      <li>Explain language modeling, n-gram models and perplexity</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="text-to-numbers">
+  <div class="section-head">
+    <span class="section-num">4.1</span>
+    <div><h2>From Text to Numbers: Bag of Words &amp; TF-IDF</h2><p>The classic, count-based way to turn documents into vectors.</p></div>
+  </div>
+
+  <p class="lead-p">Every model you've met so far needs a fixed-length vector of numbers as input. A sentence is a variable-length sequence of symbols, with a vocabulary of hundreds of thousands of words, endless spelling variants, and meaning that depends on order and context. <strong>Natural Language Processing (NLP)</strong> is largely the story of finding better and better ways to turn text into numbers.</p>
+
+  <h3 id="preprocessing">Classic text preprocessing</h3>
+  <p>Before deep learning, text was heavily normalized to shrink the vocabulary and merge variants of the same word:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Step</th><th>Example</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Lowercasing</strong></td><td>"The Ring" → "the ring"</td><td>Treat "Ring" and "ring" as the same word</td></tr>
+      <tr><td><strong>Punctuation / noise removal</strong></td><td>"ring!!!" → "ring"</td><td>Remove symbols that carry little meaning</td></tr>
+      <tr><td><strong>Stop-word removal</strong></td><td>drop "the", "is", "of"</td><td>Remove very common, low-information words</td></tr>
+      <tr><td><strong>Stemming</strong></td><td>"carrying", "carried" → "carri"</td><td>Chop suffixes with crude rules (Porter stemmer). Fast but ugly</td></tr>
+      <tr><td><strong>Lemmatization</strong></td><td>"carried" → "carry", "better" → "good"</td><td>Map to the dictionary form using grammar knowledge. Slower, cleaner</td></tr>
+    </tbody>
+  </table></div>
+  <div class="demo">
+    <div class="demo-head"><span>🧹</span><h4>Preprocessing Pipeline</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-prep"></div>
+  </div>
+  <div class="callout myth"><span class="callout-title">Modern LLMs skip almost all of this</span><p>Transformers read raw text, including case, punctuation and every "the", because those details carry meaning ("US" vs "us"; "not good" vs "good"). Preprocessing still matters for classic search and keyword systems (like BM25 in Elasticsearch), for cleaning data, and for the TF-IDF features below.</p></div>
+
+  <h3 id="bow">Bag of Words</h3>
+  <p>The simplest useful representation: build a <strong>vocabulary</strong> of all words in the corpus, then represent each document as a vector of <strong>word counts</strong>, one dimension per vocabulary word. Word order is thrown away entirely, hence "bag".</p>
+  <div class="eq"><span class="eq-label">Bag-of-Words vector</span>
+    $$\mathbf{x}_{d} = \big[\, \text{count}(w_1, d),\; \text{count}(w_2, d),\; \ldots,\; \text{count}(w_{|V|}, d) \,\big]$$
+    <p class="eq-plain">One slot per vocabulary word, holding how often it appears in document d. With a 50,000-word vocabulary, every document becomes a 50,000-dimensional vector that is almost entirely zeros (<strong>sparse</strong>).</p>
+  </div>
+  <p><strong>N-grams</strong> partly restore word order by also counting sequences of words. Bigrams like "not good" and "new york" become features of their own, at the cost of an even bigger vocabulary.</p>
+
+  <div class="worked"><div class="w-head">Building a bag-of-words matrix by hand</div><div class="w-body">
+    <p>Three tiny documents (after lowercasing): D1 "ring ring frodo", D2 "frodo sam", D3 "sam shire".</p>
+    <ol class="w-steps">
+      <li><strong>Vocabulary</strong> (sorted): frodo, ring, sam, shire. Four dimensions.</li>
+      <li><strong>Count each document:</strong> D1 = [1, 2, 0, 0]; D2 = [1, 0, 1, 0]; D3 = [0, 0, 1, 1].</li>
+      <li><strong>Document similarity</strong> by cosine: D1·D2 = 1, ‖D1‖ = √5, ‖D2‖ = √2, so cos ≈ 0.32. D1·D3 = 0, so cos = 0: no shared words, no similarity at all.</li>
+    </ol>
+    <div class="answer">The result is a document–term matrix with one row per document and one column per word. Real vocabularies have 10<sup>4</sup>–10<sup>6</sup> columns, and a typical document uses a few hundred of them, so libraries store these matrices in <em>sparse</em> formats that keep only the non-zero entries. Notice that D1 and D3 count as completely unrelated, even though both are about hobbit-y things: count vectors only see exact word overlap.</div>
+  </div></div>
+  <p>The vocabulary grows quickly with n-grams. With a vocabulary of 50,000 words there are 2.5 billion possible bigrams; only those seen in the corpus get a column, and most appear only once or twice. In practice you cap the vocabulary with <code>min_df</code> (drop terms in fewer than k documents), <code>max_df</code> (drop terms in more than a fraction of documents) and <code>max_features</code>.</p>
+
+  <h3 id="tfidf">TF-IDF: weighting what matters</h3>
+  <p>Raw counts over-reward common words. A word that appears in <em>every</em> document (like "the" or "ring" in a Tolkien corpus) tells you nothing about which document you're looking at. <strong>TF-IDF</strong> scales each count by how <em>rare</em> the word is across the corpus:</p>
+  <div class="eq"><span class="eq-label">TF-IDF</span>
+    $$\text{tfidf}(t, d) = \underbrace{\text{tf}(t, d)}_{\text{frequent in this doc}} \times \underbrace{\log\frac{N}{\text{df}(t)}}_{\text{rare across docs}}$$
+    <dl class="eq-legend">
+      <dt>\( \text{tf}(t, d) \)</dt><dd>term frequency: how often term \( t \) appears in document \( d \) (often normalized by document length)</dd>
+      <dt>\( N \)</dt><dd>the number of documents in the corpus</dd>
+      <dt>\( \text{df}(t) \)</dt><dd>document frequency: how many documents contain \( t \)</dd>
+      <dt>\( \log\frac{N}{\text{df}} \)</dt><dd>inverse document frequency (IDF): 0 for a word in every document, large for a rare one</dd>
+    </dl>
+    <p class="eq-plain">A word scores high in a document when it's frequent <em>there</em> but rare <em>elsewhere</em>. That's exactly what makes a word distinctive.</p>
+  </div>
+  <div class="worked"><div class="w-head">TF-IDF weights for the three documents</div><div class="w-body">
+    <p>Continue with D1 "ring ring frodo", D2 "frodo sam", D3 "sam shire", so \( N = 3 \).</p>
+    <ol class="w-steps">
+      <li><strong>Document frequencies:</strong> ring appears in 1 document, frodo in 2, sam in 2, shire in 1.</li>
+      <li><strong>IDF</strong> \( = \ln(N/\text{df}) \): ring and shire get \( \ln 3 \approx 1.10 \); frodo and sam get \( \ln 1.5 \approx 0.41 \).</li>
+      <li><strong>D1's TF-IDF:</strong> ring \( 2 \times 1.10 = 2.20 \); frodo \( 1 \times 0.41 = 0.41 \). So D1 = [0.41, 2.20, 0, 0] (frodo, ring, sam, shire).</li>
+      <li><strong>Compare with raw counts</strong> [1, 2, 0, 0]: ring's weight relative to frodo rose from 2× to over 5×, because ring is unique to this document while frodo also appears elsewhere.</li>
+    </ol>
+    <div class="answer">TF-IDF turns "how often" into "how characteristic". Libraries add small refinements: scikit-learn uses a smoothed IDF, \( \ln\frac{1 + N}{1 + \text{df}} + 1 \), so no term gets exactly zero weight, and normalizes each document vector to unit length, so long documents don't dominate. A common option is <em>sublinear TF</em>, \( 1 + \ln(\text{tf}) \), so the 10th repetition of a word adds much less than the 2nd.</div>
+  </div></div>
+
+  <p>Put the query and the documents in the same TF-IDF space, rank by <strong>cosine similarity</strong> (Phase 0), and you have a search engine. That's how keyword search worked for decades, and its refined cousin <strong>BM25</strong> still powers Elasticsearch, OpenSearch and Lucene today, including the "hybrid search" half of modern RAG (Phase 8).</p>
+  <div class="demo">
+    <div class="demo-head"><span>🔎</span><h4>Build a TF-IDF Search Engine</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-search"></div>
+  </div>
+  <pre data-lang="python" data-title="tfidf.py"><code>from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+docs = ["Frodo carried the ring to Mordor",
+        "Gandalf the wizard fought the Balrog",
+        "Sam cooked potatoes in the Shire"]
+vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+X = vec.fit_transform(docs)                       # sparse matrix: 3 docs x vocabulary
+q = vec.transform(["who carried the ring?"])
+print(cosine_similarity(q, X))                    # highest score -> document 0</code></pre>
+  <h4>BM25: TF-IDF, refined for search</h4>
+  <p>BM25 ("Best Match 25") is the ranking function behind Lucene, Elasticsearch and OpenSearch. It fixes two weaknesses of raw TF-IDF: term frequency grows without limit, and long documents win simply by containing more words.</p>
+  <div class="eq"><span class="eq-label">BM25 score of document D for query Q</span>
+    $$\text{score}(D, Q) = \sum_{q \in Q} \text{IDF}(q)\cdot\frac{f(q, D)\,(k_1 + 1)}{f(q, D) + k_1\left(1 - b + b\,\dfrac{|D|}{\text{avgdl}}\right)}$$
+    <dl class="eq-legend">
+      <dt>\( f(q, D) \)</dt><dd>how often query term \(q\) appears in \(D\)</dd>
+      <dt>\( k_1 \)</dt><dd>saturation (typically 1.2–2.0): how quickly extra repetitions stop helping</dd>
+      <dt>\( b \)</dt><dd>length normalization (typically 0.75): 0 ignores length, 1 fully normalizes by it</dd>
+      <dt>\( |D|/\text{avgdl} \)</dt><dd>this document's length relative to the average</dd>
+    </dl>
+  </div>
+  <div class="worked"><div class="w-head">How BM25 saturates term frequency</div><div class="w-body">
+    <p>Take \( k_1 = 1.2 \) and a document of average length (so the length factor is 1). The term-frequency part becomes \( \frac{2.2 f}{f + 1.2} \).</p>
+    <ol class="w-steps">
+      <li>\( f = 1 \): \( 2.2 / 2.2 = 1.00 \).</li>
+      <li>\( f = 2 \): \( 4.4 / 3.2 = 1.38 \).</li>
+      <li>\( f = 10 \): \( 22 / 11.2 = 1.96 \).</li>
+      <li>\( f \to \infty \): approaches \( k_1 + 1 = 2.2 \).</li>
+    </ol>
+    <div class="answer">The first occurrence matters most and repetitions add less and less, which matches intuition: a document mentioning "Balrog" ten times isn't ten times more relevant than one mentioning it once. Keyword stuffing stops paying off, and the length term stops long documents from winning by sheer size.</div>
+  </div></div>
+
+  <h4>A classic text classifier</h4>
+  <p>TF-IDF features plus a linear model remain a strong, fast, explainable baseline for classification (spam, ticket routing, sentiment). Train it before reaching for an LLM; it often gets surprisingly close, costs nothing per prediction, and its weights show which words drive each class.</p>
+  <pre data-lang="python" data-title="tfidf_classifier.py"><code>from sklearn.pipeline import make_pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+
+clf = make_pipeline(
+    TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True),
+    LogisticRegression(C=4.0, max_iter=1000, class_weight="balanced"))
+print(cross_val_score(clf, texts, labels, cv=5, scoring="f1_macro").mean())
+
+clf.fit(texts, labels)
+vocab = clf[0].get_feature_names_out()
+top = clf[1].coef_[0].argsort()[-10:]          # strongest words for class 1
+print(vocab[top])</code></pre>
+
+  <div class="callout warn"><span class="callout-title">The fundamental limitation</span><p>Count-based vectors have <strong>no notion of meaning</strong>. "car" and "automobile" are as unrelated as "car" and "banana": different dimensions, zero overlap. Search for "automobile" and you won't find a document that only says "car". Fixing this requires <em>dense, learned</em> representations, the embeddings of Section 4.3.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 4.1</span>
+    <ol>
+      <li>In a corpus of 10,000 documents, "mithril" appears in 10 and "the" in 9,990. Compute \( \ln(N/\text{df}) \) for each.</li>
+      <li>With \( k_1 = 1.2 \) and \( b = 0 \), what is BM25's term-frequency factor for \( f = 4 \)?</li>
+      <li>Why does a sparse matrix format matter for bag-of-words data?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> mithril: \( \ln(1000) \approx 6.91 \). the: \( \ln(10000/9990) \approx 0.001 \), essentially zero.</p>
+      <p><b>2.</b> \( 2.2 \times 4 / (4 + 1.2) = 8.8 / 5.2 \approx 1.69 \).</p>
+      <p><b>3.</b> A 100,000-document × 100,000-term matrix has 10<sup>10</sup> cells, 80 GB as dense floats, but only a tiny fraction are non-zero. Sparse formats store just the non-zero values and their positions, often a few hundred megabytes.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Text to numbers">
+    <div class="q" data-answer="2">
+      <div class="q-text">In a corpus of 1,000 documents, the word "the" appears in all 1,000. What is its IDF, log(N/df)?</div>
+      <div class="q-opts"><button class="q-opt">1000</button><button class="q-opt">1</button><button class="q-opt">0</button><button class="q-opt">log(1000)</button></div>
+      <div class="q-explain"><b>log(1000/1000) = log 1 = 0.</b> A word that appears everywhere can't distinguish documents, so TF-IDF weights it to zero.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does a Bag-of-Words model treat "dog bites man" and "man bites dog" identically?</div>
+      <div class="q-opts"><button class="q-opt">Because of stemming</button><button class="q-opt">Because it only counts words and discards their order</button><button class="q-opt">Because of the IDF weighting</button><button class="q-opt">It doesn't, they get different vectors</button></div>
+      <div class="q-explain"><b>Order is discarded.</b> Both sentences contain the same words with the same counts. N-grams recover some local order; sequence models and transformers handle it properly.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="tokenization">
+  <div class="section-head">
+    <span class="section-num">4.2</span>
+    <div><h2>Tokenization</h2><p>How LLMs actually chop up text, and why it affects your bill.</p></div>
+  </div>
+
+  <p class="lead-p">Before a model can embed text, it must split it into units called <strong>tokens</strong> and map each one to an integer ID. This seemingly boring step shapes model quality, cost and context length, and it explains several famous LLM quirks.</p>
+
+  <h3 id="tok-levels">Three granularities</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🔤</span>Word-level</h5><p>"unbelievable" = 1 token. Intuitive, but the vocabulary explodes (every name, typo, plural and verb form) and unseen words become <code>[UNK]</code>, unknown and meaningless.</p></div>
+    <div class="card"><h5><span class="ico">🔡</span>Character-level</h5><p>"unbelievable" = 12 tokens. A tiny vocabulary and no unknown words, but sequences become very long and each token carries almost no meaning.</p></div>
+    <div class="card"><h5><span class="ico">🧩</span>Subword-level ✓</h5><p>"un" + "believ" + "able". Common words stay whole; rare words split into meaningful pieces. It's the best of both and is used by every modern LLM.</p></div>
+  </div>
+
+  <h3 id="bpe">Byte-Pair Encoding (BPE)</h3>
+  <p><strong>BPE</strong> (used by GPT-2 through GPT-4, Llama 3 and many others) learns its vocabulary from data with a simple greedy algorithm:</p>
+  <ol class="steps">
+    <li><strong>Start with characters</strong>Split every word in the training corpus into individual characters (or bytes). That's the initial vocabulary.</li>
+    <li><strong>Count adjacent pairs</strong>Across the whole corpus, find the most frequent pair of neighboring symbols, for example "r" + "i".</li>
+    <li><strong>Merge</strong>Replace that pair everywhere with a new symbol "ri" and add it to the vocabulary. Record the merge rule.</li>
+    <li><strong>Repeat</strong>Keep merging until the vocabulary reaches the target size (GPT-2: ~50k; GPT-4's tokenizer: ~100k; Llama 3: ~128k).</li>
+  </ol>
+  <p>To tokenize new text, apply the learned merge rules in the same order. Frequent words end up as single tokens; rare words decompose into known pieces, so <strong>nothing is ever unknown</strong>. Byte-level BPE starts from the 256 possible bytes, so it can encode any string, including emoji and code.</p>
+  <div class="worked"><div class="w-head">Training BPE by hand</div><div class="w-body">
+    <p>The classic textbook corpus: "low" ×5, "lower" ×2, "newest" ×6, "widest" ×3. Each word is split into characters with an end-of-word marker "_", so "low" is <code>l o w _</code>.</p>
+    <ol class="w-steps">
+      <li><strong>Count adjacent pairs</strong>, weighted by word frequency. The top counts: e+s = 9 (newest 6 + widest 3), s+t = 9, t+_ = 9, w+e = 8 (newest 6 + lower 2), l+o = 7, o+w = 7, n+e = 6.</li>
+      <li><strong>Merge 1:</strong> e+s → "es" (ties are broken by a fixed rule, here first-seen). Now "newest" is <code>n e w es t _</code>.</li>
+      <li><strong>Merge 2:</strong> es+t → "est" (count 9). <strong>Merge 3:</strong> est+_ → "est_" (count 9).</li>
+      <li><strong>Merge 4:</strong> l+o → "lo" (count 7). <strong>Merge 5:</strong> lo+w → "low" (count 7).</li>
+      <li><strong>Tokenize a new word</strong>, "lowest", by replaying the merges in order: <code>l o w e s t _</code> → <code>l o w es t _</code> → <code>l o w est _</code> → <code>l o w est_</code> → <code>lo w est_</code> → <code>low est_</code>.</li>
+    </ol>
+    <div class="answer">"lowest" never appeared in training, yet it becomes two meaningful pieces, "low" + "est_". With tens of thousands of merges learned from terabytes of text, common words end up as single tokens and everything else decomposes into reusable pieces. The merge list, applied in order, <em>is</em> the tokenizer.</div>
+  </div></div>
+
+  <details class="deep"><summary>What a production tokenizer does around BPE</summary><div class="deep-body">
+    <ul>
+      <li><strong>Byte level.</strong> Text is first encoded as UTF-8 bytes, so the base vocabulary is the 256 possible bytes. Any string, in any script, including emoji and binary-looking junk, can be represented; a rare Chinese character might simply cost 2–3 tokens.</li>
+      <li><strong>Pre-tokenization.</strong> Before merging, a regular expression splits text into chunks (words with their leading space, runs of digits, punctuation), and merges never cross chunk boundaries. That's why GPT-style tokens often include a leading space: " ring" and "ring" are different tokens. Some tokenizers split numbers into groups of at most three digits, which keeps arithmetic more regular.</li>
+      <li><strong>Special tokens.</strong> Reserved IDs mark structure: beginning and end of text, padding, and the role markers of the <strong>chat template</strong> that separate system, user and assistant messages. When you call a chat API, your messages are rendered into one token sequence using such markers before the model sees them.</li>
+      <li><strong>Normalization.</strong> Some tokenizers apply Unicode normalization (for example, making accented characters canonical) before encoding.</li>
+    </ul>
+  </div></details>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧬</span><h4>Train a BPE Tokenizer, Merge by Merge</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-bpe"></div>
+  </div>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🧱</span>WordPiece</h5><p>Used by BERT. Like BPE, but it picks the merge that most increases the likelihood of the training data. Continuation pieces are marked with <code>##</code>: "play", "##ing".</p></div>
+    <div class="card"><h5><span class="ico">🌐</span>SentencePiece / Unigram</h5><p>Used by T5, early Llama and many multilingual models. It treats text as a raw stream (spaces become "▁"), so it works for languages without spaces, like Japanese and Chinese.</p></div>
+  </div>
+
+  <h4>How WordPiece and Unigram tokenize</h4>
+  <p><strong>WordPiece</strong> tokenizes each word with a <em>greedy longest-match</em> rule: take the longest prefix that exists in the vocabulary, then repeat on the remainder (marking continuation pieces with <code>##</code>). With a vocabulary containing "un", "##aff" and "##able", the word "unaffable" becomes <code>un ##aff ##able</code>. If no piece matches at some point, the whole word becomes <code>[UNK]</code>.</p>
+  <p><strong>Unigram</strong> (available in SentencePiece) works the other way round. It starts with a very large candidate vocabulary and assigns each piece a probability. To tokenize, it picks the segmentation with the highest total probability among all possible ones (found efficiently by dynamic programming). During training it repeatedly removes the pieces whose removal hurts the corpus likelihood least, until the target size is reached. Because several segmentations are scored, it can also <em>sample</em> alternative tokenizations during training, a regularization trick called subword regularization.</p>
+
+  <h4>Choosing the vocabulary size</h4>
+  <p>Vocabulary size is a real trade-off. A larger vocabulary encodes text in fewer tokens (cheaper, longer effective context, especially for non-English text), but every token needs a row in the embedding matrix and a column in the output layer.</p>
+  <div class="worked"><div class="w-head">What a vocabulary costs in parameters</div><div class="w-body">
+    <ol class="w-steps">
+      <li>A model with embedding width \( d = 4096 \) and a 32,000-token vocabulary: \( 32{,}000 \times 4{,}096 \approx 131 \) million parameters in the embedding table.</li>
+      <li>The same model with a 128,000-token vocabulary: \( 128{,}000 \times 4{,}096 \approx 524 \) million.</li>
+      <li>If the output layer is a separate matrix (not tied to the embeddings, Phase 5), double both numbers.</li>
+    </ol>
+    <div class="answer">Quadrupling the vocabulary adds several hundred million parameters, which is significant for a small model and minor for a huge one. It also makes the final softmax over the vocabulary more expensive at every generation step. Recent large models tend toward 100k–250k vocabularies because the gains in compression and multilingual coverage outweigh the cost.</div>
+  </div></div>
+
+  <h3 id="tokens-matter">Why tokens matter to you as an engineer</h3>
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Tokenizer Playground: word vs. subword vs. character</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-tok"></div>
+  </div>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">💰</span>Pricing</h5><p>LLM APIs bill <strong>per token</strong>, input and output priced separately. A rough rule for English is <strong>1 token ≈ 4 characters ≈ ¾ of a word</strong>, so 1,000 tokens is about 750 words.</p></div>
+    <div class="card"><h5><span class="ico">📏</span>Context window</h5><p>A model's limit (e.g. 200k tokens) is measured in tokens: prompt + documents + conversation history + output must all fit. Phase 5 explains why it's limited.</p></div>
+    <div class="card"><h5><span class="ico">🌍</span>Language tax</h5><p>Tokenizers are trained mostly on English, so other languages often need <strong>2–4× more tokens</strong> for the same meaning. That means higher cost and less effective context.</p></div>
+    <div class="card"><h5><span class="ico">🍓</span>Weird failures</h5><p>"How many r's in strawberry?" was hard for LLMs because the model sees tokens like "str" + "aw" + "berry", not letters. Arithmetic on long numbers suffers similarly, since numbers split into odd chunks.</p></div>
+  </div>
+  <pre data-lang="python" data-title="count_tokens.py"><code>import tiktoken                                  # OpenAI's open-source BPE tokenizer
+enc = tiktoken.get_encoding("cl100k_base")
+ids = enc.encode("One Ring to rule them all")
+print(ids, len(ids))                             # a short list of integer IDs, one per token
+print([enc.decode([i]) for i in ids])            # the text piece behind each ID (note the leading spaces)
+
+# Hugging Face: every model ships its own tokenizer
+from transformers import AutoTokenizer
+tok = AutoTokenizer.from_pretrained("bert-base-uncased")
+print(tok.tokenize("Tokenization is fun"))       # WordPiece pieces, e.g. 'token', '##ization', ...</code></pre>
+  <div class="callout java"><span class="callout-title">Coming from Java</span><p>Think of the tokenizer as a <strong>codec</strong> paired with the model, like a fixed serialization schema: text ⇄ int[] of token IDs. Each model family has its own vocabulary, so token counts (and costs) differ between providers for the same text. Always count with the model's own tokenizer or the provider's token-counting endpoint.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 4.2</span>
+    <ol>
+      <li>Using the five merges learned above, tokenize "newest" and "widest".</li>
+      <li>Why can a byte-level BPE tokenizer never produce an unknown token?</li>
+      <li>With a given tokenizer, your Japanese support messages need about 2.5 times as many tokens as English messages with the same meaning. What does that imply for cost and for how many messages fit in a context window?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> "newest": <code>n e w e s t _</code> → (es) <code>n e w es t _</code> → (est) <code>n e w est _</code> → (est_) <code>n e w est_</code>; the "lo" and "low" merges don't apply, so the result is <code>n e w est_</code> (4 tokens). "widest" becomes <code>w i d est_</code>. More merges (such as n+e, then ne+w) would eventually make "new" a single token.</p>
+      <p><b>2.</b> Its base vocabulary contains all 256 possible byte values, and every string is a sequence of bytes. In the worst case a string is encoded byte by byte, but always successfully.</p>
+      <p><b>3.</b> The same conversation costs about 2.5× as much and fills the context window 2.5× faster, so fewer messages or documents fit. Measure with the actual tokenizer before budgeting, and consider models whose tokenizers cover the language well.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Tokenization">
+    <div class="q" data-answer="3">
+      <div class="q-text">Why do modern LLMs use subword tokenization?</div>
+      <div class="q-opts"><button class="q-opt">It produces the shortest possible sequences</button><button class="q-opt">It removes the need for embeddings</button><button class="q-opt">It's required by the transformer architecture</button><button class="q-opt">It balances vocabulary size and sequence length, and no word is ever unknown</button></div>
+      <div class="q-explain"><b>The balance.</b> Common words stay as single tokens (short sequences); rare words split into known pieces (no [UNK]); the vocabulary stays manageable (~50k–200k).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Roughly how many tokens is a 1,500-word English document?</div>
+      <div class="q-opts"><button class="q-opt">~2,000</button><button class="q-opt">~400</button><button class="q-opt">~1,500 exactly</button><button class="q-opt">~7,500</button></div>
+      <div class="q-explain"><b>~2,000.</b> With about 0.75 words per token, 1,500 / 0.75 ≈ 2,000 tokens. Useful for back-of-the-envelope cost and context estimates.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="embeddings">
+  <div class="section-head">
+    <span class="section-num">4.3</span>
+    <div><h2>Word Embeddings: Meaning as Vectors</h2><p>The most important idea in this phase, and the foundation of semantic search and RAG.</p></div>
+  </div>
+
+  <p class="lead-p">A token ID is just an arbitrary integer: ID 4054 ("One") isn't "close to" ID 4055 in any meaningful way. One-hot vectors are no better: every word is equally far from every other word. We want a representation where <strong>similar meanings are close together</strong>. That's an <strong>embedding</strong>: a dense vector of, say, 300 to 4096 real numbers, <em>learned</em> so that geometry reflects meaning.</p>
+
+  <div class="callout key"><span class="callout-title">The distributional hypothesis</span><p><em>"You shall know a word by the company it keeps."</em> (J.R. Firth, 1957). Words that appear in similar contexts have similar meanings. "Frodo" and "Sam" both appear near "hobbit", "Shire" and "ring", so a model that learns to predict contexts will place them close together. No dictionary or human labeling is needed: just a lot of text.</p></div>
+
+  <h3 id="word2vec">Word2Vec</h3>
+  <p><strong>Word2Vec</strong> (Mikolov et al., Google, 2013) learns embeddings by training a tiny neural network on a fake task that turns out to be very useful:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🎯</span>Skip-gram</h5><p>Given a center word, predict the words around it within a window: "ring" → {"carried", "the", "to", "Mordor"}.</p></div>
+    <div class="card"><h5><span class="ico">🧺</span>CBOW</h5><p>Continuous Bag of Words: given the surrounding words, predict the center word. It's faster and works well for frequent words.</p></div>
+  </div>
+  <div class="eq"><span class="eq-label">Skip-gram with negative sampling (per pair)</span>
+    $$\mathcal{L} = -\log \sigma\big(\mathbf{u}_{o}^\top \mathbf{v}_{c}\big) - \sum_{k=1}^{K} \log \sigma\big(-\mathbf{u}_{k}^\top \mathbf{v}_{c}\big)$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{v}_c \)</dt><dd>the embedding of the center word: this is what we keep</dd>
+      <dt>\( \mathbf{u}_o \)</dt><dd>the "context" vector of a word that really appeared nearby</dd>
+      <dt>\( \mathbf{u}_k \)</dt><dd>vectors of K random "negative" words that did <em>not</em> appear</dd>
+    </dl>
+    <p class="eq-plain">Push the dot product (similarity) up for real neighbor pairs and down for random pairs. After billions of updates, words with similar contexts end up with similar vectors.</p>
+  </div>
+  <h4>An embedding layer is a lookup table</h4>
+  <p>An embedding table is a matrix \( E \) with one row per vocabulary word and \( d \) columns. "Embedding" token number \(i\) simply means reading row \(i\). Mathematically, that's the same as multiplying a one-hot vector by the matrix: \( \mathbf{e}_i^\top E \) picks out row \(i\), because every other row is multiplied by zero. Frameworks implement it as a direct index lookup (<code>nn.Embedding</code>), which is far cheaper than a real matrix product, but the equivalence explains why the rows are ordinary trainable parameters: gradients flow into exactly the rows that were used.</p>
+
+  <h4>Skip-gram in full, and why negative sampling exists</h4>
+  <p>The original skip-gram objective defines the probability of seeing context word \(o\) near center word \(c\) with a softmax over the whole vocabulary:</p>
+  <div class="eq"><span class="eq-label">Full-softmax skip-gram</span>
+    $$P(o \mid c) = \frac{\exp(\mathbf{u}_o^\top\mathbf{v}_c)}{\sum_{w=1}^{|V|}\exp(\mathbf{u}_w^\top\mathbf{v}_c)}$$
+    <p class="eq-plain">Each word has two vectors: v when it's the center, u when it's context. After training, the v vectors are usually kept as the embeddings.</p>
+  </div>
+  <p>The denominator sums over every word in the vocabulary, for every training pair. With a million-word vocabulary and billions of pairs, that's prohibitively expensive. <strong>Negative sampling</strong> replaces the "pick the right word out of a million" problem with a few binary questions: is this (center, context) pair real, or a random fake? Each true pair is contrasted with \(K\) random words (typically 5–20), so each update touches only \(K + 1\) context vectors instead of a million. Two further details made Word2Vec work well:</p>
+  <ul>
+    <li><strong>Negatives are drawn from the unigram distribution raised to the power 3/4.</strong> This boosts rare words relative to their raw frequency. With two words of frequency 0.9 and 0.1, the exponent gives \( 0.9^{0.75} \approx 0.92 \) and \( 0.1^{0.75} \approx 0.18 \), which normalize to 0.84 and 0.16: the rare word is sampled 60% more often than its frequency alone would suggest.</li>
+    <li><strong>Very frequent words are subsampled.</strong> Each occurrence of a word with frequency \(f\) is discarded with probability \( 1 - \sqrt{t/f} \) (with \(t\) around \(10^{-5}\)), so "the" and "of" appear far less often in training pairs. They carry little information, and removing them speeds training and improves the vectors of other words.</li>
+  </ul>
+  <p>Why does this produce meaningful vectors? A word's vector is pushed toward the context vectors of words that appear around it, and away from random words. Two words that occur in similar contexts receive similar pushes from the same set of context vectors, so their vectors end up close together, which is the distributional hypothesis turned into an algorithm.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🪟</span><h4>Where Training Pairs Come From: the context window</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-skipgram"></div>
+  </div>
+
+  <div class="eq"><span class="eq-label">GloVe objective</span>
+    $$J = \sum_{i,j} f(X_{ij})\,\big(\mathbf{w}_i^\top\tilde{\mathbf{w}}_j + b_i + \tilde{b}_j - \log X_{ij}\big)^2$$
+    <p class="eq-plain">X_ij counts how often words i and j co-occur in the whole corpus. GloVe fits vectors whose dot products predict the log of those counts, with a weighting f that limits the influence of very frequent pairs. It's a regression on global statistics, where Word2Vec learns from local windows one at a time; the resulting vectors behave very similarly.</p>
+  </div>
+  <p><strong>GloVe</strong> (Stanford, 2014) reaches similar vectors differently, by factorizing a global word co-occurrence matrix. <strong>FastText</strong> (Facebook, 2016) embeds character n-grams, so it can build vectors for misspelled or unseen words.</p>
+
+  <h3 id="emb-geometry">The geometry of meaning</h3>
+  <p>The famous surprise was that directions in embedding space encode <em>relationships</em>. The offset from "man" to "woman" is roughly the same as from "king" to "queen", so vector arithmetic works on meaning:</p>
+  <div class="eq"><span class="eq-label">Analogy arithmetic</span>
+    $$\vec{\text{king}} - \vec{\text{man}} + \vec{\text{woman}} \approx \vec{\text{queen}}$$
+    <p class="eq-plain">Subtract the "male" direction, add the "female" direction, and the nearest word to the result is "queen". The same trick works for country → capital, verb tense, plurals and more.</p>
+  </div>
+  <div class="worked"><div class="w-head">Solving an analogy with three-dimensional toy vectors</div><div class="w-body">
+    <p>Imagine embeddings whose three dimensions happen to mean (royalty, maleness, personhood). Real embeddings have hundreds of dimensions with no human-readable meaning; these are illustrative.</p>
+    <p>king = [0.92, 0.85, 0.98], man = [0.12, 0.88, 1.00], woman = [0.10, −0.86, 0.97], queen = [0.90, −0.80, 0.99], prince = [0.75, 0.80, 0.95].</p>
+    <ol class="w-steps">
+      <li><strong>Compute</strong> king − man + woman = [0.92 − 0.12 + 0.10, 0.85 − 0.88 − 0.86, 0.98 − 1.00 + 0.97] = [0.90, −0.89, 0.95].</li>
+      <li><strong>Cosine with queen:</strong> dot product \( 0.81 + 0.712 + 0.941 = 2.463 \); lengths 1.583 and 1.559; cosine ≈ 0.998.</li>
+      <li><strong>Cosine with woman:</strong> ≈ 0.86. <strong>With prince:</strong> ≈ 0.38.</li>
+    </ol>
+    <div class="answer">The nearest word to the result is "queen". Subtracting "man" removed the maleness and adding "woman" put femaleness back, while royalty passed through untouched. In real embedding spaces the analogy works only approximately, and implementations exclude the three input words from the candidates (otherwise "king" itself is often the nearest).</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🌌</span><h4>Embedding Space Explorer &amp; Analogy Calculator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-emb"></div>
+  </div>
+  <div class="callout warn"><span class="callout-title">Embeddings absorb bias</span><p>Learned from human text, embeddings also learn human stereotypes, e.g. "programmer" sitting closer to "man" than to "woman". This was one of the first well-documented cases of ML amplifying societal bias, and the problem carries over to LLMs (Phase 6).</p></div>
+
+  <h3 id="contextual">Static vs. contextual embeddings</h3>
+  <p>Word2Vec gives each word <strong>one</strong> vector, whatever the context. But "bank" in <em>"river bank"</em> and in <em>"bank loan"</em> means completely different things. <strong>Contextual embeddings</strong> (ELMo in 2018, then BERT and every transformer) compute a different vector for each <em>occurrence</em> of a word, based on the whole sentence around it.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🏦</span><h4>One Word, Many Meanings: contextual embeddings</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-context"></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Static (Word2Vec, GloVe)</th><th>Contextual (BERT, GPT, modern embedding models)</th></tr></thead>
+    <tbody>
+      <tr><td>Vectors per word</td><td>One, fixed</td><td>One per occurrence, depending on context</td></tr>
+      <tr><td>Polysemy ("bank")</td><td>Meanings blurred together</td><td>Separated</td></tr>
+      <tr><td>Produced by</td><td>A lookup table</td><td>A full transformer forward pass</td></tr>
+      <tr><td>Used today for</td><td>Lightweight features, history</td><td><strong>Sentence/document embeddings for semantic search and RAG</strong> (Phase 8)</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout key"><span class="callout-title">From word vectors to the LLM's first layer</span><p>Every LLM begins with an <strong>embedding layer</strong>: a learned table with one row (e.g. 4,096 numbers) per token in the vocabulary. Token IDs go in, vectors come out, and the transformer layers then make those vectors contextual. Embedding models like OpenAI's <code>text-embedding-3</code>, Cohere Embed or open-source <code>bge</code>/<code>e5</code> models produce one vector per <em>whole text</em>, and that's what fills vector databases.</p></div>
+
+  <h4>From word vectors to sentence embeddings</h4>
+  <p>Search needs one vector per <em>text</em>, not per word. The simplest approach averages the word vectors ("mean pooling"); it's a decent baseline but loses word order and treats every word equally. Modern embedding models instead run a transformer encoder over the whole text, take the contextual token vectors from the last layer, and pool them (mean, or the vector of a special first token) into one vector, usually normalized to unit length.</p>
+  <p>Crucially, these models are then fine-tuned so that the vectors are good for <em>similarity</em>. The standard approach is <strong>contrastive learning</strong> on pairs of related texts (a question and its answer, a title and its article): each anchor should be closer to its own partner than to every other text in the batch.</p>
+  <div class="eq"><span class="eq-label">Contrastive (InfoNCE) loss for one anchor</span>
+    $$\mathcal{L} = -\log\frac{\exp\big(\text{sim}(\mathbf{a}, \mathbf{p})/\tau\big)}{\sum_{j=1}^{B}\exp\big(\text{sim}(\mathbf{a}, \mathbf{p}_j)/\tau\big)}$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{a}, \mathbf{p} \)</dt><dd>the embeddings of an anchor and its true partner</dd>
+      <dt>\( \mathbf{p}_j \)</dt><dd>the partners of all other anchors in the batch, which act as negatives</dd>
+      <dt>\( \tau \)</dt><dd>a temperature (e.g. 0.05) that sharpens the softmax</dd>
+    </dl>
+    <p class="eq-plain">It's cross-entropy where the "correct class" is the true partner among the batch: Word2Vec's negative sampling, scaled up to whole texts. Larger batches give more negatives and usually better embeddings.</p>
+  </div>
+  <p>Practical consequences for RAG (Phase 8): embeddings are only comparable within the same model; changing models means re-embedding everything; and embedding dimension (384 to 3,072 is typical) trades accuracy against storage and search speed. Some models are trained so that their vectors can be truncated to fewer dimensions with modest loss, which lets you choose that trade-off later.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 4.3</span>
+    <ol>
+      <li>Why is a one-hot vector times an embedding matrix the same as a lookup?</li>
+      <li>With a 100,000-word vocabulary and \(K = 10\) negatives, roughly how many times cheaper is one negative-sampling update than one full-softmax update?</li>
+      <li>You embed your documents with model A and your queries with model B. What happens to search quality, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The one-hot vector has a single 1 in position \(i\); the product sums the matrix's rows weighted by the vector's entries, so every row except row \(i\) is multiplied by 0.</p>
+      <p><b>2.</b> The full softmax touches all 100,000 output vectors; negative sampling touches 11 (one positive, ten negatives). That's about 9,000 times less work for that part of the computation.</p>
+      <p><b>3.</b> It breaks. Each model defines its own vector space; dimension 17 means something different in each, and the vectors may not even have the same length. Similarity scores between vectors from different models are meaningless. Always embed queries and documents with the same model.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Embeddings">
+    <div class="q" data-answer="1">
+      <div class="q-text">What property makes embeddings more useful than one-hot vectors?</div>
+      <div class="q-opts"><button class="q-opt">They're sparse, so they're cheap to store</button><button class="q-opt">Similar meanings get nearby vectors, so similarity can be computed</button><button class="q-opt">They're human-readable</button><button class="q-opt">They need no training data</button></div>
+      <div class="q-explain"><b>Geometry encodes meaning.</b> One-hot vectors are all orthogonal (cosine 0). Dense learned embeddings place "car" near "automobile", which enables semantic search.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">"She sat on the river bank" vs. "She robbed the bank". Which representation gives "bank" different vectors?</div>
+      <div class="q-opts"><button class="q-opt">Word2Vec</button><button class="q-opt">TF-IDF</button><button class="q-opt">Contextual embeddings from a transformer (e.g. BERT)</button><button class="q-opt">One-hot encoding</button></div>
+      <div class="q-explain"><b>Contextual embeddings.</b> Static methods have a single lookup-table entry per word. A transformer computes each token's vector from its surrounding sentence.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="language-modeling">
+  <div class="section-head">
+    <span class="section-num">4.4</span>
+    <div><h2>Language Modeling: Predicting the Next Word</h2><p>The deceptively simple task at the heart of every LLM.</p></div>
+  </div>
+
+  <p class="lead-p">A <strong>language model</strong> assigns probabilities to sequences of words. Equivalently, it answers: <em>given the words so far, what comes next?</em> Your phone's keyboard suggestions, autocomplete and GPT are all language models; they differ only in how well they model the conditional probability.</p>
+  <div class="eq"><span class="eq-label">Chain rule of probability</span>
+    $$P(w_1, w_2, \ldots, w_T) = \prod_{t=1}^{T} P\big(w_t \mid w_1, \ldots, w_{t-1}\big)$$
+    <p class="eq-plain">The probability of a whole sentence = probability of word 1 × probability of word 2 given word 1 × probability of word 3 given words 1–2… A model that predicts the next word well can score or <em>generate</em> any text.</p>
+  </div>
+
+  <h3 id="ngram">N-gram language models</h3>
+  <p>The classic approach makes a strong simplifying assumption (the <strong>Markov assumption</strong>): only the last \( n-1 \) words matter. A <strong>bigram</strong> model looks at one previous word; a <strong>trigram</strong> model looks at two. Probabilities are just counts:</p>
+  <div class="eq"><span class="eq-label">Bigram estimate</span>
+    $$P(w_t \mid w_{t-1}) = \frac{\text{count}(w_{t-1}, w_t)}{\text{count}(w_{t-1})}$$
+    <p class="eq-plain">Of all the times "the" appeared, what fraction were followed by "ring"? Count it and you have a probability.</p>
+  </div>
+  <div class="worked"><div class="w-head">Training and using a bigram model by hand</div><div class="w-body">
+    <p>Training corpus, with start <code>&lt;s&gt;</code> and end <code>&lt;/s&gt;</code> markers:</p>
+    <div class="text-figure">&lt;s&gt; the ring is gold &lt;/s&gt;
+&lt;s&gt; the ring is lost &lt;/s&gt;
+&lt;s&gt; the hobbit is brave &lt;/s&gt;</div>
+    <ol class="w-steps">
+      <li><strong>Count bigrams.</strong> "the" appears 3 times as a previous word: followed by "ring" twice and "hobbit" once. "is" appears 3 times: followed by gold, lost and brave once each. Every other word has a single successor.</li>
+      <li><strong>Estimate probabilities:</strong> \( P(\text{ring} \mid \text{the}) = 2/3 \), \( P(\text{hobbit} \mid \text{the}) = 1/3 \), \( P(\text{lost} \mid \text{is}) = 1/3 \), and \( P(\text{the} \mid \langle s\rangle) = P(\text{is} \mid \text{ring}) = P(\langle/s\rangle \mid \text{lost}) = 1 \).</li>
+      <li><strong>Score a sentence</strong> with the chain rule: \( P(\text{the ring is lost}) = 1 \times \tfrac{2}{3} \times 1 \times \tfrac{1}{3} \times 1 = \tfrac{2}{9} \approx 0.222 \).</li>
+      <li><strong>Score a new sentence</strong>, "the hobbit is lost": \( 1 \times \tfrac{1}{3} \times 1 \times \tfrac{1}{3} \times 1 = \tfrac{1}{9} \). The model has never seen this sentence but can still score it, because it only needs each adjacent pair to have been seen.</li>
+      <li><strong>An impossible sentence</strong>, "the gold is lost": the pair "the gold" was never seen, so \( P(\text{gold} \mid \text{the}) = 0 \) and the whole sentence gets probability 0.</li>
+    </ol>
+    <div class="answer">Counting and dividing is maximum likelihood estimation (Phase 0) for this model. Its fatal flaw is the last case: one unseen pair zeroes out an otherwise reasonable sentence. Smoothing addresses that.</div>
+  </div></div>
+
+  <h4>Smoothing: reserving probability for the unseen</h4>
+  <p><strong>Laplace (add-one) smoothing</strong> pretends every possible pair was seen once more than it was: \( P(w \mid w') = \frac{\text{count}(w', w) + 1}{\text{count}(w') + |V|} \). In the corpus above the vocabulary of predictable words has 8 entries (the, ring, is, gold, lost, hobbit, brave, &lt;/s&gt;), so \( P(\text{gold} \mid \text{the}) = 1/11 \approx 0.09 \), no longer zero, but \( P(\text{ring} \mid \text{the}) \) drops from 0.67 to \( 3/11 \approx 0.27 \). Add-one moves far too much probability to unseen events, which is why it's rarely used for language modeling. Better methods include <strong>interpolation</strong> (blend trigram, bigram and unigram estimates with weights tuned on validation data), <strong>backoff</strong> (use the longer context when it has been seen, and fall back to shorter ones otherwise) and <strong>Kneser–Ney</strong> smoothing, which also asks how many <em>different</em> contexts a word appears in. "Francisco" is common but almost only after "San", so it should get little probability after an unseen context.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📜</span><h4>N-gram Text Generator (trained on Tolkien-esque text)</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ngram"></div>
+  </div>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🕳️</span>Sparsity</h5><p>Most possible word sequences never appear in training data, so their count is 0 even when they're perfectly valid. Smoothing (e.g. Kneser-Ney) helps, but larger n quickly becomes hopeless: there are too many combinations.</p></div>
+    <div class="card"><h5><span class="ico">🧠</span>No generalization</h5><p>Seeing "the hobbit walked" teaches an n-gram model nothing about "the dwarf walked". It has no notion that hobbits and dwarves are similar. Embeddings fix exactly this.</p></div>
+  </div>
+
+  <h3 id="perplexity">Measuring a language model: perplexity</h3>
+  <div class="eq"><span class="eq-label">Perplexity</span>
+    $$\text{PPL} = \exp\!\Big(-\frac{1}{T}\sum_{t=1}^{T}\log P(w_t \mid w_{&lt;t})\Big) = e^{\text{cross-entropy}}$$
+    <p class="eq-plain">The exponentiated average cross-entropy (Phase 1). Intuitively, it's how many words the model is "choosing between" at each step: perplexity 20 means it's as uncertain as picking uniformly among 20 words. Lower is better.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Perplexity of the bigram model</div><div class="w-body">
+    <p>Evaluate "the ring is lost" (5 predicted tokens, including &lt;/s&gt;), with total probability 2/9 from the worked example above.</p>
+    <ol class="w-steps">
+      <li><strong>Average negative log-probability per token:</strong> \( -\ln(2/9)/5 = 1.504/5 \approx 0.301 \) nats. That's the cross-entropy.</li>
+      <li><strong>Perplexity:</strong> \( e^{0.301} \approx 1.35 \).</li>
+      <li><strong>Per-token view:</strong> three tokens were predicted with certainty (probability 1), one with 2/3 and one with 1/3. The geometric mean of those five probabilities is \( (2/9)^{1/5} \approx 0.74 \), and perplexity is its reciprocal.</li>
+    </ol>
+    <div class="answer">Perplexity 1.35 means that, on average, the model was about as uncertain as choosing among 1.35 equally likely options: very low, because the tiny corpus makes most continuations forced. On real text, good modern LLMs reach single-digit perplexities while n-gram models are typically in the hundreds, but values are only comparable with the same tokenizer and test set, since tokenizers chop text into different numbers of tokens.</div>
+  </div></div>
+
+  <h3 id="neural-lm">Neural language models &amp; the road to transformers</h3>
+  <ol class="steps">
+    <li><strong>Neural LM (Bengio, 2003)</strong>Embed the previous n words, feed them through a neural network, softmax over the vocabulary. Embeddings let it generalize to unseen-but-similar sequences.</li>
+    <li><strong>RNN / LSTM LMs (2010–2017)</strong>Condition on the <em>entire</em> history through a hidden state instead of a fixed window. Better, but sequential and forgetful (Phase 3).</li>
+    <li><strong>Transformer LMs (2017→)</strong>Attend directly to every previous token in parallel. Scaled to billions of parameters and trillions of tokens, next-word prediction turns out to require learning grammar, facts, reasoning patterns and style. That's GPT.</li>
+  </ol>
+  <h4>Inside Bengio's neural language model</h4>
+  <p>The 2003 neural language model is worth understanding in detail, because a GPT is recognizably the same design with attention replacing the fixed window.</p>
+  <div class="eq"><span class="eq-label">Feed-forward neural LM (context of n − 1 words)</span>
+    $$\mathbf{x} = [\,\mathbf{e}_{t-3};\ \mathbf{e}_{t-2};\ \mathbf{e}_{t-1}\,], \qquad \mathbf{h} = \tanh(W\mathbf{x} + \mathbf{b}), \qquad P(w_t \mid \cdot) = \text{softmax}(U\mathbf{h} + \mathbf{c})$$
+    <p class="eq-plain">Look up the embeddings of the previous words, concatenate them, pass them through a hidden layer, and output a probability for every word in the vocabulary. Train everything, embeddings included, with cross-entropy on the next word.</p>
+  </div>
+  <div class="worked"><div class="w-head">Where the parameters of a neural LM live</div><div class="w-body">
+    <p>Vocabulary 50,000; embeddings of size 100; a 3-word context; a hidden layer of 500 units.</p>
+    <ol class="w-steps">
+      <li><strong>Embedding table:</strong> \( 50{,}000 \times 100 = 5 \) million.</li>
+      <li><strong>Hidden layer:</strong> input \( 3 \times 100 = 300 \), so \( 300 \times 500 + 500 \approx 150{,}000 \).</li>
+      <li><strong>Output layer:</strong> \( 500 \times 50{,}000 + 50{,}000 \approx 25 \) million.</li>
+    </ol>
+    <div class="answer">About 30 million parameters, and 83% sit in the output layer that scores every vocabulary word. The "thinking" part in the middle is tiny. Making the middle much bigger and smarter, while keeping the vocabulary layers, is exactly the direction later models took; in a large LLM the vocabulary layers become a small fraction of the total.</div>
+  </div></div>
+  <p>Its key advance over n-grams is generalization through embeddings: having seen "the hobbit walked", it assigns reasonable probability to "the dwarf walked", because "hobbit" and "dwarf" end up with similar vectors. Its limitation is the fixed context window. RNN language models removed the window but squeezed all history through one state vector and processed tokens sequentially (Phase 3). The transformer removes both limitations: every position can look at every earlier position directly, and training processes all positions of a sequence in parallel.</p>
+
+  <h3 id="seq2seq">Sequence-to-sequence models and the birth of attention</h3>
+  <p>Language modeling predicts the next word of the <em>same</em> text. Many tasks instead map one sequence to a different one: translation, summarization, question answering. Phase 3 introduced the <strong>encoder–decoder</strong> (seq2seq) RNN, its bottleneck and the first form of <strong>attention</strong> conceptually. Here we make them precise, with the equations written out, an attention step computed by hand, and the exact mapping to the transformer's queries, keys and values. This subsection is the bridge to Phase 5.</p>
+
+  <h4>The encoder–decoder architecture</h4>
+  <p>The <strong>encoder</strong> is an RNN (usually an LSTM, Phase 3) that reads the source sentence one token at a time and updates its hidden state. Its final hidden state is meant to summarize the whole sentence; call it the context vector \( \mathbf{c} \). The <strong>decoder</strong> is a second RNN, initialized from \( \mathbf{c} \), that generates the target sentence one token at a time, exactly like a language model, except that it is conditioned on the source.</p>
+  <div class="eq"><span class="eq-label">Seq2seq without attention</span>
+    $$\mathbf{h}_i = \mathrm{RNN}_{\text{enc}}(\mathbf{h}_{i-1}, \mathbf{e}_{x_i}), \qquad \mathbf{c} = \mathbf{h}_n, \qquad \mathbf{s}_t = \mathrm{RNN}_{\text{dec}}(\mathbf{s}_{t-1}, \mathbf{e}_{y_{t-1}}),\ \ \mathbf{s}_0 = \mathbf{c}, \qquad P(y_t \mid y_{&lt;t}, x) = \mathrm{softmax}(U\mathbf{s}_t)$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{h}_i \)</dt><dd>encoder hidden state after reading source token \( x_i \) (\( n \) source tokens)</dd>
+      <dt>\( \mathbf{s}_t \)</dt><dd>decoder hidden state when producing target token \( y_t \)</dd>
+      <dt>\( \mathbf{e}_{w} \)</dt><dd>embedding of token \( w \) (Section 4.3)</dd>
+    </dl>
+    <p class="eq-plain">Read the whole input into one vector, then write the output word by word from that vector, feeding each word you've written back in as the next input.</p>
+  </div>
+  <div class="text-figure">  ENCODER                                   DECODER
+  the ──► [h1] ──► ring ──► [h2] ──► glows ──► [h3] ══ c ══► [s1] ──► [s2] ──► [s3]
+                                                              │        │        │
+                                                            l'       anneau   brille</div>
+  <span class="fig-cap">Figure 4.1 · A seq2seq model squeezes the whole source sentence into one context vector c.</span>
+
+  <h4>Training with teacher forcing</h4>
+  <p>As Phase 3 described, the decoder is trained with <strong>teacher forcing</strong>: its input at step \( t \) is the <em>correct</em> previous target token \( y_{t-1} \), not its own prediction. In terms of the equation above, the loss is \( -\frac{1}{m}\sum_{t=1}^{m} \ln P(y_t \mid y_{&lt;t}, x) \) over the \( m \) target tokens: exactly the shifted-by-one cross-entropy of language modeling (below), conditioned on the source. The price is <strong>exposure bias</strong>, since at inference the model consumes its own, possibly wrong, predictions. Transformer decoders are trained the same way, with the shifted target sequence as input and a causal mask (Phase 5).</p>
+
+  <h4>The bottleneck, and attention as the fix</h4>
+  <p>Because \( \mathbf{c} \) is a single fixed-size vector, long sentences lose information, and early seq2seq quality fell sharply with sentence length. Bahdanau, Cho and Bengio (2014) kept <em>all</em> encoder states and let each decoding step compute its own weighted average of them. In equations, with the dot-product score that Luong et al. (2015) showed works as well as Bahdanau's small scoring network:</p>
+  <div class="eq"><span class="eq-label">Attention in a seq2seq decoder</span>
+    $$\text{score}_{t,i} = \mathbf{s}_{t}^{\top}\mathbf{h}_i, \qquad \alpha_{t,i} = \frac{\exp(\text{score}_{t,i})}{\sum_{j=1}^{n}\exp(\text{score}_{t,j})}, \qquad \mathbf{c}_t = \sum_{i=1}^{n} \alpha_{t,i}\,\mathbf{h}_i$$
+    <dl class="eq-legend">
+      <dt>\( \text{score}_{t,i} \)</dt><dd>how relevant source position \( i \) is for target step \( t \). Bahdanau's original "additive" score was \( \mathbf{v}^\top\tanh(W\mathbf{s}_{t-1} + U\mathbf{h}_i) \); the dot product is simpler and is what the transformer uses.</dd>
+      <dt>\( \alpha_{t,i} \)</dt><dd>attention weights: non-negative and summing to 1 across source positions</dd>
+      <dt>\( \mathbf{c}_t \)</dt><dd>a context vector computed <em>per output step</em>, combined with \( \mathbf{s}_t \) to predict \( y_t \)</dd>
+    </dl>
+    <p class="eq-plain">Score every input word against what you're about to write, turn the scores into percentages with softmax, and take that blend of the input words' states as your context for this one step.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One attention step by hand</div><div class="w-body">
+    <p>Source "the ring glows" has encoder states \( \mathbf{h}_1 = (1, 0) \), \( \mathbf{h}_2 = (0, 2) \), \( \mathbf{h}_3 = (1, 1) \). The decoder, about to produce "anneau", has state \( \mathbf{s} = (0, 1) \).</p>
+    <ol class="w-steps">
+      <li><strong>Scores</strong> (dot products): \( \mathbf{s}\cdot\mathbf{h}_1 = 0 \), \( \mathbf{s}\cdot\mathbf{h}_2 = 2 \), \( \mathbf{s}\cdot\mathbf{h}_3 = 1 \).</li>
+      <li><strong>Exponentiate:</strong> \( e^0 = 1 \), \( e^2 = 7.389 \), \( e^1 = 2.718 \); the sum is 11.107.</li>
+      <li><strong>Weights:</strong> \( \alpha = (0.090,\ 0.665,\ 0.245) \). Two-thirds of the attention goes to "ring".</li>
+      <li><strong>Context:</strong> \( \mathbf{c} = 0.090(1,0) + 0.665(0,2) + 0.245(1,1) = (0.335,\ 1.575) \), dominated by \( \mathbf{h}_2 \).</li>
+    </ol>
+    <div class="answer">The decoder gets a context made mostly of "ring" exactly when it needs it, and a different blend at every other step. Plotting \( \alpha \) for every (target, source) pair gives the famous attention heat maps, which for translation look like a soft word alignment. Nothing told the model to align words; it learned to, because that lowers the loss.</div>
+  </div></div>
+
+  <h4>From attention-on-RNNs to "Attention Is All You Need"</h4>
+  <p>Attention fixed the bottleneck, but the model was still built from RNNs, which process tokens one after another and can't be parallelized across a sequence. In 2017, Vaswani et al. asked: if attention is doing the important work, do we need the recurrence at all? Their transformer keeps only attention, generalized in three ways that Phase 5 develops in full:</p>
+  <ol>
+    <li><strong>Queries, keys and values.</strong> Above, the decoder state plays the role of a <em>query</em>, and each encoder state serves both as a <em>key</em> (to compute the score) and as a <em>value</em> (to be averaged). The transformer gives each role its own learned projection: \( \mathbf{q} = W_Q\mathbf{x} \), \( \mathbf{k} = W_K\mathbf{x} \), \( \mathbf{v} = W_V\mathbf{x} \).</li>
+    <li><strong>Self-attention.</strong> Instead of the decoder attending to the encoder, every position of a sequence attends to every position of the <em>same</em> sequence. This builds context-aware representations of each word directly, which is what replaces the RNN. Decoder-to-encoder attention survives as <em>cross-attention</em> in encoder–decoder transformers such as T5.</li>
+    <li><strong>Scaling and multiple heads.</strong> Dividing scores by \( \sqrt{d_k} \) keeps softmax from saturating in high dimensions, and running several attentions in parallel ("heads") lets the model track several kinds of relationships at once.</li>
+  </ol>
+  <p>Because nothing is recurrent, all positions are computed in parallel on a GPU. That single property is what made training on trillions of tokens practical.</p>
+
+  <h4>Training on next-token prediction</h4>
+  <p>One training sequence produces many examples at once. For the tokens <code>[the, ring, is, lost]</code>, the inputs are <code>[the, ring, is]</code> and the targets are the same sequence shifted by one, <code>[ring, is, lost]</code>: position 1 predicts "ring", position 2 predicts "is", position 3 predicts "lost". The loss is the average cross-entropy over all positions. No labeling is required, so any text becomes training data. That's self-supervision (Phase 1), and it's exactly how GPT-style models are pre-trained (Phases 5 and 6).</p>
+
+  <div class="callout key"><span class="callout-title">Why "just predicting the next word" is so powerful</span><p>To predict the next word of a physics textbook, a mystery novel's reveal or a line of Java code <em>well</em>, a model has to internalize physics, plot logic and Java syntax. The objective is simple; the knowledge needed to minimize it is not. That's the core insight behind LLMs, and the subject of the next two phases.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 4.4</span>
+    <ol>
+      <li>Using the bigram model above, compute \( P(\text{the hobbit is brave}) \).</li>
+      <li>A model assigns probabilities 0.5, 0.25 and 0.5 to the three tokens of a test sentence. What is its perplexity on that sentence?</li>
+      <li>From one training sequence of 2,049 tokens, how many next-token predictions does a language model learn from?</li>
+      <li>Attention scores for three source words are \( (1, 1, 3) \). What are the attention weights?</li>
+      <li>In the worked attention example, the decoder state changes to \( \mathbf{s} = (1, 0) \). Which source word gets the most weight, and what is the context vector?</li>
+      <li>Why did seq2seq translation quality fall as sentences got longer, and how did attention fix it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 1 \times \tfrac{1}{3} \times 1 \times \tfrac{1}{3} \times 1 = \tfrac{1}{9} \approx 0.111 \).</p>
+      <p><b>2.</b> Geometric mean \( = (0.5 \times 0.25 \times 0.5)^{1/3} = 0.0625^{1/3} \approx 0.397 \); perplexity \( \approx 1/0.397 \approx 2.52 \).</p>
+      <p><b>3.</b> 2,048: inputs are tokens 1–2,048 and targets are tokens 2–2,049, one prediction per position.</p>
+      <p><b>4.</b> \( e^1 = 2.718 \) (twice) and \( e^3 = 20.086 \), sum 25.52: weights \( (0.107, 0.107, 0.787) \). A score gap of 2 already gives one word about 79% of the weight.</p>
+      <p><b>5.</b> Scores: \( \mathbf{s}\cdot\mathbf{h}_1 = 1 \), \( \mathbf{s}\cdot\mathbf{h}_2 = 0 \), \( \mathbf{s}\cdot\mathbf{h}_3 = 1 \). Weights \( (e, 1, e)/(2e + 1) = (0.422, 0.155, 0.422) \): "the" and "glows" tie. Context \( = 0.422(1,0) + 0.155(0,2) + 0.422(1,1) = (0.845, 0.733) \). A different query picks out a different blend of the same source.</p>
+      <p><b>6.</b> The whole source had to fit through one fixed-size vector, so long sentences lost information. Attention keeps every encoder state and lets each decoding step take its own weighted average of them, so no single vector has to carry everything.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Language modeling">
+    <div class="q" data-answer="0">
+      <div class="q-text">A bigram model has never seen "Gimli sailed" in training. What probability does it assign without smoothing?</div>
+      <div class="q-opts"><button class="q-opt">Exactly 0, so any sentence containing it gets probability 0</button><button class="q-opt">The same as "Legolas sailed"</button><button class="q-opt">0.5</button><button class="q-opt">It backs off to the transformer</button></div>
+      <div class="q-explain"><b>Zero.</b> That's the sparsity problem. Smoothing redistributes a little probability to unseen pairs; neural LMs generalize through embeddings instead.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Model A has perplexity 12 on a test set; model B has 35. Which is better at predicting that text?</div>
+      <div class="q-opts"><button class="q-opt">B, because higher perplexity means more creativity</button><button class="q-opt">They're equal</button><button class="q-opt">You can't compare perplexities</button><button class="q-opt">A: lower perplexity means less uncertainty about the next token</button></div>
+      <div class="q-explain"><b>A.</b> It's as if A chooses among ~12 equally likely words per step versus ~35 for B. (Comparisons only make sense with the same tokenizer and test set.)</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Using \( \text{tf-idf} = \text{tf} \times \ln(N/\text{df}) \), score a term that appears 3 times in a document and in 2 of 10 documents. What is the score of a term that appears in all 10?</li>
+      <li><span class="lvl e">warm-up</span>A corpus contains "hug" 10 times, "pug" 5 times and "hugs" 5 times, split into characters. Count the adjacent pairs and give BPE's first merge.</li>
+      <li><span class="lvl m">core</span>A model assigns probabilities 0.5, 0.5, 0.125 and 0.125 to the four tokens of a test sentence. Compute its perplexity, and compare it with a model that assigns 0.25 to every token.</li>
+      <li><span class="lvl m">core</span>A vocabulary of 50,000 words with 300-dimensional embeddings: how many parameters are in the embedding table, and how much memory does it take in <code>float32</code>?</li>
+      <li><span class="lvl m">core</span>A seq2seq decoder's attention scores over three encoder states are \( (2, 0, 0) \), and the states are \( \mathbf{h}_1 = (1, 0) \), \( \mathbf{h}_2 = (0, 1) \), \( \mathbf{h}_3 = (0, 1) \). Compute the attention weights and the context vector.</li>
+      <li><span class="lvl h">challenge</span>The bigram "the hobbit" occurs 3 times and "the" 10 times in a corpus with a vocabulary of 1,000 words. Compare the maximum-likelihood estimate of \( P(\text{hobbit} \mid \text{the}) \) with add-one (Laplace) smoothing, \( (c + 1)/(c_{\text{the}} + V) \). What does this reveal about add-one smoothing, and how do neural language models avoid the problem?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 3 \times \ln(10/2) = 3 \times 1.609 \approx 4.83 \). A term in every document gets \( \ln(10/10) = 0 \): it can't distinguish documents, so it carries no weight.</p>
+      <p><b>2.</b> h-u: 10 + 5 = 15; u-g: 10 + 5 + 5 = 20; p-u: 5; g-s: 5. The most frequent pair is u-g, so the first merge creates the token "ug".</p>
+      <p><b>3.</b> Geometric mean \( = (0.5 \times 0.5 \times 0.125 \times 0.125)^{1/4} = 0.0039^{1/4} = 0.25 \), so perplexity is 4, the same as the uniform model. Perplexity summarizes the average log-probability; very different behavior on individual tokens can produce the same number.</p>
+      <p><b>4.</b> \( 50{,}000 \times 300 = 15 \) million parameters; \( \times 4 \) bytes \( = 60 \) MB.</p>
+      <p><b>5.</b> \( e^2 = 7.389 \), so the weights are \( 7.389/9.389 = 0.787 \) and \( 1/9.389 = 0.107 \) (twice). Context \( = 0.787(1, 0) + 0.107(0, 1) + 0.107(0, 1) = (0.787, 0.213) \).</p>
+      <p><b>6.</b> MLE: \( 3/10 = 0.3 \). Add-one: \( 4/1{,}010 \approx 0.004 \), a 75-fold reduction for a pair seen three times, because 1,000 imaginary counts were spread over every possible next word. With realistic vocabularies, add-one smoothing takes far too much probability from observed events, which is why better smoothing methods (Kneser–Ney) were developed. Neural language models avoid explicit counting altogether: similar words get similar embeddings, so probability is shared between related contexts instead of spread uniformly.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Speech and Language Processing</span><span class="rl-meta">Dan Jurafsky &amp; James H. Martin · 3rd ed. draft (free online)</span><span class="rl-why">The NLP textbook. Its chapters on n-gram models, vector semantics, RNNs and machine translation match this phase closely.</span></li>
+    <li><span class="rl-title">Efficient Estimation of Word Representations in Vector Space</span><span class="rl-meta">Mikolov et al. · 2013</span><span class="rl-why">The Word2Vec paper.</span></li>
+    <li><span class="rl-title">Neural Machine Translation of Rare Words with Subword Units</span><span class="rl-meta">Sennrich, Haddow &amp; Birch · ACL, 2016</span><span class="rl-why">Introduced BPE to NLP; short and clear.</span></li>
+    <li><span class="rl-title">Sequence to Sequence Learning with Neural Networks</span><span class="rl-meta">Sutskever, Vinyals &amp; Le · NeurIPS, 2014</span><span class="rl-why">The encoder–decoder model.</span></li>
+    <li><span class="rl-title">Neural Machine Translation by Jointly Learning to Align and Translate</span><span class="rl-meta">Bahdanau, Cho &amp; Bengio · 2014 (ICLR 2015)</span><span class="rl-why">The paper that introduced attention, the direct ancestor of the transformer.</span></li>
+    <li><span class="rl-title">Let's build the GPT Tokenizer</span><span class="rl-meta">Andrej Karpathy · video</span><span class="rl-why">Builds a byte-level BPE tokenizer from scratch and explains many of tokenization's quirks.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>From counts to meaning, in twelve cards.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Bag of Words">Document = vector of word counts. Ignores order, sparse, no semantics.</div>
+    <div class="flash" data-front="TF-IDF">tf × log(N/df). High for words frequent in this document but rare in the corpus. The basis of keyword search.</div>
+    <div class="flash" data-front="BM25">A refined TF-IDF ranking function. Still the keyword-search default (Elasticsearch, OpenSearch).</div>
+    <div class="flash" data-front="Token">The unit an LLM reads and writes: often a subword. ~4 characters or ¾ of a word in English.</div>
+    <div class="flash" data-front="BPE">Start from characters or bytes and repeatedly merge the most frequent adjacent pair. GPT-style tokenizers.</div>
+    <div class="flash" data-front="Why tokens matter">Pricing, context-window limits, non-English costing more, character-level blind spots.</div>
+    <div class="flash" data-front="Embedding">A dense learned vector where geometric closeness means semantic similarity.</div>
+    <div class="flash" data-front="Distributional hypothesis">"You shall know a word by the company it keeps." Similar contexts mean similar meanings.</div>
+    <div class="flash" data-front="Word2Vec">Skip-gram / CBOW: predict context words; negative sampling. Static vectors (2013).</div>
+    <div class="flash" data-front="Contextual embedding">A different vector per occurrence, computed by a transformer from the whole sentence.</div>
+    <div class="flash" data-front="Language model">Assigns \( P(w_t \mid w_{&lt;t}) \). Generate text by repeatedly predicting the next token.</div>
+    <div class="flash" data-front="Perplexity">exp(cross-entropy). "How many choices the model is torn between". Lower is better.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Build a TF-IDF search over 100 of your own documents (Confluence pages, READMEs) with scikit-learn.</li>
+      <li>Use <code>tiktoken</code> to count tokens for an English paragraph and its translation into another language you know. Compare.</li>
+      <li>Load pre-trained GloVe vectors with <code>gensim</code> and try analogies: <code>most_similar(positive=["paris","germany"], negative=["france"])</code>.</li>
+      <li>Embed 20 sentences with a <code>sentence-transformers</code> model and find the most similar pairs by cosine similarity.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 5, The Transformer Architecture</span><p>You now have tokens, embeddings and the next-word objective. Phase 5 answers the central question: how does a model let every token look at every other token to build context-aware meaning? That mechanism is <strong>self-attention</strong>, and it's the core of every LLM.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-04.js"></script>
+</body>
+</html>

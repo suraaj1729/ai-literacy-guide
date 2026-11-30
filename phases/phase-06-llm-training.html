@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 6 · How LLMs Are Built &amp; Trained — The One Guide</title>
+<meta name="description" content="Pre-training, scaling laws, instruction tuning, RLHF, Constitutional AI, DPO, reasoning models, mixture-of-experts, quantization and the limitations of LLMs, interactively.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="6">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 06 · Book III · Rivendell</span>
+      <h1>How LLMs Are <span class="accent">Built &amp; Trained</span></h1>
+      <p class="lede">You know the transformer. But a randomly initialized transformer knows nothing, and a freshly pre-trained one is a brilliant but unruly text-completer, not a helpful assistant. This phase follows the whole lifecycle: <strong>pre-training</strong> on trillions of tokens, <strong>scaling laws</strong>, <strong>instruction tuning</strong>, <strong>alignment</strong> with human and AI feedback, modern innovations (<strong>reasoning, mixture-of-experts, multimodality, quantization</strong>), and the <strong>limitations</strong> every engineer must design around.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>10</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🏗️ From <b>raw text → assistant</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">06</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Describe the full LLM lifecycle, from data to deployed assistant</li>
+      <li>Explain pre-training data pipelines and the 6ND compute rule</li>
+      <li>Use scaling laws (Chinchilla) to reason about model and data size</li>
+      <li>Explain SFT, chat templates, RLHF, reward models, RLAIF and DPO</li>
+      <li>Describe reasoning models and test-time compute</li>
+      <li>Explain mixture-of-experts and why it decouples size from cost</li>
+      <li>Estimate memory needs and the effect of quantization</li>
+      <li>Explain why LLMs hallucinate, and the other key limitations</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="pretraining">
+  <div class="section-head">
+    <span class="section-num">6.1</span>
+    <div><h2>Pre-training &amp; Scaling Laws</h2><p>Where the knowledge comes from, and why "bigger" kept working.</p></div>
+  </div>
+
+  <p class="lead-p">Building a modern assistant happens in stages. Each stage uses very different data, compute and goals, and each one changes the model's <em>behavior</em> in a characteristic way. Step through the lifecycle and see how the same question is answered at each stage:</p>
+  <div class="demo">
+    <div class="demo-head"><span>🛤️</span><h4>The LLM Lifecycle: same prompt, different stages</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-life"></div>
+  </div>
+
+  <h3 id="pt-data">The pre-training data</h3>
+  <p><strong>Pre-training</strong> is self-supervised next-token prediction (Phases 4–5) over a gigantic, diverse text corpus. It's where the model acquires grammar, world knowledge, coding skill and reasoning patterns, and it uses over 95% of the total compute. Typical sources include filtered web crawls (Common Crawl), books, Wikipedia, scientific papers, code repositories, and curated or synthetic data. Raw web data is mostly junk, so the pipeline matters as much as the model:</p>
+  <div class="demo">
+    <div class="demo-head"><span>🧹</span><h4>The Data Refinery: from web crawl to training tokens</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-data"></div>
+  </div>
+  <h4>The objective, stated precisely</h4>
+  <p>Pre-training minimizes one number: the average negative log-probability the model assigns to each actual next token, over every position of every document in the corpus.</p>
+  <div class="eq"><span class="eq-label">Pre-training loss</span>
+    $$\mathcal{L}(\theta) = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta\big(x_t \mid x_1, \dots, x_{t-1}\big)$$
+    <p class="eq-plain">The same cross-entropy as Phase 4's language models and Phase 5's tiny GPT, now computed over trillions of tokens. A loss of 2.0 nats means the model gives the true next token, on average, probability \( e^{-2} \approx 0.14 \) in the geometric-mean sense.</p>
+  </div>
+  <p>Nothing in this objective mentions grammar, facts, code or reasoning. They're learned because they help predict the next token: to continue "The capital of Australia is" the model benefits from knowing geography; to continue a half-written Java method it benefits from understanding Java. The loss rewards any internal machinery that improves prediction, and at sufficient scale that machinery becomes remarkably general.</p>
+
+  <h4>The data pipeline, stage by stage</h4>
+  <p>Data quality is now widely considered the single biggest lever in pre-training, which is why labs guard their pipelines closely. The stages below are the standard ones described in published reports (for example the FineWeb, Dolma and Llama 3 papers):</p>
+  <ol class="steps">
+    <li><strong>Extraction</strong>Strip HTML, menus, cookie banners and boilerplate from crawled pages, keeping the main text. Different extractors produce noticeably different model quality.</li>
+    <li><strong>Language identification</strong>Classify each document's language and route it to per-language buckets, so the mixture across languages is controlled deliberately.</li>
+    <li><strong>Heuristic filters</strong>Drop documents with too few words, too many symbols, very long repeated lines, little punctuation, or lots of "lorem ipsum"-style junk.</li>
+    <li><strong>Deduplication</strong>Exact duplicates are removed by hashing; <em>near</em>-duplicates (the same article on fifty sites with different headers) by MinHash, which estimates the overlap between documents' sets of word sequences. Duplicated text wastes compute and encourages memorization.</li>
+    <li><strong>Quality classification</strong>A small classifier, trained to recognize text resembling high-quality references (textbooks, Wikipedia, educational pages), scores every document; low scorers are dropped or down-weighted.</li>
+    <li><strong>Safety and privacy filtering</strong>Remove or mask personal information (emails, phone numbers) and filter toxic or illegal content.</li>
+    <li><strong>Decontamination</strong>Remove documents that contain benchmark test questions, so later evaluations measure ability rather than memory.</li>
+    <li><strong>Mixing</strong>Combine sources with chosen weights (for example web text, code, math, scientific papers, books, multilingual data), often up-weighting high-value sources by repeating them. Mixtures are tuned with small proxy models before the large run.</li>
+  </ol>
+  <p>Two further trends matter. <strong>Synthetic data</strong>, text generated by earlier models (rewritten web pages, generated textbooks and exercises, worked solutions), is now a substantial ingredient, especially for code, math and reasoning. And <strong>data repetition</strong> has limits: one study of data-constrained training (Muennighoff et al., 2023) found that repeating the same data for up to about four epochs is nearly as good as fresh data, after which returns fall off quickly. With high-quality text becoming scarce relative to compute, both trends are likely to continue.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Model</th><th>Year</th><th>Parameters</th><th>Training tokens</th><th>Tokens per parameter</th></tr></thead>
+    <tbody>
+      <tr><td>GPT-3</td><td>2020</td><td>175B</td><td>~300B</td><td>~1.7</td></tr>
+      <tr><td>Chinchilla</td><td>2022</td><td>70B</td><td>1.4T</td><td>~20</td></tr>
+      <tr><td>Llama 2</td><td>2023</td><td>7B–70B</td><td>2T</td><td>~29–285</td></tr>
+      <tr><td>Llama 3</td><td>2024</td><td>8B–405B</td><td>15T+</td><td>~37–1,900</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Figures from the respective published papers and model cards. Frontier labs often don't disclose details for closed models.</p>
+
+  <h3 id="compute">How much compute?</h3>
+  <p>A remarkably useful rule of thumb: training a transformer costs about <strong>6 floating-point operations per parameter per token</strong> (2 for the forward pass, 4 for the backward pass).</p>
+  <div class="eq"><span class="eq-label">Training compute</span>
+    $$C \approx 6\,N\,D$$
+    <dl class="eq-legend">
+      <dt>\( C \)</dt><dd>total training compute in FLOPs (floating-point operations)</dd>
+      <dt>\( N \)</dt><dd>number of model parameters</dd>
+      <dt>\( D \)</dt><dd>number of training tokens</dd>
+    </dl>
+    <p class="eq-plain">GPT-3: 6 × 175×10⁹ × 300×10⁹ ≈ 3×10²³ FLOPs, which is thousands of GPUs running for weeks.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">From FLOPs to GPU-hours</div><div class="w-body">
+    <p>Train a 7-billion-parameter model on 2 trillion tokens.</p>
+    <ol class="w-steps">
+      <li><strong>Compute:</strong> \( C = 6 \times 7\times10^{9} \times 2\times10^{12} = 8.4\times10^{22} \) FLOPs.</li>
+      <li><strong>Useful throughput per GPU:</strong> a current datacenter GPU offers on the order of \(10^{15}\) FLOP/s in 16-bit arithmetic at peak, but real training achieves only part of that because of communication and memory stalls. A "model FLOPs utilization" (MFU) of about 40% is typical, so assume \( 4\times10^{14} \) FLOP/s.</li>
+      <li><strong>GPU-seconds:</strong> \( 8.4\times10^{22} / 4\times10^{14} = 2.1\times10^{8} \), about <strong>58,000 GPU-hours</strong>.</li>
+      <li><strong>Wall-clock:</strong> on 1,000 GPUs, about 2.4 days, if everything goes smoothly.</li>
+    </ol>
+    <div class="answer">At a rental price of a few dollars per GPU-hour, that's in the low hundreds of thousands of dollars for the final run alone. Frontier models use roughly 100–1,000× more compute, which is how training budgets reach tens or hundreds of millions of dollars, before counting the many smaller experiments that precede the big run.</div>
+  </div></div>
+
+  <h4>Why training needs thousands of GPUs: memory and parallelism</h4>
+  <p>Compute isn't the only constraint. As Phase 11 explains in detail, standard mixed-precision training with Adam needs about <strong>16 bytes per parameter</strong> (16-bit weights and gradients, plus 32-bit master weights and two optimizer states), before counting activations. For a 70B model that's about 1.1 TB, far beyond any single GPU's memory. Training therefore spreads the work across many GPUs in several complementary ways:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>What is split</th><th>Main cost</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Data parallelism</strong></td><td>Each GPU processes different examples with a full copy of the model; gradients are averaged</td><td>Every GPU must hold the whole model</td></tr>
+      <tr><td><strong>Sharded data parallelism</strong> (ZeRO, FSDP)</td><td>Optimizer states, gradients and even weights are split across GPUs and gathered when needed</td><td>More communication</td></tr>
+      <tr><td><strong>Tensor parallelism</strong></td><td>Individual matrix multiplications are split across GPUs (each holds a slice of every weight matrix)</td><td>Very frequent communication; needs fast links within a server</td></tr>
+      <tr><td><strong>Pipeline parallelism</strong></td><td>Different layers live on different GPUs; micro-batches flow through like an assembly line</td><td>Idle "bubbles" at the start and end of each batch</td></tr>
+      <tr><td><strong>Expert parallelism</strong></td><td>Different MoE experts live on different GPUs (Section 6.3)</td><td>Routing tokens between GPUs</td></tr>
+    </tbody>
+  </table></div>
+  <p>Large runs combine all of them ("3-D" or "4-D" parallelism). Other standard ingredients: batch sizes of millions of tokens per step, a learning-rate warmup followed by a slow decay, gradient clipping, frequent checkpoints, and engineering to detect and recover from hardware failures and occasional <em>loss spikes</em>, sudden jumps in loss that may require rolling back to an earlier checkpoint.</p>
+
+  <h3 id="scaling">Scaling laws</h3>
+  <p>In 2020 (Kaplan et al., OpenAI) and 2022 (Hoffmann et al., DeepMind's "Chinchilla" paper), researchers found that loss falls <strong>smoothly and predictably</strong> as a power law in model size, data and compute. That turned LLM building from alchemy into engineering: you can predict a large model's loss from small experiments before spending millions.</p>
+  <div class="eq"><span class="eq-label">Chinchilla scaling law (fitted form)</span>
+    $$L(N, D) = E + \frac{A}{N^{\alpha}} + \frac{B}{D^{\beta}}$$
+    <dl class="eq-legend">
+      <dt>\( E \)</dt><dd>irreducible loss: the entropy of natural text itself</dd>
+      <dt>\( A/N^\alpha \)</dt><dd>loss due to limited model size: shrinks as parameters grow</dd>
+      <dt>\( B/D^\beta \)</dt><dd>loss due to limited data: shrinks as tokens grow</dd>
+    </dl>
+    <p class="eq-plain">For a fixed compute budget, there's an optimal balance between parameters and data. Chinchilla's answer was roughly <strong>20 tokens per parameter</strong>, which meant GPT-3-era models were heavily <em>under-trained</em>.</p>
+  </div>
+  <div class="worked"><div class="w-head">Chinchilla versus Gopher, computed from the fitted law</div><div class="w-body">
+    <p>The Chinchilla paper's parametric fit uses \( E = 1.69 \), \( A = 406.4 \), \( B = 410.7 \), \( \alpha = 0.34 \), \( \beta = 0.28 \). Compare two models trained with similar compute.</p>
+    <ol class="w-steps">
+      <li><strong>Gopher</strong>: \( N = 280 \)B, \( D = 300 \)B tokens. Compute \( 6ND \approx 5.0\times10^{23} \). Model term \( A/N^\alpha \approx 0.052 \); data term \( B/D^\beta \approx 0.251 \). Predicted loss ≈ <strong>1.993</strong>.</li>
+      <li><strong>Chinchilla</strong>: \( N = 70 \)B, \( D = 1.4 \)T tokens. Compute \( \approx 5.9\times10^{23} \), similar. Model term ≈ 0.084; data term ≈ 0.163. Predicted loss ≈ <strong>1.937</strong>.</li>
+      <li><strong>Read the terms:</strong> Gopher's loss is dominated by its data term (0.251): it's huge but under-fed. Chinchilla trades a slightly larger model term for a much smaller data term.</li>
+    </ol>
+    <div class="answer">For about the same compute, the model one quarter the size has lower loss, and it's four times cheaper to run afterwards. That's the lesson that reshaped the field. (The fitted constants describe that paper's setup; other datasets and architectures give different constants, though the shape of the law holds broadly.)</div>
+  </div></div>
+
+  <details class="deep"><summary>Where "20 tokens per parameter" comes from</summary><div class="deep-body">
+    <p>With a fixed compute budget \( C = 6ND \), choosing \(N\) fixes \( D = C/(6N) \). Substituting into the loss and minimizing over \(N\) gives optimal sizes that grow as powers of the budget: \( N^* \propto C^{a} \) and \( D^* \propto C^{b} \) with \( a + b = 1 \). The Chinchilla analysis found \( a \approx b \approx 0.5 \): parameters and tokens should grow at the same rate, so their ratio stays roughly constant, empirically about 20 tokens per parameter.</p>
+    <p>Applying it: for a budget of \( C = 10^{24} \) FLOPs, setting \( D = 20N \) gives \( 6 \cdot N \cdot 20N = 10^{24} \), so \( N = \sqrt{10^{24}/120} \approx 91 \)B parameters and \( D \approx 1.8 \)T tokens. (The earlier Kaplan et al. analysis had recommended growing parameters much faster than data; the difference was largely traced to details of how the learning-rate schedule was set in the smaller runs.)</p>
+  </div></details>
+
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Scaling Law Lab: spend your compute budget</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-scaling"></div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Beyond Chinchilla: "over-training" for inference</span><p>Chinchilla-optimal minimizes <em>training</em> cost for a given loss. But a model is trained once and served billions of times, so labs now deliberately train <strong>smaller models on far more tokens</strong> (Llama 3 8B saw 15T+ tokens, over 1,800 per parameter). A smaller model is cheaper and faster to run for every user forever.</p></div>
+  <div class="callout myth"><span class="callout-title">"Emergent abilities"</span><p>Some capabilities (multi-step arithmetic, following complex instructions) appear to "switch on" suddenly at a certain scale. Later research argued much of that suddenness comes from all-or-nothing metrics: measured with smoother metrics, improvement is often gradual. Either way, scale clearly unlocks qualitatively new behavior.</p></div>
+
+  <h4>What the base model knows, and what it doesn't</h4>
+  <p>After pre-training, the base model is a powerful but raw document completer. It contains vast knowledge and skill, but it has no notion of being an assistant, no consistent persona, no reliable tendency to tell the truth rather than continue in the style of whatever it's reading, and no awareness of anything after its data cutoff. Prompted with a forum question, it may continue with other users' replies; prompted with a misleading premise, it happily continues the misleading text. Everything in Section 6.2 is about shaping this raw capability into dependable behavior.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 6.1</span>
+    <ol>
+      <li>Using the Chinchilla rule of thumb, how many tokens should a compute-optimal 13B-parameter model see, and how much compute is that?</li>
+      <li>Why is near-duplicate removal important even when exact duplicates are already removed?</li>
+      <li>A lab wants a model that will serve billions of requests. Why might it train an 8B model on 15T tokens instead of a compute-optimal larger model?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> About \( 20 \times 13\text{B} = 260 \)B tokens; compute \( 6 \times 13\times10^9 \times 2.6\times10^{11} \approx 2.0\times10^{22} \) FLOPs.</p>
+      <p><b>2.</b> The web contains countless lightly modified copies (syndicated articles, boilerplate-wrapped pages, scraped forums). They waste training compute, distort the data mixture, increase memorization of particular passages, and can leak test data.</p>
+      <p><b>3.</b> Training cost is paid once; inference cost is paid on every request. A smaller model trained far beyond the compute-optimal point reaches good quality and is much cheaper and faster per token for its whole deployed life.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Pre-training">
+    <div class="q" data-answer="1">
+      <div class="q-text">Approximately how many FLOPs does it take to train a 7B-parameter model on 2T tokens?</div>
+      <div class="q-opts"><button class="q-opt">~1.4 × 10¹³</button><button class="q-opt">~8.4 × 10²² (6 × 7×10⁹ × 2×10¹²)</button><button class="q-opt">~10¹⁰⁰</button><button class="q-opt">It can't be estimated</button></div>
+      <div class="q-explain"><b>C ≈ 6ND = 6 × 7×10⁹ × 2×10¹² ≈ 8.4 × 10²² FLOPs.</b> That's useful for estimating GPU-hours and cost.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What was Chinchilla's key finding?</div>
+      <div class="q-opts"><button class="q-opt">Bigger models always win, whatever the data</button><button class="q-opt">Data quality doesn't matter</button><button class="q-opt">Transformers stop improving beyond 100B parameters</button><button class="q-opt">For a fixed compute budget, parameters and training tokens should scale together (~20 tokens/param); many models were under-trained</button></div>
+      <div class="q-explain"><b>Balance N and D.</b> The 70B Chinchilla, trained on 1.4T tokens, beat the 280B Gopher, which used the same compute but far fewer tokens.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="alignment">
+  <div class="section-head">
+    <span class="section-num">6.2</span>
+    <div><h2>Instruction Tuning &amp; Alignment</h2><p>Turning a text-completer into a helpful, honest, harmless assistant.</p></div>
+  </div>
+
+  <p class="lead-p">A pre-trained <strong>base model</strong> has absorbed the internet, but it only knows how to <em>continue</em> text. Ask it "What's the capital of France?" and it might continue with three more quiz questions, because that's what such text often looks like online. Post-training teaches it to follow instructions and behave well, with surprisingly little data compared with pre-training.</p>
+
+  <h3 id="sft">Supervised fine-tuning (SFT)</h3>
+  <p><strong>Instruction tuning</strong> continues training on tens of thousands to millions of high-quality <em>(instruction, ideal response)</em> pairs, written by expert humans or by other strong models. The model learns the <em>format</em> of being an assistant: answer the question, follow constraints, use the conversation structure. Conversations are serialized with a <strong>chat template</strong>, special tokens that mark who's speaking:</p>
+  <div class="demo">
+    <div class="demo-head"><span>💬</span><h4>Chat Template: what the model actually sees</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-chat"></div>
+  </div>
+  <div class="callout java"><span class="callout-title">Why this matters to you</span><p>The <code>messages=[{"role": "system", …}, {"role": "user", …}]</code> array you send to an LLM API is rendered into exactly this kind of token string. The system prompt is just tokens at the start of the context. It's influential because the model was trained to treat it that way, not because it's enforced. That's why prompt injection is possible (Phase 12).</p></div>
+
+  <h4>How SFT training works</h4>
+  <p>SFT uses exactly the next-token loss of pre-training, with one important change: the loss is computed only on the <strong>assistant's</strong> tokens. The system prompt and user turns are part of the input the model conditions on, but the model isn't trained to produce them; their positions are masked out of the loss. Otherwise it would learn to imitate users as well as to answer them.</p>
+  <div class="worked"><div class="w-head">Which tokens count in an SFT example</div><div class="w-body">
+    <div class="text-figure">&lt;system&gt; You are a helpful assistant. &lt;/system&gt;     ← masked (no loss)
+&lt;user&gt; What's 12 × 4? &lt;/user&gt;                       ← masked (no loss)
+&lt;assistant&gt; 12 × 4 = 48. &lt;/assistant&gt;               ← loss on every one of these tokens, including the end-of-turn token</div>
+    <ol class="w-steps">
+      <li>The whole conversation is rendered with the chat template and fed in as one sequence.</li>
+      <li>A loss mask marks assistant tokens with 1 and everything else with 0.</li>
+      <li>The loss is the average cross-entropy over the masked-in positions only. Learning to emit the end-of-turn token is what teaches the model when to stop talking.</li>
+    </ol>
+    <div class="answer">SFT changes <em>what kind of document</em> the model believes it's continuing: no longer an arbitrary web page, but a conversation in which the assistant gives helpful, well-formatted answers.</div>
+  </div></div>
+  <p>SFT datasets are small compared with pre-training. InstructGPT's SFT stage used about 13,000 training prompts with human-written demonstrations, and the LIMA study (2023) reported strong results from just 1,000 carefully curated examples. Its "superficial alignment hypothesis" puts it this way: a model's knowledge and abilities come almost entirely from pre-training, and SFT mainly teaches it which style and format to use when interacting. Quality, diversity and consistency of the examples matter far more than volume.</p>
+
+  <h3 id="rlhf">RLHF: Reinforcement Learning from Human Feedback</h3>
+  <p>SFT teaches the format, but "good" responses are hard to write down and easier to <em>recognize</em>. RLHF, popularized by OpenAI's InstructGPT (2022) and used for ChatGPT and Claude, learns from <strong>comparisons</strong>:</p>
+  <ol class="steps">
+    <li><strong>Collect preferences</strong>For many prompts, sample 2+ responses from the SFT model; human labelers pick which one is better.</li>
+    <li><strong>Train a reward model</strong>A model (often the LLM itself with a scalar head) learns to output a score so that preferred responses score higher.</li>
+    <li><strong>Optimize the policy with RL</strong>Use reinforcement learning (classically PPO, Phase 2) to adjust the LLM so its responses get high reward, while a penalty keeps it close to the SFT model.</li>
+  </ol>
+  <div class="eq"><span class="eq-label">Reward model loss (Bradley–Terry)</span>
+    $$\mathcal{L}_{RM} = -\log \sigma\big(r(x, y_w) - r(x, y_l)\big)$$
+    <p class="eq-plain">For prompt x, push the score of the preferred ("winning") response \( y_w \) above the rejected ("losing") \( y_l \). Only the <em>difference</em> matters.</p>
+  </div>
+  <details class="deep"><summary>Why the Bradley–Terry form? From preferences to scores</summary><div class="deep-body">
+    <p>The Bradley–Terry model (1952, originally for ranking sports teams and chess players) assumes each option has a hidden strength \(r\), and that the probability one beats the other depends only on the difference in strengths: \( P(y_w \succ y_l) = \sigma\big(r(x, y_w) - r(x, y_l)\big) \). The reward-model loss above is just the negative log-likelihood of the observed human choices under this model: maximum likelihood again (Phase 0). The scores are only defined up to a constant (adding 10 to every reward changes no probability), which is why only differences matter and why reward values are typically normalized before use.</p>
+  </div></details>
+  <div class="worked"><div class="w-head">The reward-model loss on one comparison</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Scores:</strong> the reward model gives the preferred answer \( r_w = 2.0 \) and the rejected one \( r_l = 0.5 \).</li>
+      <li><strong>Implied preference probability:</strong> \( \sigma(2.0 - 0.5) = \sigma(1.5) \approx 0.818 \).</li>
+      <li><strong>Loss:</strong> \( -\ln 0.818 \approx 0.20 \). Small, because the model already agrees with the human.</li>
+      <li><strong>If the scores were reversed</strong> (\( r_w = 0.5, r_l = 2.0 \)): \( -\ln\sigma(-1.5) \approx 1.70 \), a large loss whose gradient pushes \( r_w \) up and \( r_l \) down.</li>
+    </ol>
+    <div class="answer">Training on tens of thousands of such comparisons (InstructGPT used about 33,000 prompts for its reward model) produces a model that scores any response for how much humans would like it. Human labelers agree with each other only around 70–80% of the time on many such comparisons, so reward models inherit real noise and ambiguity.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⚖️</span><h4>Be the Labeler: train a reward model with your preferences</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-rm"></div>
+  </div>
+  <div class="eq"><span class="eq-label">RL objective with KL penalty</span>
+    $$\max_{\pi_\theta}\; \mathbb{E}_{y \sim \pi_\theta}\big[r(x, y)\big] - \beta\, D_{KL}\big(\pi_\theta \,\Vert\, \pi_{\text{SFT}}\big)$$
+    <p class="eq-plain">Get high reward, but don't drift too far from the original model. Without the KL "leash" the policy finds loopholes in the imperfect reward model (<strong>reward hacking</strong>): absurdly long answers, flattery, repetition.</p>
+  </div>
+  <h4>How the RL step actually runs</h4>
+  <p>In the RL phase, the LLM is the policy: a "state" is the prompt plus the tokens generated so far, an "action" is the next token, and the reward arrives once the response is finished. The loop repeats thousands of times:</p>
+  <ol class="steps">
+    <li><strong>Generate</strong>Sample responses to a batch of prompts from the current policy.</li>
+    <li><strong>Score</strong>The reward model scores each complete response. A per-token KL penalty, \( -\beta \log\frac{\pi_\theta(y_t \mid \cdot)}{\pi_{\text{SFT}}(y_t \mid \cdot)} \), is applied at each token, so every token that the policy makes much more likely than the original model would costs a little reward.</li>
+    <li><strong>Estimate advantages</strong>A value model (the "critic", Phase 2's actor–critic) estimates how good each partial response is, so each token can be credited with how much better or worse things went than expected.</li>
+    <li><strong>Update</strong>Increase the probability of tokens with positive advantage and decrease those with negative advantage, using PPO's clipped objective so that no single update moves the policy too far.</li>
+  </ol>
+  <div class="eq"><span class="eq-label">PPO's clipped objective (per token)</span>
+    $$L^{\text{clip}} = \mathbb{E}\Big[\min\big(\rho_t A_t,\ \text{clip}(\rho_t,\,1-\epsilon,\,1+\epsilon)\,A_t\big)\Big], \qquad \rho_t = \frac{\pi_\theta(y_t \mid s_t)}{\pi_{\text{old}}(y_t \mid s_t)}$$
+    <dl class="eq-legend">
+      <dt>\( \rho_t \)</dt><dd>how much more (or less) likely the updated policy makes this token than the policy that generated it</dd>
+      <dt>\( A_t \)</dt><dd>the advantage: positive if this token led to a better-than-expected outcome</dd>
+      <dt>\( \epsilon \)</dt><dd>the clip range, typically 0.1–0.2</dd>
+    </dl>
+  </div>
+  <div class="worked"><div class="w-head">How clipping limits an update (ε = 0.2)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>A good token made much more likely:</strong> \( A = 2.0,\ \rho = 1.5 \). Unclipped \( \rho A = 3.0 \); clipped \( 1.2 \times 2.0 = 2.4 \). The minimum is 2.4, so there's no reward for pushing the ratio beyond 1.2.</li>
+      <li><strong>A good token made less likely:</strong> \( A = 2.0,\ \rho = 0.5 \). Unclipped 1.0; clipped \( 0.8 \times 2.0 = 1.6 \). The minimum is 1.0: the full unclipped penalty applies, so the model is pushed to fix the mistake.</li>
+      <li><strong>A bad token made less likely:</strong> \( A = -1.0,\ \rho = 0.5 \). Unclipped −0.5; clipped \( 0.8 \times (-1.0) = -0.8 \). The minimum is −0.8: there's no extra credit for suppressing it beyond the clip range.</li>
+    </ol>
+    <div class="answer">Clipping removes the incentive for any one update to change a token's probability by more than about ±20%, while always allowing updates that correct a step in the wrong direction. It's a cheap, effective way to keep RL on large language models stable.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎣</span><h4>Reward Hacking &amp; the KL Leash</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-kl"></div>
+  </div>
+  <div class="callout key"><span class="callout-title">A striking result</span><p>In the InstructGPT paper, human labelers preferred the outputs of a <strong>1.3B</strong> RLHF model over the original <strong>175B</strong> GPT-3, a model more than 100× larger. Alignment doesn't add much knowledge, but it makes the existing knowledge far more <em>usable</em>.</p></div>
+
+  <h3 id="rlaif-dpo">RLAIF, Constitutional AI &amp; DPO</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📜</span>Constitutional AI / RLAIF</h5><p>Anthropic's approach (2022): write down a set of principles (a "constitution"). The model critiques and revises its own outputs against them, and an <strong>AI</strong> judge, rather than only humans, produces preference labels. This scales feedback and makes the values explicit and inspectable.</p></div>
+    <div class="card"><h5><span class="ico">🎯</span>DPO: Direct Preference Optimization</h5><p>Rafailov et al. (2023) showed you can skip the separate reward model and RL loop: optimize the LLM <em>directly</em> on preference pairs with a simple classification-style loss. It's simpler and more stable, and widely used for open models.</p></div>
+  </div>
+  <div class="eq"><span class="eq-label">DPO loss</span>
+    $$\mathcal{L}_{DPO} = -\log\sigma\!\left(\beta \log\frac{\pi_\theta(y_w\mid x)}{\pi_{\text{ref}}(y_w\mid x)} - \beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\text{ref}}(y_l\mid x)}\right)$$
+    <p class="eq-plain">Raise the probability of the preferred answer and lower the rejected one, both measured <em>relative to the reference model</em>, which acts as a built-in KL leash.</p>
+  </div>
+
+  <details class="deep"><summary>Where the DPO loss comes from</summary><div class="deep-body">
+    <p>The KL-regularized RLHF objective has a known exact solution: the optimal policy is the reference policy reweighted by exponentiated reward, \( \pi^*(y \mid x) = \frac{1}{Z(x)}\,\pi_{\text{ref}}(y \mid x)\,\exp\big(r(x, y)/\beta\big) \), where \( Z(x) \) normalizes the probabilities.</p>
+    <p>Rearranging expresses the reward in terms of the policy: \( r(x, y) = \beta\log\frac{\pi^*(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + \beta\log Z(x) \). Substitute this into the Bradley–Terry preference probability \( \sigma(r(x, y_w) - r(x, y_l)) \). The awkward \( \beta\log Z(x) \) term appears in both rewards and cancels in the difference. What's left is a preference probability written entirely in terms of the policy's own log-probabilities, and its negative log-likelihood is exactly the DPO loss. The language model is trained to <em>be</em> the reward model implicitly, with no separate reward model and no sampling loop.</p>
+  </div></details>
+  <div class="worked"><div class="w-head">One DPO update, in numbers</div><div class="w-body">
+    <p>With \( \beta = 0.1 \), sum the log-probabilities of every token in each response:</p>
+    <ol class="w-steps">
+      <li><strong>Preferred answer:</strong> current policy −12.0, reference −14.0. Log-ratio \( = +2.0 \): the policy already likes it more than the reference does.</li>
+      <li><strong>Rejected answer:</strong> current policy −15.0, reference −13.0. Log-ratio \( = -2.0 \): the policy already likes it less.</li>
+      <li><strong>DPO margin:</strong> \( \beta(2.0 - (-2.0)) = 0.4 \). Loss \( = -\ln\sigma(0.4) \approx 0.51 \).</li>
+      <li><strong>At the start of training</strong> the policy equals the reference, both log-ratios are 0, and the loss is \( -\ln 0.5 \approx 0.69 \).</li>
+    </ol>
+    <div class="answer">The loss keeps decreasing as the gap between the two log-ratios grows, but with diminishing returns (it's a logistic curve), and β sets how far the policy is willing to move from the reference to express a preference. That's the same "leash" as RLHF's KL penalty, built into the loss.</div>
+  </div></div>
+
+  <h4>GRPO and RL with verifiable rewards</h4>
+  <p>For tasks with checkable answers (math with known solutions, code with unit tests), there's no need for a learned reward model: a program can grade the output. <strong>GRPO</strong> (Group Relative Policy Optimization, introduced in DeepSeek's math work and used for DeepSeek-R1) also drops PPO's value network. For each prompt it samples a group of responses, scores them, and uses each response's standing <em>within its group</em> as its advantage.</p>
+  <div class="worked"><div class="w-head">Group-relative advantages</div><div class="w-body">
+    <p>For one math problem, the policy samples 8 solutions; a checker marks them correct (1) or wrong (0): 1, 0, 1, 1, 0, 0, 0, 1.</p>
+    <ol class="w-steps">
+      <li><strong>Group mean:</strong> 0.5. <strong>Standard deviation:</strong> 0.5.</li>
+      <li><strong>Advantage</strong> \( = (r - \text{mean})/\text{std} \): +1.0 for each correct solution, −1.0 for each wrong one.</li>
+      <li><strong>Update:</strong> every token of the correct solutions is made more likely and every token of the wrong ones less likely (with PPO-style clipping and a KL term).</li>
+      <li><strong>If all 8 were correct</strong> (or all wrong), every advantage would be 0 and the problem would contribute nothing: it's too easy (or too hard) to learn from right now.</li>
+    </ol>
+    <div class="answer">The group itself provides the baseline that a value network would otherwise estimate, which saves memory and simplifies training. Trained this way on many verifiable problems, models learned to produce long reasoning, double-check their work and backtrack, without being shown examples of such reasoning (Section 6.3).</div>
+  </div></div>
+
+  <h4>Constitutional AI in two stages</h4>
+  <p>Anthropic's Constitutional AI paper (2022) used a written list of principles in two stages. In the <strong>supervised stage</strong>, the model drafts responses to difficult prompts, critiques its own draft against a randomly chosen principle, and revises it; the revised responses become SFT data. In the <strong>RL stage</strong>, the model compares pairs of responses against the principles to produce AI-generated preference labels, which train the preference model used for RL ("RL from AI feedback"). Human effort shifts from labeling many individual examples to writing and refining the principles, which also makes the intended values explicit and auditable.</p>
+
+  <h4>The full modern post-training pipeline</h4>
+  <p>Current assistant models typically go through several rounds rather than one pass: SFT on curated and synthetic demonstrations; preference optimization (RLHF with PPO, DPO or variants) for helpfulness, harmlessness and style; RL on verifiable rewards for math, code and agentic tasks; targeted safety training (refusing genuinely harmful requests while avoiding <em>over-refusal</em> of benign ones); and extensive evaluation and red-teaming between rounds. Labs publish varying levels of detail, but this overall shape is common across published reports.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 6.2</span>
+    <ol>
+      <li>A reward model scores two responses 1.0 and 1.0. What preference probability does it imply, and what's the loss if humans preferred the first?</li>
+      <li>In PPO with ε = 0.2, a token has advantage +1 and ratio 1.3. What value does the clipped objective use?</li>
+      <li>Why does DPO need a reference model at all?</li>
+      <li>In GRPO, a prompt's 8 samples all score 1. What happens, and what does that suggest about data selection?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \sigma(0) = 0.5 \); loss \( = -\ln 0.5 \approx 0.69 \).</p>
+      <p><b>2.</b> \( \min(1.3 \times 1,\ 1.2 \times 1) = 1.2 \).</p>
+      <p><b>3.</b> The reference defines the starting point that preferences are measured relative to, and it plays the role of the KL leash: without it, the loss could be lowered by making responses' probabilities extreme in ways unrelated to quality, drifting far from the capable pre-trained model.</p>
+      <p><b>4.</b> All advantages are 0, so the prompt provides no learning signal. Effective RL training focuses on problems of the right difficulty: ones the model sometimes, but not always, solves.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Alignment">
+    <div class="q" data-answer="2">
+      <div class="q-text">A base (pre-trained only) model is asked "Write a haiku about rain." What's a typical failure?</div>
+      <div class="q-opts"><button class="q-opt">It refuses for safety reasons</button><button class="q-opt">It answers perfectly</button><button class="q-opt">It continues the text in some plausible web-like way (e.g. more prompts) instead of following the instruction</button><button class="q-opt">It outputs only token IDs</button></div>
+      <div class="q-explain"><b>It completes text rather than following instructions.</b> SFT teaches the assistant format; RLHF/DPO refine the quality and behavior.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is the KL penalty in RLHF for?</div>
+      <div class="q-opts"><button class="q-opt">Keeping the policy close to the SFT model, so it doesn't exploit flaws in the reward model</button><button class="q-opt">Speeding up tokenization</button><button class="q-opt">Making the model bigger</button><button class="q-opt">Removing the need for human labels</button></div>
+      <div class="q-explain"><b>A leash against reward hacking.</b> The reward model is only an imperfect proxy for human judgment; optimizing it without limits finds its blind spots.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="modern">
+  <div class="section-head">
+    <span class="section-num">6.3</span>
+    <div><h2>Modern Innovations</h2><p>Reasoning models, mixture-of-experts, multimodality and quantization.</p></div>
+  </div>
+
+  <h3 id="reasoning">Reasoning models &amp; test-time compute</h3>
+  <p>Researchers noticed in 2022 that simply asking a model to <strong>"think step by step"</strong> (chain-of-thought prompting) dramatically improved math and logic accuracy. Writing intermediate steps gives the model more computation, and a scratchpad, before committing to an answer. Every token generated is another forward pass of "thinking".</p>
+  <p><strong>Reasoning models</strong> (OpenAI's o-series from 2024, DeepSeek-R1, and "extended thinking" modes in Claude and other models) take this further: they're trained with <strong>reinforcement learning on verifiable rewards</strong> (math answers that can be checked, code that must pass tests) to produce long internal reasoning, including exploring alternatives, catching their own mistakes and backtracking, before answering. This opened a new scaling axis: <strong>test-time compute</strong>. Instead of only a bigger model, let the model think longer.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🧠</span><h4>Direct Answer vs. Thinking Step by Step</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cot"></div>
+  </div>
+  <h4>Why thinking out loud helps: computation per token is fixed</h4>
+  <p>A transformer performs a fixed amount of computation for each token it produces: one pass through its \(L\) layers. Any reasoning that must happen <em>before</em> emitting the answer token has to fit inside those layers. Multiplying two four-digit numbers in one step, or resolving a five-step logic puzzle, may simply need more sequential computation than one pass provides. Writing intermediate steps turns one hard step into many easy ones: each generated token is fed back as input, so the model can read its own partial results and build on them. The generated text acts as both extra computation and working memory. This also explains why asking for the answer <em>first</em> and the reasoning afterwards doesn't help accuracy: the answer was already committed before any reasoning was written.</p>
+
+  <h4>Spending more compute at test time</h4>
+  <p>Reasoning is one way to trade more inference compute for accuracy; sampling several answers is another. <strong>Self-consistency</strong> samples several independent reasoning chains and takes the majority answer.</p>
+  <div class="worked"><div class="w-head">How majority voting raises accuracy</div><div class="w-body">
+    <p>Suppose each independent reasoning chain reaches the correct answer with probability 0.6, and wrong answers are scattered (they rarely agree with each other).</p>
+    <ol class="w-steps">
+      <li><strong>One sample:</strong> 60% accuracy.</li>
+      <li><strong>Five samples, majority vote:</strong> correct whenever at least 3 of 5 are right: \( \sum_{k=3}^{5}\binom{5}{k}0.6^k\,0.4^{5-k} \approx 0.683 \).</li>
+      <li><strong>Cost:</strong> five times the tokens.</li>
+    </ol>
+    <div class="answer">Accuracy rises from 60% to about 68% for 5× the compute, more with more samples, as long as individual chains are right more often than not and their errors aren't correlated. If the model is systematically wrong (below 50%, or errors that agree), voting makes things worse. Reasoning models internalize a more efficient version: trying alternatives and checking within one long chain.</div>
+  </div></div>
+  <p>Reasoning models are trained with the RL methods of Section 6.2: reward correct final answers on verifiable problems and let the model discover what kind of reasoning gets there. An important practical detail: the reasoning tokens are generated and billed like any other output tokens, even when the provider shows only a summary of them or hides them entirely. On current Claude models, the depth of thinking is steered with an <strong>effort</strong> setting rather than a fixed token budget (Phase 7).</p>
+
+  <div class="callout warn"><span class="callout-title">Trade-offs</span><p>Reasoning means more output tokens: higher cost and latency (sometimes many seconds to minutes). Use it for hard multi-step problems (complex code, math, planning, analysis), not for simple lookups or chit-chat.</p></div>
+
+  <h3 id="moe">Mixture of Experts (MoE)</h3>
+  <p>In a dense model, every parameter is used for every token. A <strong>Mixture-of-Experts</strong> layer replaces the single FFN with many expert FFNs (e.g. 8, 64 or more) plus a small <strong>router</strong> that sends each token to only the top-k experts (often 1–2, sometimes more). The model can have a huge total parameter count (more knowledge capacity) while each token only pays for the <em>active</em> parameters.</p>
+  <div class="eq"><span class="eq-label">MoE layer</span>
+    $$\text{MoE}(\mathbf{x}) = \sum_{i \in \text{top-}k} g_i(\mathbf{x})\, E_i(\mathbf{x}), \qquad g(\mathbf{x}) = \text{softmax}(W_r\,\mathbf{x})$$
+    <p class="eq-plain">The router scores the experts, the best k process the token, and their outputs are blended by the router weights.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🔀</span><h4>The Router: which experts does each token visit?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-moe"></div>
+  </div>
+  <p>Published examples include Mixtral 8×7B (about 47B total parameters, about 13B active per token, top-2 of 8 experts) and DeepSeek-V3 (671B total, about 37B active). The catch: <em>all</em> experts must still sit in GPU memory, and balancing load across experts is a training challenge.</p>
+  <div class="worked"><div class="w-head">Routing one token through a 4-expert layer</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Router logits</strong> for the token: \( [2.0,\ 1.0,\ 0.5,\ -1.0] \) for experts 1–4.</li>
+      <li><strong>Softmax:</strong> \( [0.609,\ 0.224,\ 0.136,\ 0.030] \).</li>
+      <li><strong>Top-2:</strong> experts 1 and 2. Renormalize their weights to sum to 1: \( 0.731 \) and \( 0.269 \).</li>
+      <li><strong>Output:</strong> \( 0.731 \cdot E_1(\mathbf{x}) + 0.269 \cdot E_2(\mathbf{x}) \). Experts 3 and 4 never run for this token, so their computation is saved.</li>
+    </ol>
+    <div class="answer">Each token pays for two expert FFNs instead of four. Different tokens pick different experts, so across a batch every expert is used. (Some models skip the renormalization or use other gating functions; the principle is the same.)</div>
+  </div></div>
+  <p>Two engineering problems come with routing. If the router learns to favor a few experts, those experts get all the training signal and the others are wasted. An auxiliary <strong>load-balancing loss</strong> (or, in DeepSeek-V3, a bias adjustment without an extra loss) encourages tokens to spread evenly. And because experts are spread across GPUs (expert parallelism), each expert has a <em>capacity</em>: if too many tokens in a batch choose it, the overflow is dropped or rerouted. Some designs add <strong>shared experts</strong> that every token uses, for common knowledge, alongside many small routed experts for specialization. Research on what experts specialize in has found patterns such as particular token types or syntax more often than clean human-readable topics like "the medicine expert".</p>
+
+  <h3 id="multimodal">Multimodal models</h3>
+  <p>Modern frontier models accept images (and often audio or video) alongside text. A common recipe: a <strong>vision encoder</strong> (typically a Vision Transformer, Phase 5) turns an image into a sequence of patch embeddings, a small projection maps them into the LLM's embedding space, and the LLM simply treats them as extra tokens in the context. The model can then read screenshots, charts, handwriting and diagrams. Images cost tokens too, often hundreds to thousands per image, depending on resolution.</p>
+
+  <h3 id="quantization">Model size, memory &amp; quantization</h3>
+  <p>Parameters are numbers stored with a certain precision. Memory for the weights alone is simply <strong>parameters × bytes per parameter</strong>. A 70B model in 16-bit precision needs about 140 GB just for weights, more than any single consumer GPU. <strong>Quantization</strong> stores weights in fewer bits (8, 4, even 2–3), trading a little accuracy for massive memory and speed savings. That's how 7–70B models run on laptops via llama.cpp (GGUF), Ollama or LM Studio.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🗜️</span><h4>Quantization Lab: bits vs. error vs. memory</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-quant"></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Format</th><th>Bytes / param</th><th>7B model</th><th>70B model</th><th>Typical use</th></tr></thead>
+    <tbody>
+      <tr><td>FP32</td><td>4</td><td>28 GB</td><td>280 GB</td><td>Training master weights (legacy)</td></tr>
+      <tr><td>BF16 / FP16</td><td>2</td><td>14 GB</td><td>140 GB</td><td>Standard training &amp; serving</td></tr>
+      <tr><td>INT8 / FP8</td><td>1</td><td>7 GB</td><td>70 GB</td><td>Efficient serving, little quality loss</td></tr>
+      <tr><td>INT4 (GPTQ, AWQ, GGUF Q4)</td><td>0.5</td><td>3.5 GB</td><td>35 GB</td><td>Local / consumer hardware</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Weights only. Serving also needs memory for the KV cache (Phase 5) and activations.</p>
+
+  <div class="worked"><div class="w-head">Quantizing four weights to 8-bit integers</div><div class="w-body">
+    <p>Weights \( [0.12,\ -0.50,\ 0.33,\ 0.90] \), using symmetric "absmax" quantization to signed 8-bit integers (range −127 to 127).</p>
+    <ol class="w-steps">
+      <li><strong>Scale:</strong> the largest absolute value maps to 127: \( s = 0.90/127 \approx 0.007087 \).</li>
+      <li><strong>Quantize:</strong> \( q = \text{round}(w/s) = [17,\ -71,\ 47,\ 127] \), stored in 1 byte each, plus one scale for the group.</li>
+      <li><strong>Dequantize</strong> at compute time: \( q \cdot s = [0.1205,\ -0.5031,\ 0.3331,\ 0.9000] \).</li>
+      <li><strong>Error:</strong> at most about 0.003, under 1% of the range.</li>
+    </ol>
+    <div class="answer">One outlier sets the scale for the whole group: had one weight been 9.0, the step size would be ten times coarser and the small weights would round to almost nothing. That's why practical schemes quantize in small groups (say 32–128 weights, each with its own scale), and why methods such as GPTQ and AWQ pay special attention to the weights that matter most for the model's outputs.</div>
+  </div></div>
+  <p>A few practical facts. 8-bit quantization of weights is usually close to lossless for large models; 4-bit is the common sweet spot for local use, with a small but measurable quality loss that tends to be larger for smaller models; below 4 bits quality drops faster. Quantization can apply to the KV cache too, which matters for long contexts (Phase 5). <strong>NF4</strong>, the 4-bit format used by QLoRA (Phase 11), places its 16 levels to suit normally distributed weights rather than spacing them evenly. And quantizing after training (post-training quantization) is distinct from quantization-aware training, which trains the model to tolerate low precision from the start.</p>
+
+  <h3 id="distillation">Distillation: big models teaching small ones</h3>
+  <p>Many small, capable models are trained partly by <strong>knowledge distillation</strong>: a small "student" learns to match the output distribution of a large "teacher", not just the single correct next token. The teacher's full distribution carries much more information per example ("the next word is probably 'ring', possibly 'sword', certainly not 'banana'") than a one-hot label.</p>
+  <div class="eq"><span class="eq-label">Distillation loss</span>
+    $$\mathcal{L}_{\text{KD}} = T^2 \cdot D_{KL}\Big(\text{softmax}(\mathbf{z}_{\text{teacher}}/T)\ \Big\Vert\ \text{softmax}(\mathbf{z}_{\text{student}}/T)\Big)$$
+    <p class="eq-plain">Soften both distributions with a temperature T (Phase 0) so that the teacher's opinions about unlikely tokens are visible, then minimize the KL divergence between them. The T² factor keeps gradient sizes comparable across temperatures. Often combined with the ordinary next-token loss.</p>
+  </div>
+  <p>A simpler and very common variant is <strong>sequence-level distillation</strong>: generate responses with the teacher and fine-tune the student on them, which is how much synthetic instruction data is produced (Phase 11). Provider terms of service may restrict using a model's outputs to train competing models, so check them.</p>
+
+  <h3 id="long-context">How context windows grew</h3>
+  <p>Context windows went from 2,048 tokens (GPT-3) to hundreds of thousands and then a million or more. Three ingredients made this possible: efficient attention kernels (FlashAttention) and memory savings such as GQA (Phase 5); position schemes that extend to longer sequences (RoPE scaling, Phase 5); and dedicated <em>long-context training</em> phases late in pre-training, on documents long enough to require it. Supporting a long context and using it well are different things: models tend to retrieve isolated facts from long contexts more reliably than they reason over many facts scattered across them, so long-context quality is measured with dedicated evaluations.</p>
+
+  <h3 id="open-closed">Open-weight vs. closed models</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Closed (API-only)</th><th>Open-weight</th></tr></thead>
+    <tbody>
+      <tr><td>Examples</td><td>Claude, GPT, Gemini</td><td>Llama, Mistral, Qwen, DeepSeek, Gemma</td></tr>
+      <tr><td>Access</td><td>Via provider API or cloud platforms</td><td>Download the weights; run anywhere</td></tr>
+      <tr><td>Strengths</td><td>Typically frontier capability; zero ops; safety work included</td><td>Data stays on your infrastructure; full control; fine-tunable; no per-token fees</td></tr>
+      <tr><td>Trade-offs</td><td>Per-token cost; data leaves your network (check enterprise terms); less control</td><td>You run GPUs, scaling, security and updates; license terms vary</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout tip"><span class="callout-title">A pragmatic stance</span><p>Many teams prototype with a top closed model to learn what's possible, then decide per use case: keep the API for hard tasks, and move high-volume, simpler or sensitive workloads to smaller or self-hosted models. Phase 13 covers serving and routing between models.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 6.3</span>
+    <ol>
+      <li>With per-sample accuracy 0.6, what is the majority-vote accuracy of 3 samples?</li>
+      <li>A layer routes with logits \( [1.0, 1.0, 0.0, 0.0] \) and top-2. What weights do the chosen experts get after renormalization?</li>
+      <li>Quantize the weights \( [0.5, -0.25, 1.0] \) with absmax int8. What are the integers?</li>
+      <li>Why do reasoning tokens cost money even when you can't see them?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> At least 2 of 3 correct: \( 3(0.6^2)(0.4) + 0.6^3 = 0.432 + 0.216 = 0.648 \).</p>
+      <p><b>2.</b> Experts 1 and 2 tie with equal softmax probability; renormalized, each gets 0.5.</p>
+      <p><b>3.</b> Scale \( 1.0/127 \); integers \( [64,\ -32,\ 127] \) (0.5 × 127 = 63.5, which rounds to 64; −0.25 × 127 = −31.75, which rounds to −32).</p>
+      <p><b>4.</b> They're generated exactly like visible output: each one is a full forward pass using GPU time. Hiding or summarizing them is a presentation choice, not a computational shortcut.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Modern innovations">
+    <div class="q" data-answer="1">
+      <div class="q-text">An MoE model has 47B total parameters, with about 13B active per token. Roughly what does inference compute per token resemble?</div>
+      <div class="q-opts"><button class="q-opt">A dense 47B model</button><button class="q-opt">A dense ~13B model, though memory still needs all 47B</button><button class="q-opt">A 1B model</button><button class="q-opt">MoE needs no GPU</button></div>
+      <div class="q-explain"><b>Compute ≈ active params; memory ≈ total params.</b> That's MoE's core trade-off.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">How much memory do the weights of a 13B model need in 4-bit quantization?</div>
+      <div class="q-opts"><button class="q-opt">~52 GB</button><button class="q-opt">~26 GB</button><button class="q-opt">~13 GB</button><button class="q-opt">~6.5 GB</button></div>
+      <div class="q-explain"><b>13×10⁹ × 0.5 bytes ≈ 6.5 GB</b>, plus some overhead and the KV cache. That fits on a single consumer GPU.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="limitations">
+  <div class="section-head">
+    <span class="section-num">6.4</span>
+    <div><h2>Known Limitations</h2><p>What every LLM application must be designed around.</p></div>
+  </div>
+
+  <p class="lead-p">Understanding <em>how</em> LLMs are built explains <em>why</em> they fail in characteristic ways. These aren't bugs a future version will simply remove. They follow from training a next-token predictor on human text, and good engineering contains them.</p>
+
+  <h3 id="hallucination">Hallucination</h3>
+  <p>A <strong>hallucination</strong> is fluent, confident output that's false: invented citations, nonexistent APIs, wrong dates, made-up people. Why? The model is trained to produce <em>plausible continuations</em>, not to consult a database of facts. When it lacks the knowledge, the most plausible-<em>sounding</em> continuation is still produced, and nothing in plain next-token prediction rewards saying "I don't know". Post-training reduces this a lot, but can't fully eliminate it.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🌀</span><h4>Anatomy of a Hallucination</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-halluc"></div>
+  </div>
+
+  <h4>Where hallucinations come from</h4>
+  <p>Several mechanisms combine, and knowing them explains which mitigations work:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Cause</th><th>Mechanism</th><th>Example</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Knowledge gaps</strong></td><td>The fact was rare or absent in training data, but a fluent answer still has high probability</td><td>A plausible biography of a minor figure, with invented dates</td></tr>
+      <tr><td><strong>Pressure to answer</strong></td><td>Training data and evaluation reward confident answers; "I don't know" is rare in web text and often scores zero on benchmarks</td><td>Guessing a statistic rather than admitting uncertainty</td></tr>
+      <tr><td><strong>Pattern completion</strong></td><td>The model generates what such text usually looks like</td><td>A citation with a realistic-looking but non-existent title, authors and DOI</td></tr>
+      <tr><td><strong>Compounding</strong></td><td>Each token conditions on earlier ones; one wrong token can commit the model to a wrong path it then elaborates consistently</td><td>An early wrong assumption in a long answer, justified at length</td></tr>
+      <tr><td><strong>False premises</strong></td><td>The question presupposes something untrue and the model goes along with it</td><td>"Why did Einstein win two Nobel Prizes?" answered with reasons</td></tr>
+    </tbody>
+  </table></div>
+  <p>Language models also have imperfect <strong>calibration</strong>: the confidence they express doesn't always match how often they're right, although strong models are often reasonably calibrated about whether they know an answer, which post-training can use to teach abstention. Mitigations, in rough order of effectiveness: ground answers in retrieved sources and require citations (Phase 8); let the model use tools for facts and computation (Phases 9–10); explicitly permit and reward "I don't know"; use reasoning for multi-step problems; and verify outputs with evals, checks or a second model pass (Phase 12).</p>
+
+  <h3 id="other-limits">Other limitations</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📅</span>Knowledge cutoff</h5><p>The model only knows its training data, up to a cutoff date. It doesn't know today's news, your company's documents, or anything after the cutoff unless you provide it in the context. That's exactly what RAG and tools are for (Phases 8–10).</p></div>
+    <div class="card"><h5><span class="ico">⚖️</span>Bias</h5><p>Trained on human text, models absorb societal stereotypes and over-represent some languages and viewpoints. Alignment mitigates this but doesn't remove it. Evaluate for your use case (Phase 12).</p></div>
+    <div class="card"><h5><span class="ico">🙇</span>Sycophancy</h5><p>RLHF rewards responses humans <em>like</em>, and people like being agreed with. Models can drift toward telling users what they want to hear, or abandoning a correct answer under pushback.</p></div>
+    <div class="card"><h5><span class="ico">🎲</span>Non-determinism &amp; sensitivity</h5><p>Small prompt changes (or sampling) can change answers. Tests must be statistical (evals), not single assertions.</p></div>
+    <div class="card"><h5><span class="ico">🔢</span>Token-level blind spots</h5><p>Counting letters, exact arithmetic on long numbers, precise string manipulation. Give the model a tool (code execution) instead.</p></div>
+    <div class="card"><h5><span class="ico">💉</span>Prompt injection</h5><p>Instructions and data share one token stream, so text inside a document or web page can try to hijack the model. This is the top security risk for LLM apps (Phase 12).</p></div>
+  </div>
+  <div class="callout key"><span class="callout-title">The engineering mindset</span><p>Treat an LLM like a brilliant, fast, well-read colleague who has <strong>no internet access, an imperfect memory, and a tendency to bluff</strong>. You get excellent results by giving them the right documents (RAG), tools to check facts and compute (function calling), clear instructions (prompting), and by reviewing their work (evals and guardrails). That's the agenda for Book IV.</p></div>
+
+  <h4>Subtler limitations worth knowing</h4>
+  <ul>
+    <li><strong>The reversal curse.</strong> A model trained on "A is B" doesn't automatically learn "B is A". Research (Berglund et al., 2023) showed models fine-tuned on facts like "X is the composer of Y" often failed to answer "Who composed Y?". Knowledge stored in weights is more directional than human memory, which is another argument for retrieval.</li>
+    <li><strong>A jagged capability frontier.</strong> Models can solve hard problems and fail simple-looking ones in the same domain. Capability doesn't degrade smoothly with difficulty the way it does for people, so success on impressive examples doesn't guarantee reliability on easy ones. Measure on <em>your</em> task distribution.</li>
+    <li><strong>Benchmark contamination.</strong> When test questions leak into training data, scores overstate ability. Decontamination helps, but public benchmark scores should be read with caution and complemented by private evaluations (Phase 12).</li>
+    <li><strong>Long-context degradation.</strong> Quality on tasks that require using many pieces of a long context tends to drop as the context grows, even well within the stated limit. Retrieve and send what matters rather than everything (Phases 8 and 10).</li>
+    <li><strong>Instruction conflicts.</strong> Models must balance the system prompt, the user, and text inside documents and tool results. Training establishes a hierarchy (operator over user over data), but it's statistical, not enforced, which is the root of prompt injection (Phase 12).</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 6.4</span>
+    <ol>
+      <li>A model invents a plausible-looking API method for a library. Which causes in the table are at work, and what would you change in the application?</li>
+      <li>Why might a model answer "Who is Tom Cruise's mother?" correctly but fail "Who is Mary Lee Pfeiffer's son?"</li>
+      <li>Your model scores 92% on a well-known public benchmark but 70% on your internal test set for the same skill. Give two possible explanations.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Knowledge gap plus pattern completion (it knows what such method names look like). Provide the actual documentation via retrieval, have the model check against the real API (tools, compilation, tests), and instruct it to say when it can't find a method.</p>
+      <p><b>2.</b> The reversal curse: the fact appears far more often in the direction "Tom Cruise's mother is Mary Lee Pfeiffer", and knowledge learned in one direction doesn't reliably transfer to the reverse. (This exact example comes from the reversal-curse paper.)</p>
+      <p><b>3.</b> Contamination of the public benchmark (the model saw its questions during training), and distribution mismatch (the benchmark's questions are easier or differently phrased than your real cases). Trust the internal set, assuming it's representative.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Limitations">
+    <div class="q" data-answer="2">
+      <div class="q-text">What is the root cause of LLM hallucinations?</div>
+      <div class="q-opts"><button class="q-opt">Bugs in the tokenizer</button><button class="q-opt">Insufficient GPU memory</button><button class="q-opt">The model is trained to produce plausible text, not to retrieve verified facts, so it fills gaps fluently</button><button class="q-opt">Using temperature 0</button></div>
+      <div class="q-explain"><b>Plausibility ≠ truth.</b> Grounding the model with retrieved sources, letting it use tools, and allowing "I don't know" all reduce hallucinations.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Users ask a model about an internal policy document updated last week. What's the right approach?</div>
+      <div class="q-opts"><button class="q-opt">Retrieve the document and include it in the context (RAG)</button><button class="q-opt">Ask the model, which surely knows it</button><button class="q-opt">Raise the temperature</button><button class="q-opt">Pre-train a new model</button></div>
+      <div class="q-explain"><b>Give it the knowledge at query time.</b> The document isn't in the training data (cutoff, private). Retrieval-augmented generation is the standard pattern (Phase 8).</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Estimate the training compute for a 7B-parameter model trained on 2 trillion tokens using \( C \approx 6ND \).</li>
+      <li><span class="lvl e">warm-up</span>By the Chinchilla rule of thumb (about 20 tokens per parameter), how many tokens should a compute-optimal 70B model see?</li>
+      <li><span class="lvl m">core</span>An H100 delivers about 989 TFLOP/s of dense bf16 compute. At 40% utilization, how many GPU-days does problem 1 need, and how long does it take on 1,024 GPUs?</li>
+      <li><span class="lvl m">core</span>How much memory do the weights of a 70B model need in 16-bit, 8-bit and 4-bit? Which fit on a single 80 GB GPU with room left for the KV cache?</li>
+      <li><span class="lvl m">core</span>A reward model scores the chosen response 2.0 and the rejected one 0.5. Under the Bradley–Terry model, what probability does it assign to the human's preference, and what is the training loss \( -\ln\sigma(r_c - r_r) \) for this pair?</li>
+      <li><span class="lvl h">challenge</span>A mixture-of-experts model has 2B shared parameters (attention, embeddings) and 8 experts of 1B parameters each, with 2 experts active per token. What are its total and active parameter counts? Compare its compute per token and memory needs with a dense 10B model and a dense 4B model.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 6 \times 7\times10^9 \times 2\times10^{12} = 8.4\times10^{22} \) FLOPs.</p>
+      <p><b>2.</b> \( 20 \times 70\times10^9 = 1.4 \) trillion tokens (Chinchilla itself was 70B parameters trained on 1.4T tokens). Modern models often train far beyond this, because inference cost favors smaller models trained longer.</p>
+      <p><b>3.</b> Effective rate \( 0.4 \times 989\times10^{12} \approx 3.96\times10^{14} \) FLOP/s. Time on one GPU \( = 8.4\times10^{22}/3.96\times10^{14} \approx 2.1\times10^8 \) s \( \approx 2{,}460 \) GPU-days. On 1,024 GPUs: about 2.4 days, if scaling were perfect, which it rarely is.</p>
+      <p><b>4.</b> 16-bit: 140 GB (two 80 GB GPUs at minimum, more for the KV cache). 8-bit: 70 GB (fits one GPU, but leaves little for the cache). 4-bit: 35 GB (fits one GPU with plenty of room). Quality typically drops slightly at 4-bit; evaluate on your task.</p>
+      <p><b>5.</b> \( \sigma(1.5) \approx 0.818 \); loss \( = -\ln 0.818 \approx 0.201 \). Training pushes the score gap wider until the loss approaches zero; DPO uses the same Bradley–Terry form with implicit rewards computed from the policy itself.</p>
+      <p><b>6.</b> Total \( 2 + 8 \times 1 = 10 \)B; active \( 2 + 2 \times 1 = 4 \)B per token. Compute per token is close to the dense 4B model's (plus routing overhead), but memory must hold all 10B parameters, like the dense 10B model, because any token might be routed to any expert. MoE buys the knowledge capacity of a large model at the inference cost of a small one, paid for in memory.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Scaling Laws for Neural Language Models</span><span class="rl-meta">Kaplan et al. · OpenAI, 2020</span><span class="rl-why">The first systematic study of how loss scales with parameters, data and compute.</span></li>
+    <li><span class="rl-title">Training Compute-Optimal Large Language Models</span><span class="rl-meta">Hoffmann et al. · DeepMind, 2022</span><span class="rl-why">The Chinchilla paper.</span></li>
+    <li><span class="rl-title">Training Language Models to Follow Instructions with Human Feedback</span><span class="rl-meta">Ouyang et al. · OpenAI, 2022</span><span class="rl-why">InstructGPT: the SFT → reward model → PPO recipe.</span></li>
+    <li><span class="rl-title">Constitutional AI: Harmlessness from AI Feedback</span><span class="rl-meta">Bai et al. · Anthropic, 2022</span><span class="rl-why">Replacing much of the human labeling with principles and AI feedback.</span></li>
+    <li><span class="rl-title">Direct Preference Optimization</span><span class="rl-meta">Rafailov et al. · NeurIPS, 2023</span><span class="rl-why">Preference tuning without a separate reward model or RL loop.</span></li>
+    <li><span class="rl-title">Build a Large Language Model (From Scratch)</span><span class="rl-meta">Sebastian Raschka · Manning, 2024</span><span class="rl-why">Pre-training and fine-tuning a small GPT step by step in PyTorch.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The end of Book III: you now know what's inside the box.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Pre-training">Self-supervised next-token prediction on trillions of tokens. Gives knowledge and skills; >95% of compute.</div>
+    <div class="flash" data-front="C ≈ 6ND">Training FLOPs ≈ 6 × parameters × tokens.</div>
+    <div class="flash" data-front="Scaling laws">Loss falls as a smooth power law in N, D and C, so big runs are predictable from small ones.</div>
+    <div class="flash" data-front="Chinchilla">Compute-optimal ≈ 20 tokens per parameter. Today's small models are trained far beyond that for cheaper inference.</div>
+    <div class="flash" data-front="SFT">Fine-tune on (instruction, ideal response) pairs. Teaches the assistant format.</div>
+    <div class="flash" data-front="Chat template">Special tokens marking system/user/assistant turns. Your API messages are rendered into this.</div>
+    <div class="flash" data-front="Reward model">Learns human preferences from pairwise comparisons (Bradley–Terry loss).</div>
+    <div class="flash" data-front="RLHF + KL">Maximize reward minus β·KL from the SFT model. The KL term prevents reward hacking.</div>
+    <div class="flash" data-front="Constitutional AI / RLAIF">AI feedback guided by written principles. Scales and makes values explicit.</div>
+    <div class="flash" data-front="DPO">Optimize directly on preference pairs: no reward model, no RL loop.</div>
+    <div class="flash" data-front="Reasoning models">RL on verifiable rewards → long chains of thought. Scales test-time compute.</div>
+    <div class="flash" data-front="MoE">A router sends each token to the top-k expert FFNs. Compute ≈ active params; memory ≈ all params.</div>
+    <div class="flash" data-front="Quantization">Fewer bits per weight (8/4-bit). Big memory savings, small accuracy loss.</div>
+    <div class="flash" data-front="Hallucination">Fluent but false output. A consequence of plausibility-driven generation. Mitigate with grounding and tools.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Install Ollama and run a small open model locally (e.g. a 3–8B model in 4-bit). Note its memory use and speed.</li>
+      <li>Compare a base and an instruct version of the same open model on Hugging Face with the same prompt.</li>
+      <li>Ask a model about an obscure or fictional topic and observe how it handles uncertainty. Then add "If you're not sure, say so."</li>
+      <li>Skim the InstructGPT paper's figures, and Anthropic's Constitutional AI paper intro, to see the pipelines from this phase in their original form.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Book IV, The Forge · Phase 7, Working With LLMs</span><p>Theory complete. Now we build. Phase 7 starts the practical half: calling LLM APIs, messages and roles, tokens and pricing, streaming, structured outputs, prompt engineering, local models and the Hugging Face ecosystem.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-06.js"></script>
+</body>
+</html>

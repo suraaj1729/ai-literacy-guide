@@ -1,0 +1,1348 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 1 · Core Machine Learning Concepts — The One Guide</title>
+<meta name="description" content="Features, labels, loss functions, gradient descent, overfitting, regularization, cross-validation and evaluation metrics — explained interactively.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+<style>
+  .paradigm { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 26px 0; }
+  .paradigm .card { padding: 22px; }
+  .flowline { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .fbox { padding: 10px 14px; border-radius: 10px; font: 600 13.5px/1.2 var(--font-mono); background: var(--solid); border: 1px solid var(--border-strong); color: var(--text); }
+  .fbox.hl { border-color: var(--phase); background: rgba(var(--phase-rgb), .14); box-shadow: 0 0 18px rgba(var(--phase-rgb), .25); }
+  .fbox.out { border-color: var(--violet); background: rgba(139,124,255,.14); }
+  .farrow { color: var(--muted); font-weight: 700; }
+  .ds-table td.feat { background: rgba(61,214,208,.07); }
+  .ds-table td.lab { background: rgba(var(--phase-rgb), .12); color: var(--text); font-weight: 600; }
+  .ds-table th.feat { color: var(--cyan); } .ds-table th.lab { color: var(--phase); }
+  .darts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 24px 0; }
+  .darts figure { margin: 0; text-align: center; padding: 14px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); }
+  .darts figcaption { font-size: 13px; color: var(--text-2); margin-top: 8px; line-height: 1.4; }
+  .darts figcaption b { display: block; color: var(--text); font-size: 14px; }
+  @media (max-width: 760px) { .paradigm { grid-template-columns: 1fr; } .darts { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body data-root=".." data-phase="1">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 01 · Book I · The Shire</span>
+      <h1>Core Machine Learning <span class="accent">Concepts</span></h1>
+      <p class="lede">Before learning any specific algorithm, you need the <strong>vocabulary and mental models</strong> shared by all of them: what it means for a machine to "learn", how data is organized and split, how loss functions and gradient descent drive training, why models overfit, and how to measure whether a model is any good. Every later phase, LLMs included, is built on these ideas.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>6</b> sections</span>
+        <span class="meta-chip">🎮 <b>11</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>6</b> quizzes</span>
+        <span class="meta-chip">🧰 Library: <b>scikit-learn</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">01</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Explain how machine learning differs from traditional programming</li>
+      <li>Tell supervised, unsupervised, self-supervised and reinforcement learning apart</li>
+      <li>Split data correctly and recognize data leakage before it bites you</li>
+      <li>Explain loss functions (MSE, MAE, cross-entropy) and how gradient descent minimizes them</li>
+      <li>Diagnose overfitting and underfitting, and reason about the bias–variance tradeoff</li>
+      <li>Use L1/L2 regularization, scaling, encoding and cross-validation</li>
+      <li>Choose the right metric: precision, recall, F1, ROC-AUC, RMSE, R²</li>
+      <li>Write a clean, leak-free scikit-learn pipeline</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="what-is-ml">
+  <div class="section-head">
+    <span class="section-num">1.1</span>
+    <div><h2>What Is Machine Learning?</h2><p>A different way of building software: from writing rules to learning them.</p></div>
+  </div>
+
+  <p class="lead-p">As a software engineer you write <strong>rules</strong>: <code>if (amount &gt; 10000 &amp;&amp; country != homeCountry) flagFraud();</code>. That works when you know the rules. But what are the rules for recognizing a cat in a photo, detecting sarcasm, or predicting which customer will churn? Nobody can write them down, yet examples are easy to collect. <strong>Machine learning flips the process: you provide examples, and the computer works out the rules.</strong></p>
+
+  <div class="paradigm">
+    <div class="card">
+      <h5><span class="ico">👩‍💻</span>Traditional programming</h5>
+      <p>A human writes the logic. The program applies it to data.</p>
+      <div class="flowline"><span class="fbox">Rules</span><span class="farrow">+</span><span class="fbox">Data</span><span class="farrow">→</span><span class="fbox out">Answers</span></div>
+    </div>
+    <div class="card">
+      <h5><span class="ico">🤖</span>Machine learning</h5>
+      <p>A human provides data <em>with answers</em>. The algorithm infers the logic.</p>
+      <div class="flowline"><span class="fbox">Data</span><span class="farrow">+</span><span class="fbox">Answers</span><span class="farrow">→</span><span class="fbox hl">Rules (model)</span></div>
+    </div>
+  </div>
+
+  <p>The learned "rules" are called a <strong>model</strong>. Mathematically, a model is a function with adjustable knobs called <strong>parameters</strong> (or <strong>weights</strong>):</p>
+
+  <div class="eq"><span class="eq-label">A model</span>
+    $$\hat{y} = f(\mathbf{x};\, \boldsymbol{\theta})$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{x} \)</dt><dd>the input: a vector of <strong>features</strong> (e.g. house size, bedrooms, location)</dd>
+      <dt>\( \boldsymbol{\theta} \)</dt><dd>the <strong>parameters</strong> the model learns (from 2 numbers in a line to 1 trillion in an LLM)</dd>
+      <dt>\( \hat{y} \)</dt><dd>("y-hat") the model's <strong>prediction</strong>; the true answer is written \( y \)</dd>
+    </dl>
+    <p class="eq-plain">A model is a function from inputs to predictions. Training means finding the parameter values that make predictions match real answers.</p>
+  </div>
+
+  <p>Tom Mitchell's classic definition puts it precisely: <em>"A computer program is said to learn from experience <strong>E</strong> with respect to some task <strong>T</strong> and performance measure <strong>P</strong>, if its performance at T, as measured by P, improves with experience E."</em> For a spam filter: T = classify emails, E = thousands of emails labeled spam or not spam, P = the percentage classified correctly.</p>
+
+  <h3 id="ml-formal">The learning problem, stated precisely</h3>
+  <p>It's worth stating exactly what a learning algorithm is trying to do, because every later idea (loss functions, overfitting, validation sets) follows from this statement.</p>
+  <p>Assume there is some unknown process in the world that produces pairs \( (\mathbf{x}, y) \): a house and its sale price, an email and whether it's spam. We can't write that process down, but we can <em>sample</em> from it: we collect a dataset of \( n \) examples, \( \mathcal{D} = \{(\mathbf{x}_1, y_1), \dots, (\mathbf{x}_n, y_n)\} \). We assume these examples are <strong>i.i.d.</strong>: independent of each other and identically distributed, meaning each one is a fair, separate draw from the same underlying distribution.</p>
+  <p>A learning algorithm has three ingredients you choose up front:</p>
+  <ol class="steps">
+    <li><strong>A hypothesis space \( \mathcal{H} \)</strong>The family of functions the algorithm is allowed to consider. "All straight lines" is one hypothesis space; "all decision trees of depth at most 5" is another; "all functions a particular neural network can represent with any setting of its weights" is a third. Choosing a model type means choosing \( \mathcal{H} \).</li>
+    <li><strong>A loss function \( \ell(\hat{y}, y) \)</strong>A number that says how bad it is to predict \( \hat{y} \) when the truth is \( y \). Squared error, absolute error and cross-entropy are common choices (Section 1.3).</li>
+    <li><strong>An optimization procedure</strong>A method for searching \( \mathcal{H} \) for a good function, such as gradient descent, a closed-form formula, or a greedy tree-building algorithm.</li>
+  </ol>
+  <p>What we really want is the function in \( \mathcal{H} \) with the lowest <strong>expected loss on new data</strong> drawn from the same distribution, called the <em>true risk</em> or <em>generalization error</em>. But we can't compute that, because we don't know the distribution. What we <em>can</em> compute is the average loss on our dataset, the <em>empirical risk</em>:</p>
+  <div class="eq"><span class="eq-label">True risk versus empirical risk</span>
+    $$R(f) = \mathbb{E}_{(\mathbf{x},y)}\big[\ell(f(\mathbf{x}), y)\big] \qquad\qquad \hat{R}(f) = \frac{1}{n}\sum_{i=1}^{n} \ell\big(f(\mathbf{x}_i), y_i\big)$$
+    <dl class="eq-legend">
+      <dt>\( R(f) \)</dt><dd>the average loss over <em>all possible</em> future examples: what we care about, but can't measure directly</dd>
+      <dt>\( \hat{R}(f) \)</dt><dd>the average loss over the \( n \) examples we have: what we can measure and minimize</dd>
+    </dl>
+    <p class="eq-plain">Training minimizes \( \hat{R} \) (the error on data we've seen) and hopes this also makes \( R \) (the error on data we haven't seen) small. The gap between the two is the central problem of machine learning.</p>
+  </div>
+  <p>This principle is called <strong>empirical risk minimization</strong>. The rest of this phase is really about the gap between \( \hat{R} \) and \( R \): why it opens up (overfitting, Section 1.4), how to measure it honestly (validation and test sets, Section 1.2), and how to keep it small (regularization, more data, simpler models).</p>
+
+  <h4>Inductive bias: why no algorithm is best at everything</h4>
+  <p>Given a finite set of examples, infinitely many functions fit them perfectly. If you've seen that 2 → 4 and 3 → 6, the rule could be "double it", or "double it, except return 17 for inputs above 1,000". The data alone cannot decide. Every learning algorithm therefore has an <strong>inductive bias</strong>: built-in assumptions that make it prefer some answers over others. Linear regression assumes the relationship is a straight line. A nearest-neighbor model assumes similar inputs have similar outputs. A convolutional network assumes nearby pixels matter more than distant ones.</p>
+  <p>The <strong>No Free Lunch theorem</strong> makes this formal: averaged over all conceivable problems, every learning algorithm performs equally well. An algorithm wins on a particular problem only because its assumptions match that problem's structure. That's why practitioners try several model families and let validation results decide, and why understanding each algorithm's assumptions (Phase 2) is more valuable than memorizing its API.</p>
+
+  <div class="worked"><div class="w-head">Learning a one-number rule from data</div><div class="w-body">
+    <p>Here is a complete, tiny learning problem you can do in your head. We want to flag suspicious transactions using one feature, the amount in euros. Six labeled examples (1 = fraud):</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>amount</th><td>40</td><td>120</td><td>300</td><td>900</td><td>1,500</td><td>2,400</td></tr></thead>
+      <tbody><tr><th>fraud?</th><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td><td>1</td></tr></tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><strong>Hypothesis space:</strong> rules of the form "predict fraud if amount ≥ \( t \)", one for every threshold \( t \).</li>
+      <li><strong>Loss:</strong> 0 for a correct prediction, 1 for a wrong one (the "0–1 loss"), so the empirical risk is the error rate.</li>
+      <li><strong>Optimization:</strong> only thresholds between consecutive amounts give different predictions, so try one in each gap and count the errors.</li>
+      <li>For \( t = 600 \): predictions are 0, 0, 0, 1, 1, 1. Only the 1,500 transaction is wrong: 1 error (16.7%). For \( t = 200 \): 300 and 1,500 are false alarms, 2 errors. For \( t = 2{,}000 \): 900 is missed, 1 error. For \( t = 0 \): every legitimate transaction is flagged, 4 errors.</li>
+    </ol>
+    <div class="answer">The algorithm can pick \( t = 600 \) or \( t = 2{,}000 \), both with 1 training error. Which generalizes better can't be decided from these six examples; it depends on future data. Choosing between equally good fits is precisely where inductive bias, more data and validation sets come in. Every model in this course, up to an LLM, is this same procedure with a vastly larger hypothesis space.</div>
+  </div></div>
+
+  <h3 id="ml-lifecycle">Training vs. inference</h3>
+  <p>An ML system has two distinct phases, and it maps neatly onto the build/run split you know:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🏋️</span>Training (build time)</h5><p>Show the algorithm many examples. It repeatedly adjusts \( \boldsymbol{\theta} \) to reduce its errors. This is expensive: minutes on a laptop for classical ML, months on thousands of GPUs for an LLM. The output is a <strong>model artifact</strong>, a file full of numbers.</p></div>
+    <div class="card"><h5><span class="ico">⚡</span>Inference (run time)</h5><p>Load the trained model and call \( f(\mathbf{x}) \) on new inputs to get predictions. This is much cheaper and happens in production behind an API. When you call Claude or GPT, you are running inference on a model someone else trained.</p></div>
+  </div>
+  <div class="callout java"><span class="callout-title">Coming from Java</span><p>Training is like your CI build: slow, done occasionally, and it produces an artifact (the weights file, much like a JAR). Inference is your running service: it loads the artifact and answers requests. MLOps (Phase 13) is essentially CI/CD for that artifact, including versioning, testing and deploying models.</p></div>
+
+  <h4>The lifecycle of an ML project</h4>
+  <p>Training is a small part of a real project. Most of the effort, and most of the failures, happen around it. A typical lifecycle, which you'll see in variations such as CRISP-DM:</p>
+  <ol class="steps">
+    <li><strong>Frame the problem</strong>Define what decision the model supports, what exactly it predicts, when the prediction is made, and how success is measured in business terms. (The worked example at the end of this section does this.)</li>
+    <li><strong>Collect and label data</strong>Find historical examples, define labels unambiguously, and check label quality. This step often takes the longest.</li>
+    <li><strong>Explore and prepare</strong>Exploratory analysis, cleaning, splitting and feature engineering (Phase 0 and Section 1.5).</li>
+    <li><strong>Build a baseline</strong>The simplest reasonable predictor: always predict the majority class, the average, or a hand-written rule. Every later model must beat it.</li>
+    <li><strong>Train, validate and iterate</strong>Try model families and hyperparameters, compare on the validation set, analyze errors, improve features.</li>
+    <li><strong>Evaluate once on the test set</strong>An honest estimate of production performance, plus checks for fairness and failure modes on important subgroups.</li>
+    <li><strong>Deploy and monitor</strong>Serve predictions, log inputs and outputs, watch for <em>drift</em> (the world changing so that the training data no longer represents reality), and retrain when needed (Phase 13).</li>
+  </ol>
+  <p>Notice how much of this resembles ordinary software engineering. The new parts are that behavior comes from data rather than code, correctness is statistical rather than absolute, and quality can decay silently while the code stays unchanged.</p>
+
+  <h3 id="ml-types">The types of machine learning</h3>
+  <p>Algorithms are grouped by <strong>what kind of feedback they learn from</strong>:</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Type</th><th>Learns from</th><th>Goal</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Supervised</strong></td><td>Inputs <em>with</em> correct answers (labels)</td><td>Predict the label for new inputs</td><td>Spam detection, house prices, image classification</td></tr>
+        <tr><td><strong>Unsupervised</strong></td><td>Inputs only, no labels</td><td>Discover structure or patterns</td><td>Customer segmentation, anomaly detection, compression</td></tr>
+        <tr><td><strong>Semi-supervised</strong></td><td>A few labels + lots of unlabeled data</td><td>Use cheap unlabeled data to boost a small labeled set</td><td>Medical imaging, where labels need expensive experts</td></tr>
+        <tr><td><strong>Self-supervised</strong></td><td>Labels <em>generated from the data itself</em></td><td>Learn general representations at huge scale</td><td><strong>LLM pre-training</strong>: hide the next word, predict it</td></tr>
+        <tr><td><strong>Reinforcement</strong></td><td>Rewards and penalties from an environment</td><td>Learn a strategy (policy) that maximizes reward</td><td>Game playing, robotics, <strong>RLHF</strong> for LLMs</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Supervised learning splits further by the kind of answer:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📈</span>Regression</h5><p>Predict a <strong>continuous number</strong>: a house price (€412,500), tomorrow's temperature (21.4°C), delivery time (37 min).</p></div>
+    <div class="card"><h5><span class="ico">🏷️</span>Classification</h5><p>Predict a <strong>category</strong>: spam/not spam (binary), which of 10 digits (multi-class), which topics a post covers (multi-label).</p></div>
+  </div>
+
+  <div class="callout key"><span class="callout-title">The secret behind LLMs</span><p>Self-supervised learning is why LLMs exist. Labeling the internet by hand is impossible, but every sentence already contains its own labels: take "The hobbit went to the ___", and the missing word is the label. Train on trillions of these automatically generated examples and you get GPT and Claude. RLHF, a form of reinforcement learning, then teaches the model to be helpful (Phase 6).</p></div>
+
+  <h4>Each paradigm in more depth</h4>
+  <p><strong>Supervised learning</strong> is the workhorse of industry. Its defining requirement is labeled data, and the labels define what the model learns: if your historical "fraud" labels only include fraud that humans happened to catch, the model learns to detect <em>caught</em> fraud, not all fraud. Label quality, consistency and coverage are usually the limiting factor, not the algorithm.</p>
+  <p><strong>Unsupervised learning</strong> has no target to predict, so there's no single right answer and evaluation is harder. Its main tasks are <em>clustering</em> (grouping similar items, such as customer segments), <em>dimensionality reduction</em> (compressing many features into a few while keeping the structure, useful for visualization and noise removal) and <em>density estimation and anomaly detection</em> (learning what "normal" looks like and flagging what doesn't). Phase 2 covers K-Means, PCA and isolation forests.</p>
+  <p><strong>Self-supervised learning</strong> creates supervised tasks out of unlabeled data by hiding part of the input and predicting it: the next word, a masked word, a missing image patch, or whether two augmented photos come from the same original. It combines the scalability of unsupervised learning (no human labels) with the clear training signal of supervised learning. The representations it learns transfer to many downstream tasks, which is the foundation of today's "pre-train, then adapt" approach (Phases 5, 6 and 11).</p>
+  <p><strong>Reinforcement learning</strong> differs fundamentally: the learner takes <em>actions</em> that change what it sees next, and feedback arrives as rewards that may be delayed by many steps. A chess move's value may only become clear 30 moves later. The learner must balance <em>exploration</em> (trying new actions to learn about them) against <em>exploitation</em> (using what it already knows works). For LLMs, reinforcement learning is used after pre-training to optimize for human preferences or verifiable outcomes, such as code that passes tests (Phase 6).</p>
+
+  <h4>Other ways to classify models</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Distinction</th><th>One side</th><th>Other side</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Parametric vs. non-parametric</strong></td><td>A fixed number of parameters regardless of data size (linear regression: one weight per feature)</td><td>Complexity grows with the data (k-nearest neighbors keeps every training example; decision trees grow more branches)</td></tr>
+      <tr><td><strong>Discriminative vs. generative</strong></td><td>Models \( P(y \mid \mathbf{x}) \) directly: "given this email, how likely is spam?" (logistic regression)</td><td>Models how the data itself is produced, \( P(\mathbf{x}) \) or \( P(\mathbf{x}, y) \), and can therefore create new samples (Naive Bayes, GANs, diffusion models, LLMs)</td></tr>
+      <tr><td><strong>Batch vs. online learning</strong></td><td>Trained once on a fixed dataset, then deployed (and periodically retrained)</td><td>Updated continuously as new examples arrive, one or a few at a time</td></tr>
+      <tr><td><strong>Instance-based vs. model-based</strong></td><td>Stores examples and compares new inputs to them (k-NN)</td><td>Compresses the data into parameters and discards the examples (most models)</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎯</span><h4>Sorting Hat: which type of learning is it?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-types"></div>
+  </div>
+
+  <h3 id="ml-when">When should you <em>not</em> use ML?</h3>
+  <p>ML is powerful but costly: it needs data, it's probabilistic (it will sometimes be wrong), it's hard to debug, and it needs ongoing monitoring. Prefer plain code when:</p>
+  <ul>
+    <li><strong>The rules are known and stable.</strong> Tax calculation and input validation need code, not a model.</li>
+    <li><strong>You need 100% correctness or full explainability.</strong> Think regulatory or safety-critical logic.</li>
+    <li><strong>You don't have data</strong>, or the data doesn't contain the signal you need.</li>
+    <li><strong>A simple heuristic gets you 90% of the way.</strong> Ship it first and measure.</li>
+  </ul>
+  <div class="callout tip"><span class="callout-title">Rule #1 of Google's "Rules of ML"</span><p><em>"Don't be afraid to launch a product without machine learning."</em> A heuristic baseline also gives you something to beat. A model that can't outperform a simple rule isn't worth its complexity.</p></div>
+
+  <h3 id="ml-framing">Framing a problem for machine learning</h3>
+  <p>Most failed ML projects fail at the framing stage, not the modeling stage: the team builds an accurate model of the wrong thing. Before touching data, answer these questions precisely.</p>
+  <div class="worked"><div class="w-head">From "reduce churn" to a well-defined ML task</div><div class="w-body">
+    <p>A subscription business says: "Use AI to reduce churn." Here is how to turn that into something trainable.</p>
+    <ol class="w-steps">
+      <li><strong>What decision will the prediction drive?</strong> Each Monday, the retention team calls 200 customers and offers a discount. The model should pick which 200.</li>
+      <li><strong>What exactly is the target?</strong> "Churn" needs a precise, measurable definition: <em>the customer cancels within the next 30 days</em>. That makes it binary classification. (Predicting "days until cancellation" would be regression instead.)</li>
+      <li><strong>When is the prediction made, and what's known then?</strong> The prediction point is Monday morning. Features may only use information available before that moment: usage in the past 90 days, support tickets so far, plan type. Anything recorded after Monday is off-limits, which rules out leakage like "cancellation reason" (Section 1.2).</li>
+      <li><strong>How will labels be built?</strong> For every customer and every past Monday, record the features as of that date and whether they cancelled in the following 30 days. One customer can contribute many rows, which matters when splitting (keep a customer's rows together).</li>
+      <li><strong>What metric reflects success?</strong> The team can only call 200 customers, so the relevant measure is "how many of the 200 highest-scored customers actually churn" (precision at 200), not overall accuracy.</li>
+      <li><strong>What's the baseline?</strong> Today the team calls the 200 customers with the lowest usage. The model must beat that rule's precision at 200 to be worth deploying.</li>
+    </ol>
+    <div class="answer">The result is a concrete specification: binary classification of "cancels within 30 days", features frozen as of each Monday, split by customer and by time, evaluated by precision at 200 against a low-usage baseline. Only now does choosing an algorithm make sense.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.1</span>
+    <ol>
+      <li>Name the type of learning (supervised regression, supervised classification, unsupervised, or reinforcement learning): (a) predict a parcel's delivery time in minutes; (b) group customers by behavior with no labels; (c) flag fraudulent payments using past confirmed fraud cases; (d) learn a pricing strategy by trying prices and observing revenue.</li>
+      <li>Frame "reduce the load on our support team" as a machine learning task: what is the input, the label, the metric and the action taken on a prediction?</li>
+      <li>Give an example where hand-written rules beat a learned model, and explain why.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) Supervised regression (a number). (b) Unsupervised (clustering). (c) Supervised classification. (d) Reinforcement learning: actions, delayed rewards, trial and error.</p>
+      <p><b>2.</b> One good framing: input = the text of a new ticket plus customer metadata; label = whether the ticket was resolved by a self-service article (from history); metric = precision of "self-serviceable" predictions at a fixed recall, plus the share of tickets deflected; action = show the matching help article before the ticket is submitted. Other framings (routing to the right team, predicting priority) are just as valid. The point is to make every element concrete.</p>
+      <p><b>3.</b> Calculating tax or interest: the rules are known exactly, must be correct every time, and must be auditable. A learned model could only approximate them and would occasionally be wrong. ML pays off when the rules are unknown, too numerous to write, or change faster than people can maintain them.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · What is ML?">
+    <div class="q" data-answer="2">
+      <div class="q-text">Predicting how many minutes a food delivery will take is which kind of problem?</div>
+      <div class="q-opts"><button class="q-opt">Binary classification</button><button class="q-opt">Clustering</button><button class="q-opt">Regression</button><button class="q-opt">Reinforcement learning</button></div>
+      <div class="q-explain"><b>Regression.</b> The target is a continuous number. If you instead predicted "late / on time", it would become a binary classification problem.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">How do LLMs obtain labels for pre-training on trillions of words?</div>
+      <div class="q-opts"><button class="q-opt">Thousands of humans label every sentence</button><button class="q-opt">Self-supervision: the next word in the text is the label</button><button class="q-opt">They don't use labels, so it's purely unsupervised clustering</button><button class="q-opt">Rewards from a game environment</button></div>
+      <div class="q-explain"><b>Self-supervision.</b> The raw text provides its own targets. Human feedback (RLHF) only comes later, at a much smaller scale, to shape behavior.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="data">
+  <div class="section-head">
+    <span class="section-num">1.2</span>
+    <div><h2>Data, Features &amp; Splits</h2><p>How datasets are organized, and the one rule you must never break.</p></div>
+  </div>
+
+  <p class="lead-p">In supervised learning, a dataset is a table. Each <strong>row</strong> is one example (a <em>sample</em>, <em>instance</em> or <em>observation</em>). Each <strong>column</strong> is a <em>feature</em> (an input variable), except one special column: the <strong>label</strong> (or <em>target</em>), which is the answer we want to predict.</p>
+
+  <div class="table-wrap">
+    <table class="ds-table">
+      <thead><tr><th>#</th><th class="feat">size_m2</th><th class="feat">bedrooms</th><th class="feat">age_years</th><th class="feat">district</th><th class="feat">has_garden</th><th class="lab">price_k€ (label)</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td class="feat">85</td><td class="feat">2</td><td class="feat">12</td><td class="feat">Shire</td><td class="feat">yes</td><td class="lab">310</td></tr>
+        <tr><td>1</td><td class="feat">140</td><td class="feat">4</td><td class="feat">3</td><td class="feat">Rivendell</td><td class="feat">yes</td><td class="lab">720</td></tr>
+        <tr><td>2</td><td class="feat">60</td><td class="feat">1</td><td class="feat">40</td><td class="feat">Bree</td><td class="feat">no</td><td class="lab">185</td></tr>
+        <tr><td>…</td><td class="feat">…</td><td class="feat">…</td><td class="feat">…</td><td class="feat">…</td><td class="feat">…</td><td class="lab">…</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="eq"><span class="eq-label">Standard notation</span>
+    $$X \in \mathbb{R}^{n \times d}, \qquad \mathbf{y} \in \mathbb{R}^{n}$$
+    <dl class="eq-legend">
+      <dt>\( X \)</dt><dd>the <strong>feature matrix</strong>: \( n \) rows (samples) × \( d \) columns (features). Capital X by convention</dd>
+      <dt>\( \mathbf{y} \)</dt><dd>the <strong>label vector</strong>: one answer per row</dd>
+      <dt>\( \mathbf{x}_i, y_i \)</dt><dd>the \( i \)-th sample's features and its label</dd>
+    </dl>
+    <p class="eq-plain">X holds the questions, y holds the answers. In scikit-learn you'll always call <code>model.fit(X, y)</code>.</p>
+  </div>
+
+  <h4>Kinds of features</h4>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🔢</span>Numerical</h5><p><strong>Continuous</strong> (size, temperature) or <strong>discrete</strong> (bedrooms, clicks). Models can use these almost directly, usually after scaling.</p></div>
+    <div class="card"><h5><span class="ico">🏷️</span>Categorical</h5><p><strong>Nominal</strong> (district, color: no order) or <strong>ordinal</strong> (S &lt; M &lt; L: ordered). These must be <em>encoded</em> as numbers (Section 1.5).</p></div>
+    <div class="card"><h5><span class="ico">🧾</span>Unstructured</h5><p>Text, images, audio. Classical ML needs hand-made features; deep learning and LLMs learn their own features (embeddings).</p></div>
+  </div>
+
+  <h3 id="labels">Where labels come from, and why their quality matters</h3>
+  <p>A supervised model can only be as good as its labels. Labels come from a few typical sources, each with characteristic problems:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Source</th><th>Example</th><th>Typical problem</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Natural outcomes</strong> logged by the system</td><td>Did the customer cancel? Did the loan default? Was the ad clicked?</td><td>Delayed (you wait months to know if a loan defaults) and shaped by past decisions (you only observe defaults for loans you approved)</td></tr>
+      <tr><td><strong>Human annotation</strong></td><td>Annotators tag images, rate support replies, mark spam</td><td>Expensive, inconsistent between annotators, and dependent on clear guidelines</td></tr>
+      <tr><td><strong>Weak or heuristic labels</strong></td><td>Keyword rules, existing system decisions, metadata</td><td>Noisy and systematically biased toward what the heuristic can detect</td></tr>
+      <tr><td><strong>Model-generated labels</strong></td><td>A large LLM labels data to train a smaller model (Phase 11)</td><td>Inherits the labeling model's errors and blind spots; needs spot-checks by humans</td></tr>
+    </tbody>
+  </table></div>
+  <p>Measure label quality before blaming the model. Have two people label the same sample of 100–200 examples and compute their agreement (Phase 12 shows how to do this with Cohen's kappa). If humans agree only 80% of the time, no model will reliably exceed about that level against those labels, and the label guidelines need work first.</p>
+
+  <h4>The i.i.d. assumption and distribution shift</h4>
+  <p>Everything in Section 1.1 rested on one assumption: the data the model will see in production comes from the <em>same distribution</em> as the training data. When that's false, validation scores stop predicting real performance. This is <strong>distribution shift</strong>, and it comes in several forms:</p>
+  <ul>
+    <li><strong>Covariate shift</strong>: the inputs change while the relationship stays the same. A model trained on desktop users is deployed to mobile users who write shorter queries.</li>
+    <li><strong>Label shift</strong>: the class proportions change. Fraud rates double during the holiday season.</li>
+    <li><strong>Concept drift</strong>: the relationship itself changes. Spammers adapt their wording once a filter learns to catch it.</li>
+    <li><strong>Sampling bias</strong>: the training data was never representative. A hiring model trained only on people who were hired in the past learns past hiring preferences, including their biases.</li>
+  </ul>
+  <p>The defenses are making the validation and test data resemble production as closely as possible (for example, using the most recent period as the test set) and monitoring input and prediction distributions after deployment (Phase 13).</p>
+
+  <h4>Class imbalance</h4>
+  <p>In many valuable problems the interesting class is rare: fraud (often well under 1%), equipment failures, rare diseases. Imbalance affects every stage. Accuracy becomes meaningless (Section 1.6). Many algorithms, minimizing average loss, learn to mostly ignore the rare class, because getting it wrong barely moves the average. Random splits may leave a validation set with almost no positives. The standard remedies, roughly in order of preference:</p>
+  <ol>
+    <li>Use metrics that focus on the rare class: precision, recall, F1, precision–recall AUC.</li>
+    <li>Use stratified splits so every split has the same class ratio.</li>
+    <li>Weight the loss so mistakes on the rare class cost more (most scikit-learn classifiers accept <code>class_weight="balanced"</code>).</li>
+    <li>Tune the decision threshold instead of using 0.5 (Section 1.6).</li>
+    <li>Resample the training set: oversample the rare class (or create synthetic examples with SMOTE) or undersample the common one. Only ever resample the training split, never validation or test, or your evaluation no longer reflects reality.</li>
+  </ol>
+
+  <h4>How much data do you need?</h4>
+  <p>There's no universal number, but useful rules of thumb exist. Simple models on clean tabular data can work with a few hundred examples; typical tabular projects use thousands to millions of rows. The required amount grows with the number of features, the complexity of the pattern, the noise in the labels and the rarity of the class you care about: what matters for a fraud model is often the number of <em>fraud</em> examples, not the total. The most reliable way to answer the question for your problem is to plot a <strong>learning curve</strong>: train on 10%, 20%, …, 100% of the data and watch the validation score. If it's still rising steeply at 100%, more data will help; if it has flattened, it won't (Section 1.4).</p>
+
+  <h3 id="splits">Train, validation &amp; test sets</h3>
+  <p>The whole point of ML is <strong>generalization</strong>: performing well on data the model has <em>never seen</em>. If you evaluate a model on the same data it trained on, you measure memorization, not learning.</p>
+  <div class="callout analogy"><span class="callout-title">Analogy: the student and the exam</span><p>If a teacher hands out the exact exam questions as homework, a student can score 100% by memorizing answers without understanding anything. To test real understanding you need <em>new</em> questions. The <strong>test set</strong> is that unseen exam. It must stay sealed until the very end.</p></div>
+
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">📘</span>Training set (~70–80%)</h5><p>The model learns its parameters from this. It sees these examples over and over.</p></div>
+    <div class="card"><h5><span class="ico">📙</span>Validation set (~10–15%)</h5><p>Used during development to compare models and tune <em>hyperparameters</em> (settings like tree depth). This is the "practice exam".</p></div>
+    <div class="card"><h5><span class="ico">📕</span>Test set (~10–15%)</h5><p>Used <strong>once</strong>, at the end, for an honest estimate of real-world performance. If you tune against it, it stops being honest.</p></div>
+  </div>
+
+  <p>Two refinements matter in practice:</p>
+  <ul>
+    <li><strong>Stratification:</strong> if only 5% of transactions are fraud, a random split might put almost no fraud into the test set. A <em>stratified</em> split keeps class proportions identical in every split.</li>
+    <li><strong>Time-based splits:</strong> for time series (sales, logs, prices) never shuffle. Train on the past and test on the future, otherwise the model "sees the future" during training.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>✂️</span><h4>Dataset Splitter: random vs. stratified</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-split"></div>
+  </div>
+
+  <pre data-lang="python" data-title="split.py"><code>from sklearn.model_selection import train_test_split
+
+# First carve out the test set (sealed envelope), then split the rest into train/val
+X_temp, X_test, y_temp, y_test = train_test_split(
+    X, y, test_size=0.15, stratify=y, random_state=42)
+X_train, X_val, y_train, y_val = train_test_split(
+    X_temp, y_temp, test_size=0.15 / 0.85, stratify=y_temp, random_state=42)
+
+# random_state makes the shuffle reproducible, like a fixed seed in a Java test</code></pre>
+
+  <h4>Why three sets and not two?</h4>
+  <p>Every time you look at a score and make a decision based on it, you <em>fit</em> to that data a little. Suppose you try 50 hyperparameter settings and pick the one with the best validation score. Some of that winner's advantage is genuine, and some is luck: it happened to suit the particular examples in your validation set. So the winning validation score is <strong>optimistically biased</strong>. The test set exists to give one final, unbiased measurement of the model you've already chosen, on data that played no part in any decision.</p>
+  <p>The bias grows with the number of decisions made against the same data. This is why public benchmark leaderboards can mislead: when thousands of teams tune against the same test set, the top scores partly reflect fitting to that test set's quirks.</p>
+
+  <h4>How big should the test set be?</h4>
+  <p>A test score is an estimate with sampling error, just like a poll. For a metric like accuracy that is an average of per-example successes, the standard error is about \( \sqrt{p(1-p)/n} \) (the binomial formula from Phase 0's probability section):</p>
+  <div class="worked"><div class="w-head">How precise is a measured accuracy?</div><div class="w-body">
+    <p>Your model scores 90% accuracy on the test set.</p>
+    <ol class="w-steps">
+      <li>With \( n = 100 \) test examples: \( \sqrt{0.9 \times 0.1 / 100} = 0.03 \), so a 95% confidence interval is about \( 90\% \pm 1.96 \times 3\% \), roughly <strong>84%–96%</strong>.</li>
+      <li>With \( n = 1{,}000 \): standard error 0.0095, interval roughly <strong>88%–92%</strong>.</li>
+      <li>With \( n = 10{,}000 \): standard error 0.003, interval roughly <strong>89.4%–90.6%</strong>.</li>
+    </ol>
+    <div class="answer">To tell apart two models that differ by 1 percentage point you need thousands of test examples. With 100 test examples, a 3-point difference between two models is well within noise. Percentages like "80/10/10" matter less than the absolute count of examples, especially of the rare class.</div>
+  </div></div>
+
+  <h4>Group and time-based splits in code</h4>
+  <pre data-lang="python" data-title="special_splits.py"><code>from sklearn.model_selection import GroupShuffleSplit
+
+# Keep all rows of the same customer on the same side of the split
+gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+train_idx, test_idx = next(gss.split(X, y, groups=df["customer_id"]))
+
+# Time-based: everything before the cutoff trains, everything after tests
+cutoff = "2026-07-01"
+train = df[df["event_date"] &lt; cutoff]
+test  = df[df["event_date"] &gt;= cutoff]</code></pre>
+
+  <h3 id="leakage">Data leakage: the silent killer</h3>
+  <p><strong>Data leakage</strong> happens when information that won't be available at prediction time sneaks into training. The model looks brilliant in evaluation and then fails in production. It's the most common and most expensive mistake in applied ML.</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🎯</span>Target leakage</h5><p>A feature that is a <em>consequence</em> of the label. Predicting churn with a "cancellation_reason" column, or loan default with "collections_agency_assigned". It works perfectly in training and is useless in reality.</p></div>
+    <div class="card"><h5><span class="ico">🧪</span>Train–test contamination</h5><p>Computing scaling statistics, imputation means or feature selection on the <em>whole</em> dataset before splitting. The test set then influences training, even if only slightly.</p></div>
+    <div class="card"><h5><span class="ico">👯</span>Duplicates across splits</h5><p>The same customer, patient or near-identical image appears in both train and test. The model just recognizes it. Split by <em>group</em> (e.g. by customer ID).</p></div>
+    <div class="card"><h5><span class="ico">⏰</span>Temporal leakage</h5><p>Shuffling time-series data, or using features computed with future information (e.g. a "30-day average" that includes days after the prediction date).</p></div>
+  </div>
+  <div class="worked"><div class="w-head">How a "harmless" preprocessing step leaks</div><div class="w-body">
+    <p>You have 1,000 rows and a feature with many missing values. You fill the missing values with the column mean, then split 800/200.</p>
+    <ol class="w-steps">
+      <li>The mean was computed over all 1,000 rows, including the 200 that will become the test set.</li>
+      <li>Every filled-in training row now carries a little information about the test rows (their contribution to that mean).</li>
+      <li>For a mean over 1,000 rows the effect is tiny. Now replace "mean" with a <em>target-based</em> statistic, such as "average churn rate per postcode". If test customers contributed to those averages, the feature encodes their own labels. With small groups (a postcode with 3 customers), the leak can be enormous.</li>
+      <li>The fix is ordering: split first, compute every statistic on the training rows only, then apply those fixed statistics to the validation and test rows.</li>
+    </ol>
+    <div class="answer">Leakage doesn't announce itself; it shows up as validation scores that are better than they should be, followed by disappointment in production. When a score looks too good, look for leakage before celebrating.</div>
+  </div></div>
+
+  <div class="callout danger"><span class="callout-title">The golden rule</span><p><strong>Split first. Then do everything else</strong> (scaling, imputation, feature selection, encoding) by <em>fitting on the training set only</em> and <em>applying</em> to validation and test. scikit-learn <code>Pipeline</code>s enforce this automatically (Section 1.5). And always ask of each feature: "Would I actually know this value at the moment I make the prediction?"</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.2</span>
+    <ol>
+      <li>You have 10,000 labeled examples and split them 70/15/15. How many are in each set, and what is each set used for?</li>
+      <li>A model scores 85% accuracy on a test set of 400 examples. Give an approximate 95% interval for its true accuracy.</li>
+      <li>A churn model uses the feature <code>cancellation_reason</code>. Its validation accuracy is 99%. What is wrong?</li>
+      <li>You're predicting next week's sales from three years of daily data. Why is a random train/test split a mistake, and what should you do instead?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 7,000 for training (fitting parameters), 1,500 for validation (choosing models and hyperparameters), 1,500 for testing (one final, unbiased estimate, used once).</p>
+      <p><b>2.</b> Standard error \( \sqrt{0.85 \times 0.15/400} \approx 0.018 \); \( 1.96 \times 0.018 \approx 0.035 \). So roughly 81.5% to 88.5%. A 2-point difference between two models on this test set is within the noise.</p>
+      <p><b>3.</b> Target leakage: a cancellation reason only exists <em>after</em> a customer has churned, so the feature encodes the label. At prediction time it isn't available, and real performance will collapse. Every feature must be known at the moment the prediction is made.</p>
+      <p><b>4.</b> A random split puts future days in training and past days in testing, so the model effectively sees the future and the test score is optimistic. Split by time: train on the earliest period, validate on the next, test on the most recent, mirroring how the model will be used.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Data & splits">
+    <div class="q" data-answer="3">
+      <div class="q-text">You tune your model's hyperparameters by checking which settings score best on the <em>test</em> set. What's wrong?</div>
+      <div class="q-opts"><button class="q-opt">Nothing, that's what the test set is for</button><button class="q-opt">The test set is too small to be useful</button><button class="q-opt">You should tune on the training set instead</button><button class="q-opt">The test score becomes optimistically biased, since you've indirectly fitted to it</button></div>
+      <div class="q-explain"><b>The test set has leaked into model selection.</b> Every decision made by looking at it fits it a little. Tune on the validation set (or with cross-validation) and touch the test set once, at the end.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A churn model has a feature <code>days_since_account_closed</code>. Validation accuracy is 99.8%. What should you suspect?</div>
+      <div class="q-opts"><button class="q-opt">Target leakage: the feature only exists <em>because</em> the customer churned</button><button class="q-opt">Underfitting</button><button class="q-opt">The learning rate is too high</button><button class="q-opt">Nothing: it's simply a great model</button></div>
+      <div class="q-explain"><b>Target leakage.</b> Suspiciously perfect scores are a red flag. This feature encodes the answer itself and won't be available for customers who haven't churned yet.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="learning">
+  <div class="section-head">
+    <span class="section-num">1.3</span>
+    <div><h2>How Models Learn: Loss &amp; Gradient Descent</h2><p>The three-part recipe behind every trained model, from linear regression to GPT.</p></div>
+  </div>
+
+  <p class="lead-p">Every supervised learning algorithm, however fancy, has the same three ingredients: a <strong>model</strong> (a function with parameters), a <strong>loss function</strong> (a single number measuring how wrong the model is) and an <strong>optimizer</strong> (a procedure that adjusts the parameters to reduce the loss). Understand these three and you understand training.</p>
+
+  <ol class="steps">
+    <li><strong>Model: make a guess.</strong>We'll use the simplest model there is, a straight line: \( \hat{y} = w x + b \). It has two parameters: the slope \( w \) (weight) and the intercept \( b \) (bias).</li>
+    <li><strong>Loss: measure the error.</strong>Compare predictions \( \hat{y} \) with true answers \( y \) across the whole training set and collapse everything into one number.</li>
+    <li><strong>Optimizer: improve.</strong>Compute the gradient of the loss with respect to each parameter (Phase 0), step downhill, and repeat until the loss stops improving.</li>
+  </ol>
+
+  <h3 id="loss">Loss functions for regression</h3>
+  <p>The difference between truth and prediction for one sample is its <strong>residual</strong> (error): \( e_i = y_i - \hat{y}_i \). We can't just add up residuals, because positive and negative errors would cancel out. The two classic fixes are to square them or take their absolute value:</p>
+
+  <div class="eq"><span class="eq-label">Mean Squared Error (MSE)</span>
+    $$\text{MSE} = \frac{1}{n}\sum_{i=1}^{n} \left(y_i - \hat{y}_i\right)^2$$
+    <p class="eq-plain">Average of the squared errors. An error of 10 costs 100, while an error of 2 costs only 4, so big mistakes are punished heavily.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Mean Absolute Error (MAE)</span>
+    $$\text{MAE} = \frac{1}{n}\sum_{i=1}^{n} \left| y_i - \hat{y}_i \right|$$
+    <p class="eq-plain">Average size of the errors. Every unit of error costs the same, so a few outliers can't dominate.</p>
+  </div>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>MSE (L2 loss)</th><th>MAE (L1 loss)</th></tr></thead>
+    <tbody>
+      <tr><td>Penalizes large errors</td><td>Heavily (quadratic)</td><td>Linearly</td></tr>
+      <tr><td>Sensitivity to outliers</td><td>High: one outlier can drag the fit</td><td>Robust</td></tr>
+      <tr><td>Smoothness</td><td>Smooth everywhere, so gradients are easy</td><td>Kink at 0</td></tr>
+      <tr><td>Predicts the</td><td>Mean</td><td>Median</td></tr>
+    </tbody>
+  </table></div>
+  <p>The <strong>Huber loss</strong> combines both: quadratic for small errors and linear for large ones. It's a popular robust default:</p>
+  <div class="eq"><span class="eq-label">Huber loss for one residual \( e \)</span>
+    $$\ell_\delta(e) = \begin{cases} \tfrac{1}{2}e^2 & \text{if } |e| \le \delta \\[4pt] \delta\left(|e| - \tfrac{1}{2}\delta\right) & \text{otherwise} \end{cases}$$
+    <p class="eq-plain">Below the threshold δ it behaves like MSE (smooth, precise); above it, like MAE (outliers pull with constant, bounded force). The two pieces join smoothly at |e| = δ.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Why MSE predicts the mean and MAE predicts the median</div><div class="w-body">
+    <p>Strip the problem to its core: the model must predict a <em>single constant</em> \( c \) for five houses priced (in k€) 200, 210, 220, 230 and 1,000 (one mansion).</p>
+    <ol class="w-steps">
+      <li><strong>Minimize MSE:</strong> \( \frac{1}{5}\sum (y_i - c)^2 \). Its derivative \( -\frac{2}{5}\sum (y_i - c) \) is zero when \( c = \frac{1}{5}\sum y_i \), the <em>mean</em>: \( c = 372 \).</li>
+      <li><strong>Minimize MAE:</strong> \( \frac{1}{5}\sum |y_i - c| \). Moving \(c\) up by a little increases the error for every point below \(c\) and decreases it for every point above. The total stops improving when as many points lie above as below: the <em>median</em>, \( c = 220 \).</li>
+      <li><strong>Compare:</strong> the mansion drags the MSE-optimal prediction to 372, higher than four of the five houses. The MAE-optimal prediction ignores how extreme the mansion is.</li>
+    </ol>
+    <div class="answer">This generalizes. A model trained with MSE learns to predict the conditional <em>mean</em> of \(y\) given \(\mathbf{x}\); a model trained with MAE learns the conditional <em>median</em>. The choice of loss is a statement about which "typical value" you want, not a technicality. MSE also has a probabilistic justification: it is the negative log-likelihood when the noise around the true value is normally distributed (Phase 0's maximum likelihood principle).</div>
+  </div></div>
+
+  <p>Now try being the optimizer yourself. Fit the line by hand, then let gradient descent do it. The right panel shows the <strong>loss landscape</strong>: every possible (w, b) pair colored by its MSE. Training is a walk downhill on that surface.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📏</span><h4>Fit-the-Line: you vs. gradient descent</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-fit"></div>
+  </div>
+
+  <h4>The gradient for linear regression</h4>
+  <p>For our line, calculus gives exact formulas for how the MSE changes with each parameter. You never need to derive these yourself (frameworks do it automatically), but seeing them once removes the mystery:</p>
+  <div class="eq"><span class="eq-label">Gradients of MSE</span>
+    $$\frac{\partial\,\text{MSE}}{\partial w} = -\frac{2}{n}\sum_{i=1}^{n} x_i\,(y_i - \hat{y}_i) \qquad \frac{\partial\,\text{MSE}}{\partial b} = -\frac{2}{n}\sum_{i=1}^{n} (y_i - \hat{y}_i)$$
+    <p class="eq-plain">If predictions are mostly too low (positive residuals), both gradients are negative, so gradient descent increases b and w: the line moves up. Each point "pulls" the line toward itself in proportion to its error.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Update step</span>
+    $$w \leftarrow w - \eta \frac{\partial\,\text{MSE}}{\partial w}, \qquad b \leftarrow b - \eta \frac{\partial\,\text{MSE}}{\partial b}$$
+    <p class="eq-plain">Exactly the rule from Phase 0, applied to two parameters at once. A neural network does the same for millions of parameters.</p>
+  </div>
+
+  <details class="deep"><summary>Deriving the MSE gradients step by step</summary><div class="deep-body">
+    <p>Write the loss with the prediction substituted in: \( \text{MSE}(w, b) = \frac{1}{n}\sum_i (y_i - w x_i - b)^2 \). Focus on one term, \( u_i^2 \) with \( u_i = y_i - w x_i - b \).</p>
+    <ol>
+      <li>By the chain rule, \( \frac{\partial}{\partial w} u_i^2 = 2u_i \cdot \frac{\partial u_i}{\partial w} \).</li>
+      <li>Since \( u_i = y_i - w x_i - b \), we have \( \frac{\partial u_i}{\partial w} = -x_i \) and \( \frac{\partial u_i}{\partial b} = -1 \).</li>
+      <li>So \( \frac{\partial}{\partial w} u_i^2 = -2x_i u_i \) and \( \frac{\partial}{\partial b} u_i^2 = -2u_i \).</li>
+      <li>By the sum rule, the gradient of the average is the average of the gradients, which gives the two formulas above, with \( u_i = y_i - \hat{y}_i \).</li>
+    </ol>
+    <p>The structure is worth noticing: each example's contribution is <em>its error times its input</em>. Points with large errors pull hardest, and for the slope, points far from \( x = 0 \) have more leverage. Almost every gradient in machine learning has this "error × input" shape, including the logistic regression gradient below and the gradients inside neural networks.</p>
+  </div></details>
+
+  <div class="worked"><div class="w-head">One full gradient descent step on real numbers</div><div class="w-body">
+    <p>Data: \( (x, y) = (1, 3),\ (2, 5),\ (3, 7) \) (the true line is \( y = 2x + 1 \)). Start from \( w = 0,\ b = 0 \) with \( \eta = 0.1 \).</p>
+    <ol class="w-steps">
+      <li><strong>Predictions:</strong> all \( \hat{y}_i = 0 \). Residuals \( y_i - \hat{y}_i \) = 3, 5, 7. MSE = \( (9 + 25 + 49)/3 = 27.67 \).</li>
+      <li><strong>Gradient for \(w\):</strong> \( -\frac{2}{3}(1\cdot3 + 2\cdot5 + 3\cdot7) = -\frac{2}{3}\cdot 34 = -22.67 \).</li>
+      <li><strong>Gradient for \(b\):</strong> \( -\frac{2}{3}(3 + 5 + 7) = -10 \).</li>
+      <li><strong>Update:</strong> \( w = 0 - 0.1 \times (-22.67) = 2.267 \); \( b = 0 - 0.1 \times (-10) = 1.0 \).</li>
+      <li><strong>Check:</strong> new predictions are 3.27, 5.53, 7.80; residuals −0.27, −0.53, −0.80; MSE ≈ 0.33.</li>
+    </ol>
+    <div class="answer">One step cut the loss from 27.67 to 0.33. The slope overshot slightly (2.27 against a true 2.0), so the next step's gradient for \(w\) is positive and pulls it back. After a few dozen steps \( (w, b) \) settles at \( (2, 1) \). Repeat this with millions of parameters and mini-batches, and you have deep learning.</div>
+  </div></div>
+
+  <h4>The closed-form solution, and why we still use gradient descent</h4>
+  <p>Linear regression is special: setting the gradient to zero can be solved exactly. With all features in a matrix \(X\) (plus a column of 1s for the bias), the optimal weights are given by the <strong>normal equation</strong>:</p>
+  <div class="eq"><span class="eq-label">Normal equation (ordinary least squares)</span>
+    $$\mathbf{w}^{*} = \left(X^{\top}X\right)^{-1} X^{\top}\mathbf{y}$$
+    <p class="eq-plain">One formula, no learning rate, no iterations. This is what scikit-learn's <code>LinearRegression</code> computes (via a numerically safer decomposition rather than an explicit inverse).</p>
+  </div>
+  <p>So why learn gradient descent at all? Because the closed form exists only for a few models. Logistic regression, neural networks and almost everything else have no formula for the optimum. And even for linear regression, the normal equation costs roughly \( O(nd^2 + d^3) \) and needs all the data in memory, while gradient descent works on mini-batches of arbitrarily large datasets. Gradient descent is the general tool; closed forms are lucky special cases.</p>
+
+  <h4>From one feature to many</h4>
+  <p>With \( d \) features, the line becomes a <em>hyperplane</em>: \( \hat{y} = w_1x_1 + w_2x_2 + \dots + w_dx_d + b = \mathbf{w}\cdot\mathbf{x} + b \). For a whole dataset at once, \( \hat{\mathbf{y}} = X\mathbf{w} + b \), and the gradient of the MSE becomes the compact vector expression \( \nabla_{\mathbf{w}} = -\frac{2}{n}X^{\top}(\mathbf{y} - \hat{\mathbf{y}}) \): exactly the per-feature "error × input" sums computed in one matrix product. Each weight \( w_j \) answers: "holding the other features fixed, how much does the prediction change when feature \(j\) increases by one unit?" That's why scaling features matters for interpreting and comparing weights (Section 1.5).</p>
+
+  <h3 id="cross-entropy">Loss for classification: cross-entropy</h3>
+  <p>For classification the model outputs a <strong>probability</strong>, say \( \hat{p} = 0.83 \) that an email is spam. MSE works poorly here. The standard loss is <strong>cross-entropy</strong> (also called <em>log loss</em>), which asks: <em>how much probability did you assign to the right answer?</em></p>
+  <div class="eq"><span class="eq-label">Binary cross-entropy</span>
+    $$\mathcal{L} = -\frac{1}{n}\sum_{i=1}^{n} \Big[ y_i \log \hat{p}_i + (1 - y_i)\log(1 - \hat{p}_i) \Big]$$
+    <dl class="eq-legend">
+      <dt>\( y_i \in \{0,1\} \)</dt><dd>the true class (1 = spam)</dd>
+      <dt>\( \hat{p}_i \)</dt><dd>the model's predicted probability of class 1</dd>
+      <dt>\( -\log(\cdot) \)</dt><dd>0 when you gave the correct class 100%; heads toward ∞ as you approach 0%</dd>
+    </dl>
+    <p class="eq-plain">Only one term is "active" per sample: for spam it's −log(p̂); for not-spam it's −log(1−p̂). Being confidently wrong is punished enormously.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎲</span><h4>Cross-Entropy: the price of confident mistakes</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ce"></div>
+  </div>
+
+  <h4>Where cross-entropy comes from</h4>
+  <p>Cross-entropy isn't an arbitrary choice; it falls straight out of maximum likelihood (Phase 0). Treat each label as a coin flip whose probability of being 1 is the model's prediction \( \hat{p}_i \). The probability the model assigns to the observed label is \( \hat{p}_i \) if \( y_i = 1 \) and \( 1 - \hat{p}_i \) if \( y_i = 0 \), which can be written in one expression as \( \hat{p}_i^{\,y_i}(1 - \hat{p}_i)^{1 - y_i} \). Assuming independent examples, the likelihood of the whole dataset is the product of these terms. Taking the log turns the product into a sum, and negating it (so that we minimize instead of maximize) and averaging gives exactly the binary cross-entropy formula above. <strong>Minimizing cross-entropy is maximizing the probability the model assigns to the true labels.</strong></p>
+
+  <div class="worked"><div class="w-head">Cross-entropy for four predictions</div><div class="w-body">
+    <div class="table-wrap"><table>
+      <thead><tr><th>Email</th><th>True \(y\)</th><th>Predicted \(\hat{p}\) (spam)</th><th>Active term</th><th>Loss</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>1</td><td>0.90</td><td>\( -\ln 0.90 \)</td><td>0.105</td></tr>
+        <tr><td>B</td><td>1</td><td>0.60</td><td>\( -\ln 0.60 \)</td><td>0.511</td></tr>
+        <tr><td>C</td><td>0</td><td>0.20</td><td>\( -\ln 0.80 \)</td><td>0.223</td></tr>
+        <tr><td>D</td><td>0</td><td>0.95</td><td>\( -\ln 0.05 \)</td><td>2.996</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">Average loss = \( (0.105 + 0.511 + 0.223 + 2.996)/4 \approx 0.959 \). Email D, a confident mistake, contributes 78% of the total. With threshold 0.5, accuracy would score B (barely right) and A (confidently right) the same; cross-entropy distinguishes them, which is why it's a much richer training signal than accuracy.</div>
+  </div></div>
+
+  <h4>Why not use MSE for classification?</h4>
+  <p>A classifier's probability usually comes from a sigmoid: \( \hat{p} = \sigma(z) \), with \( z = \mathbf{w}\cdot\mathbf{x} + b \) (this is logistic regression, Phase 2). Combine the sigmoid with cross-entropy and the gradient simplifies beautifully:</p>
+  <div class="eq"><span class="eq-label">Gradient of cross-entropy through a sigmoid</span>
+    $$\frac{\partial \mathcal{L}_i}{\partial \mathbf{w}} = (\hat{p}_i - y_i)\,\mathbf{x}_i$$
+    <p class="eq-plain">Again "error × input". The error \( \hat{p} - y \) is largest exactly when the model is confidently wrong, so it learns fastest from its worst mistakes.</p>
+  </div>
+  <p>With MSE instead, the gradient picks up an extra factor \( \sigma'(z) = \hat{p}(1 - \hat{p}) \), which is nearly zero when \( \hat{p} \) is close to 0 or 1. A model that is confidently wrong (say \( \hat{p} = 0.01 \) for a true spam) would then get an almost-zero gradient and barely learn from its biggest mistake. Cross-entropy cancels that factor out.</p>
+
+  <h4>More than two classes</h4>
+  <p>For \( K \) classes the model outputs a probability for each class via softmax (Phase 0), and the loss is <strong>categorical cross-entropy</strong>. Because the true distribution is 1 for the correct class \( c \) and 0 elsewhere, only one term survives:</p>
+  <div class="eq"><span class="eq-label">Categorical cross-entropy</span>
+    $$\mathcal{L} = -\frac{1}{n}\sum_{i=1}^{n}\sum_{k=1}^{K} y_{ik}\log\hat{p}_{ik} \;=\; -\frac{1}{n}\sum_{i=1}^{n}\log\hat{p}_{i,c_i}$$
+    <p class="eq-plain">The negative log of the probability assigned to the correct class, averaged over examples. A model guessing uniformly among K classes scores \( \ln K \): 2.30 for 10 classes. That's the "know-nothing" baseline to beat.</p>
+  </div>
+
+  <div class="callout key"><span class="callout-title">LLMs are trained with exactly this</span><p>An LLM's training loss is cross-entropy over the vocabulary: at every position, how much probability did the model put on the <em>actual</em> next token? Lower cross-entropy means better next-word prediction. You'll also hear <strong>perplexity</strong>, which is just \( e^{\text{loss}} \). A loss of 2.0 gives a perplexity of about 7.4: on average, the model is as uncertain as if it were choosing uniformly among about 7 tokens, out of a vocabulary of 100,000 or more.</p></div>
+
+  <h3 id="batches">Batch, mini-batch &amp; stochastic gradient descent</h3>
+  <p>Computing the exact gradient requires a pass over the <em>entire</em> training set. With 10 million examples, that's very slow for one tiny step. The practical solution is to estimate the gradient from a random subset:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Variant</th><th>Gradient computed from</th><th>Pros</th><th>Cons</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Batch GD</strong></td><td>All \( n \) samples</td><td>Exact, smooth path</td><td>Very slow per step; dataset must fit in memory</td></tr>
+      <tr><td><strong>Stochastic GD (SGD)</strong></td><td>1 random sample</td><td>Very fast steps; noise can escape shallow local minima</td><td>Very noisy, zig-zag path</td></tr>
+      <tr><td><strong>Mini-batch GD</strong></td><td>\( B \) samples (e.g. 32–4096)</td><td>Best of both; GPU-friendly parallelism</td><td>Batch size is another hyperparameter</td></tr>
+    </tbody>
+  </table></div>
+  <p>Vocabulary you'll see everywhere: one <strong>iteration</strong> (or <em>step</em>) = one parameter update on one mini-batch. One <strong>epoch</strong> = one full pass through the training set. With 10,000 samples and batch size 100, one epoch = 100 iterations. In practice "SGD" usually means mini-batch SGD.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧭</span><h4>Optimizer Paths: batch vs. mini-batch vs. SGD</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-paths"></div>
+  </div>
+
+  <h4>Why mini-batches work</h4>
+  <p>The full-data gradient is an average of per-example gradients. A random mini-batch's average gradient is an <em>unbiased estimate</em> of it: on average it points the right way, just with noise. By the same \( \sigma/\sqrt{n} \) rule as any sample mean (Phase 0), the noise shrinks with the square root of the batch size. A batch of 100 gives an estimate about 10 times less noisy than a single example, but a batch of 10,000 is only 10 times better than 100 while costing 100 times more computation. Beyond a certain size, larger batches buy little extra accuracy per step, which is why moderate batch sizes are so effective. A little noise is even helpful: it can bounce the optimizer out of shallow, poor regions of the loss landscape.</p>
+
+  <h4>Better optimizers: momentum and Adam</h4>
+  <p>Plain gradient descent has two weaknesses. In a long, narrow valley it zig-zags between the steep walls while crawling along the gentle floor. And one learning rate must suit every parameter, even though some parameters need big steps and others tiny ones. Two refinements fix this, and nearly all modern training uses them.</p>
+  <div class="eq"><span class="eq-label">Momentum</span>
+    $$\mathbf{v} \leftarrow \beta\,\mathbf{v} + \nabla L(\boldsymbol{\theta}), \qquad \boldsymbol{\theta} \leftarrow \boldsymbol{\theta} - \eta\,\mathbf{v}$$
+    <p class="eq-plain">Keep a running "velocity" that accumulates past gradients (β is typically 0.9). Consistent directions build up speed; directions that flip sign each step cancel out. It works like a heavy ball rolling downhill.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Adam (simplified)</span>
+    $$\mathbf{m} \leftarrow \beta_1\mathbf{m} + (1-\beta_1)\,\mathbf{g}, \qquad \mathbf{s} \leftarrow \beta_2\mathbf{s} + (1-\beta_2)\,\mathbf{g}^2, \qquad \boldsymbol{\theta} \leftarrow \boldsymbol{\theta} - \eta\,\frac{\mathbf{m}}{\sqrt{\mathbf{s}} + \epsilon}$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{g} \)</dt><dd>the current mini-batch gradient</dd>
+      <dt>\( \mathbf{m} \)</dt><dd>a running average of gradients (momentum)</dd>
+      <dt>\( \mathbf{s} \)</dt><dd>a running average of <em>squared</em> gradients, per parameter (squared element-wise)</dd>
+      <dt>\( \epsilon \)</dt><dd>a tiny constant to avoid dividing by zero</dd>
+    </dl>
+    <p class="eq-plain">Each parameter's step is divided by the typical size of its recent gradients, so every parameter effectively gets its own learning rate. The full algorithm also corrects m and s for starting at zero. Adam and its variant AdamW (Adam with weight decay, Section 1.4) are the default optimizers for neural networks and LLMs.</p>
+  </div>
+
+  <h4>Learning-rate schedules and stopping</h4>
+  <p>The best learning rate changes during training: large steps make fast progress early, and small steps settle precisely into a minimum late. A <strong>schedule</strong> varies \( \eta \) over time. Common choices are step decay (divide by 10 every few epochs), cosine decay (smoothly lowering to near zero) and <em>warmup</em> (starting very small for the first few hundred steps, then increasing), which stabilizes the start of training for large models. Training stops when a fixed budget of epochs runs out or, better, by <strong>early stopping</strong>: track the validation loss after each epoch and keep the checkpoint where it was lowest (Section 1.4).</p>
+
+  <h3 id="hyperparams">Parameters vs. hyperparameters</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Parameters</th><th>Hyperparameters</th></tr></thead>
+    <tbody>
+      <tr><td>Who sets them?</td><td>Learned automatically by training</td><td>Chosen by <em>you</em> before training</td></tr>
+      <tr><td>Examples</td><td>Weights \( w \), bias \( b \), tree split thresholds, neural network weights</td><td>Learning rate, batch size, epochs, tree depth, number of neighbors \( k \), regularization strength \( \lambda \)</td></tr>
+      <tr><td>Tuned with</td><td>Gradient descent (or a closed-form solution)</td><td>The validation set or cross-validation (grid search, random search, Bayesian optimization)</td></tr>
+      <tr><td>Java analogy</td><td>State your service computes at runtime</td><td>Configuration in <code>application.yml</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.3</span>
+    <ol>
+      <li>A regression model's errors on four examples are \( 1, -2, 3, 0 \). Compute the MSE and the MAE. Which one is more affected by the error of 3?</li>
+      <li>Fit \( \hat{y} = wx \) to the points \( (1, 2) \) and \( (2, 4) \) with MSE loss, starting at \( w = 0 \) with learning rate 0.05. Compute the gradient and \( w \) after one step. What is the optimal \( w \)?</li>
+      <li>What is the cross-entropy loss when the model gives the true class probability 0.9? And 0.1?</li>
+      <li>50,000 training examples with a mini-batch size of 100: how many gradient steps make one epoch?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> MSE \( = (1 + 4 + 9 + 0)/4 = 3.5 \); MAE \( = (1 + 2 + 3 + 0)/4 = 1.5 \). The error of 3 contributes 9 of the 14 squared units (64%) but only 3 of the 6 absolute units (50%): squaring punishes large errors more.</p>
+      <p><b>2.</b> \( L = \frac{1}{2}\sum (wx_i - y_i)^2 \), so \( \frac{dL}{dw} = \frac{2}{2}\sum x_i(wx_i - y_i) = 1 \times (0 - 2) + 2 \times (0 - 4) = -10 \). New \( w = 0 - 0.05 \times (-10) = 0.5 \). The optimum is \( w = 2 \), which fits both points exactly.</p>
+      <p><b>3.</b> \( -\ln 0.9 \approx 0.105 \) and \( -\ln 0.1 \approx 2.303 \). Confident wrong answers cost about 22 times as much as confident right ones.</p>
+      <p><b>4.</b> \( 50{,}000/100 = 500 \) steps.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Loss & optimization">
+    <div class="q" data-answer="1">
+      <div class="q-text">Your house-price data contains a few mansions priced 50× the median. You care about typical homes. Which loss is the safer choice?</div>
+      <div class="q-opts"><button class="q-opt">MSE, because squaring makes the model focus on the mansions</button><button class="q-opt">MAE or Huber, which are robust to those outliers</button><button class="q-opt">Cross-entropy</button><button class="q-opt">It makes no difference</button></div>
+      <div class="q-explain"><b>MAE or Huber.</b> With MSE, a single mansion's huge squared error would drag the whole fit toward it. MAE treats errors linearly, so outliers have bounded influence.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A model predicts p̂ = 0.01 for an email that <em>is</em> spam. Approximately what is its cross-entropy loss for that sample?</div>
+      <div class="q-opts"><button class="q-opt">0.01</button><button class="q-opt">0.99</button><button class="q-opt">≈ 4.6 (= −ln 0.01)</button><button class="q-opt">0</button></div>
+      <div class="q-explain"><b>−ln(0.01) ≈ 4.6</b>, compared with only ≈ 0.01 if it had predicted 0.99. Confidently wrong predictions produce huge losses and huge gradients, so the model corrects them quickly.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">You have 50,000 training samples and a batch size of 250. How many iterations make up one epoch?</div>
+      <div class="q-opts"><button class="q-opt">200</button><button class="q-opt">250</button><button class="q-opt">50,000</button><button class="q-opt">1</button></div>
+      <div class="q-explain"><b>200.</b> 50,000 / 250 = 200 mini-batches, which means 200 parameter updates per full pass through the data.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="generalization">
+  <div class="section-head">
+    <span class="section-num">1.4</span>
+    <div><h2>Overfitting, Underfitting &amp; Regularization</h2><p>The central tension of machine learning: fit the data, but not too well.</p></div>
+  </div>
+
+  <p class="lead-p">A model's job isn't to score well on the training data; it's to perform well on <strong>new</strong> data. Two failure modes stand in the way, and almost every technique in practical ML exists to steer between them.</p>
+
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">😴</span>Underfitting</h5><p>The model is <strong>too simple</strong> to capture the pattern, like fitting a straight line to a curve. It does badly on training data <em>and</em> test data. This is <strong>high bias</strong>.</p></div>
+    <div class="card"><h5><span class="ico">🎯</span>Good fit</h5><p>It captures the real underlying pattern and ignores the random noise. Training and test errors are both low and close to each other.</p></div>
+    <div class="card"><h5><span class="ico">🤓</span>Overfitting</h5><p>The model is <strong>too flexible</strong>: it memorizes noise and quirks of the training set. Training error is tiny, test error is large. This is <strong>high variance</strong>.</p></div>
+  </div>
+
+  <div class="callout analogy"><span class="callout-title">Analogy: three students</span><p>The <strong>underfitter</strong> learned one rule ("the answer is usually C") and fails every exam. The <strong>overfitter</strong> memorized last year's exam word for word and panics when questions are rephrased. The <strong>good learner</strong> understood the concepts and handles new questions. We want the third student.</p></div>
+
+  <p>The demo below fits polynomials of increasing degree to noisy data drawn from a smooth curve. Watch the <strong>training error</strong> keep falling as the degree rises, while the <strong>test error</strong> (on held-out points) first falls and then rises. That U-shape is the signature of overfitting.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎢</span><h4>Model Complexity: find the sweet spot</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-poly"></div>
+  </div>
+
+  <h4>Capacity: how much a model can express</h4>
+  <p>A model's <strong>capacity</strong> is the richness of the functions it can represent: the size of its hypothesis space from Section 1.1. A degree-1 polynomial can only draw straight lines. A degree-15 polynomial can draw wildly curving shapes, and with 16 coefficients it can pass exactly through any 16 points, including their noise. Capacity grows with the number of parameters, but also with model structure: deeper trees, more neighbors-style flexibility, larger networks.</p>
+  <p>Overfitting happens when capacity is large relative to the amount of data. The model has enough freedom to fit not only the real pattern but also the accidental quirks of this particular sample. Those quirks won't repeat in new data, so the fit doesn't transfer. That's why the same model can overfit on 50 examples and fit well on 50,000: more data makes the accidental quirks average out, leaving only the real pattern for the model to learn.</p>
+
+  <h3 id="bias-variance">The bias–variance tradeoff</h3>
+  <p>Imagine training the same kind of model many times on different random samples of data. Its expected error on new data breaks down into three parts:</p>
+  <div class="eq"><span class="eq-label">Bias–variance decomposition</span>
+    $$\mathbb{E}\big[(y - \hat{f}(x))^2\big] = \underbrace{\text{Bias}\big[\hat{f}(x)\big]^2}_{\text{systematically wrong}} + \underbrace{\text{Var}\big[\hat{f}(x)\big]}_{\text{unstable}} + \underbrace{\sigma^2}_{\text{irreducible noise}}$$
+    <dl class="eq-legend">
+      <dt>Bias</dt><dd>error from wrong assumptions: how far the <em>average</em> prediction is from the truth</dd>
+      <dt>Variance</dt><dd>how much predictions jump around when trained on different data samples</dd>
+      <dt>\( \sigma^2 \)</dt><dd>noise in the data itself. No model can remove it.</dd>
+    </dl>
+    <p class="eq-plain">Simple models are consistently wrong (bias). Complex models are wrong in a different way every time (variance). Total error is lowest somewhere in between.</p>
+  </div>
+  <div class="darts" id="darts"></div>
+
+  <h4>Reading the decomposition</h4>
+  <p>The decomposition is a thought experiment. Imagine collecting many different training sets of the same size from the same source, training your model on each, and asking for a prediction at one particular input \( x \).</p>
+  <ul>
+    <li><strong>Bias</strong> asks: if you average all those predictions, how far is the average from the truth? A straight line fitted to a curve is wrong in the same direction every time, whichever sample it gets, so it has high bias.</li>
+    <li><strong>Variance</strong> asks: how much do the individual predictions scatter around their own average? A degree-15 polynomial changes shape dramatically with each new sample, so it has high variance.</li>
+    <li><strong>Noise</strong> \( \sigma^2 \) is the randomness in \( y \) itself: two identical houses sell for different prices. It sets a floor that no model can go below.</li>
+  </ul>
+  <p>Increasing capacity typically lowers bias and raises variance; decreasing it does the opposite. The test error curve in the demo above is U-shaped because it's the sum of a falling bias curve and a rising variance curve. The darts above show the four combinations: the bullseye is the truth, and each dart is a model trained on a different sample.</p>
+
+  <h4>Diagnosing with learning curves</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Symptom</th><th>Diagnosis</th><th>What helps</th></tr></thead>
+    <tbody>
+      <tr><td>Training error high, validation error high (and close)</td><td><strong>Underfitting</strong> (high bias)</td><td>More complex model, more or better features, less regularization, train longer</td></tr>
+      <tr><td>Training error low, validation error much higher</td><td><strong>Overfitting</strong> (high variance)</td><td>More data, simpler model, more regularization, dropout, early stopping, data augmentation</td></tr>
+      <tr><td>Both low and close</td><td>🎉 Good fit</td><td>Check the test set once, then ship it and monitor</td></tr>
+    </tbody>
+  </table></div>
+  <p>The table describes a single snapshot. A <strong>learning curve</strong> adds a dimension: plot training and validation error against the <em>number of training examples</em>. The two curves have characteristic shapes:</p>
+  <ul>
+    <li>With few examples, training error is low (it's easy to fit a handful of points) and validation error is high. As data grows, training error rises and validation error falls, and the two approach each other.</li>
+    <li>If they converge to a <strong>high</strong> error, the model is too simple (high bias). Adding data won't help, because the curves have already met; increase capacity or improve features instead.</li>
+    <li>If a large <strong>gap</strong> remains and validation error is still falling at the right edge, the model is overfitting (high variance), and more data will help.</li>
+  </ul>
+  <pre data-lang="python" data-title="learning_curve.py"><code>from sklearn.model_selection import learning_curve
+sizes, train_scores, val_scores = learning_curve(
+    model, X_train, y_train, cv=5, train_sizes=[0.1, 0.25, 0.5, 0.75, 1.0], scoring="f1")
+# plot sizes against train_scores.mean(axis=1) and val_scores.mean(axis=1)</code></pre>
+
+  <h4>Early stopping</h4>
+  <p>Iterative training adds a third axis: training time. As epochs pass, a flexible model first learns the broad pattern, then gradually starts fitting the noise. Validation error falls, bottoms out, then rises again while training error keeps falling. <strong>Early stopping</strong> keeps the model from the epoch with the lowest validation error, usually with some "patience" (stop after, say, 5 epochs without improvement). It's simple, nearly free, and one of the most effective regularizers for neural networks (Phase 3).</p>
+
+  <div class="callout myth"><span class="callout-title">Misconception: "more data always fixes everything"</span><p>More data reduces <em>variance</em> (overfitting) but does nothing for <em>bias</em>. A straight line stays a straight line no matter how many curved points you show it. Diagnose first, then pick the fix.</p></div>
+  <div class="callout tip"><span class="callout-title">The modern twist: double descent</span><p>Huge neural networks and LLMs often have far more parameters than training examples, yet still generalize well. Researchers observed that if you keep increasing capacity past the point where a model can fit the training data perfectly, test error can peak and then <em>fall again</em>, a pattern named <strong>double descent</strong>. One explanation: among the many functions that fit the data perfectly, training procedures such as gradient descent tend to find unusually smooth, simple ones, a form of built-in (implicit) regularization. Classical intuition still holds for everyday tabular ML, and regularization remains essential in deep learning; just don't conclude that "more parameters than data" automatically means overfitting.</p></div>
+
+  <h3 id="regularization">Regularization: penalizing complexity</h3>
+  <p><strong>Regularization</strong> means adding a penalty to the loss that discourages complexity, usually large weights. An overfit polynomial typically has huge coefficients that cancel each other to snake through every point. Penalizing big weights forces a smoother, simpler function.</p>
+
+  <div class="eq"><span class="eq-label">L2 regularization (Ridge)</span>
+    $$\mathcal{L}_{\text{ridge}} = \text{MSE} + \lambda \sum_{j=1}^{d} w_j^2$$
+    <p class="eq-plain">Pay a price for the <em>square</em> of every weight. Weights shrink smoothly toward zero but rarely reach exactly zero.</p>
+  </div>
+  <div class="eq"><span class="eq-label">L1 regularization (Lasso)</span>
+    $$\mathcal{L}_{\text{lasso}} = \text{MSE} + \lambda \sum_{j=1}^{d} |w_j|$$
+    <p class="eq-plain">Pay a price for the <em>absolute size</em> of every weight. This drives many weights to <strong>exactly zero</strong>, so it doubles as automatic feature selection.</p>
+  </div>
+  <dl class="eq-legend" style="margin-top:-6px">
+    <dt>\( \lambda \)</dt><dd>(lambda) the regularization strength, a hyperparameter. 0 means no penalty (risk of overfitting); very large means everything is squashed (underfitting). Called <code>alpha</code> in scikit-learn and <code>weight_decay</code> in PyTorch.</dd>
+  </dl>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧲</span><h4>Regularization Lab: L1 vs. L2</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-reg"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Watching L2 shrink a weight</div><div class="w-body">
+    <p>Take a one-feature model with no bias, \( \hat{y} = w x \), fitted with a summed squared error plus an L2 penalty: \( \sum_i (y_i - w x_i)^2 + \lambda w^2 \). Setting the derivative to zero gives a closed form:</p>
+    $$w^{*} = \frac{\sum_i x_i y_i}{\sum_i x_i^2 + \lambda}$$
+    <p>With data \( (1, 2.2),\ (2, 3.8),\ (3, 6.3) \): \( \sum x_i y_i = 2.2 + 7.6 + 18.9 = 28.7 \) and \( \sum x_i^2 = 14 \).</p>
+    <ol class="w-steps">
+      <li>\( \lambda = 0 \): \( w^* = 28.7 / 14 = 2.05 \), the ordinary least-squares answer.</li>
+      <li>\( \lambda = 2 \): \( w^* = 28.7 / 16 = 1.79 \).</li>
+      <li>\( \lambda = 14 \): \( w^* = 28.7 / 28 = 1.03 \), already halved.</li>
+      <li>\( \lambda \to \infty \): \( w^* \to 0 \), the model predicts 0 for everything.</li>
+    </ol>
+    <div class="answer">The penalty simply adds \( \lambda \) to the denominator, shrinking the weight smoothly toward zero but never exactly to it. λ trades fit for simplicity: you choose it on the validation set or with cross-validation (Section 1.5).</div>
+  </div></div>
+
+  <details class="deep"><summary>Why L1 produces exact zeros and L2 doesn't</summary><div class="deep-body">
+    <p>Look at what each penalty does to the gradient of a single weight \( w \).</p>
+    <ul>
+      <li>The L2 penalty \( \lambda w^2 \) has gradient \( 2\lambda w \). Its pull toward zero is <em>proportional to the weight</em>: strong for big weights, vanishingly weak for small ones. As \( w \) approaches zero the pull fades away, so it gets close to zero but stops short of reaching it.</li>
+      <li>The L1 penalty \( \lambda |w| \) has gradient \( \lambda \cdot \text{sign}(w) \): a <em>constant</em> pull of size λ, however small the weight already is. If the data's pull on a weight (its gradient from the loss) is weaker than λ, the penalty wins all the way to exactly zero, and the weight stays there.</li>
+    </ul>
+    <p>A geometric view gives the same answer. Minimizing loss plus penalty is equivalent to minimizing the loss subject to the weights staying inside a region: a circle (sphere) for L2, a diamond for L1. The loss's elliptical contours usually first touch a circle at a point where all weights are non-zero, but they usually first touch a diamond at one of its <em>corners</em>, where some weights are exactly zero.</p>
+    <p>There's also a probabilistic reading. L2 regularization equals assuming, before seeing data, that weights follow a normal distribution centered on zero; L1 equals assuming a sharper, peaked Laplace distribution. Regularization is a prior belief that small weights are more likely, which data can then override.</p>
+  </div></details>
+
+  <div class="callout warn"><span class="callout-title">Scale features before regularizing</span><p>The penalty treats every weight equally, but a weight's size depends on its feature's units. A feature measured in millimeters needs a weight 1,000 times smaller than the same feature in meters, so it would be penalized far less. Standardize features first (Section 1.5), so the penalty reflects importance rather than units. scikit-learn's <code>Ridge</code> and <code>Lasso</code> don't do this for you; put a <code>StandardScaler</code> in the pipeline.</p></div>
+
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">⚖️</span>Elastic Net</h5><p>Combines L1 and L2: \( \lambda_1 \sum |w_j| + \lambda_2 \sum w_j^2 \). It gives sparsity like Lasso while handling correlated features more gracefully.</p></div>
+    <div class="card"><h5><span class="ico">🧠</span>In deep learning</h5><p>L2 is called <strong>weight decay</strong> and is used in nearly every LLM training run. Deep learning adds <strong>dropout</strong>, <strong>early stopping</strong> and <strong>data augmentation</strong> (Phase 3).</p></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.4</span>
+    <ol>
+      <li>Diagnose each case and suggest a fix: (a) training accuracy 99%, validation 70%; (b) training 72%, validation 71%, while the target is 95%.</li>
+      <li>With L2 regularization \( \lambda w^2 \) (\( \lambda = 0.1 \)) and learning rate 0.5, how much does the penalty alone shrink a weight \( w = 2 \) in one step?</li>
+      <li>Which of these usually increase variance, and which decrease it: adding many more features; collecting more training data; increasing tree depth; stronger regularization?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) Overfitting (high variance): get more data, regularize, simplify the model, or stop training earlier. (b) Underfitting (high bias): use a more expressive model, better features, or less regularization.</p>
+      <p><b>2.</b> The penalty's gradient is \( 2\lambda w = 0.4 \); the step is \( 0.5 \times 0.4 = 0.2 \), so \( w \) goes from 2 to 1.8. Each step multiplies the weight by \( 1 - 2\eta\lambda = 0.9 \), which is why L2 is also called weight decay.</p>
+      <p><b>3.</b> Increase variance: many more features and deeper trees (more flexibility). Decrease variance: more training data and stronger regularization.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Generalization">
+    <div class="q" data-answer="2">
+      <div class="q-text">Training accuracy 99%, validation accuracy 71%. What's the best next move?</div>
+      <div class="q-opts"><button class="q-opt">Use a more complex model</button><button class="q-opt">Reduce regularization</button><button class="q-opt">Increase regularization, simplify the model, or get more training data</button><button class="q-opt">Train for more epochs</button></div>
+      <div class="q-explain"><b>It's overfitting (high variance).</b> The large gap between training and validation scores is the giveaway. Every option except this one would make it worse.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">You have 500 features and suspect only ~20 matter. Which regularizer naturally selects features?</div>
+      <div class="q-opts"><button class="q-opt">L2 (Ridge)</button><button class="q-opt">L1 (Lasso)</button><button class="q-opt">No regularization</button><button class="q-opt">Dropout</button></div>
+      <div class="q-explain"><b>L1 (Lasso)</b> pushes irrelevant weights to exactly zero, giving a sparse model. L2 shrinks them but keeps them all slightly non-zero.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="preparation">
+  <div class="section-head">
+    <span class="section-num">1.5</span>
+    <div><h2>Feature Engineering, Preprocessing &amp; Cross-Validation</h2><p>Better inputs beat fancier algorithms, and validation keeps you honest.</p></div>
+  </div>
+
+  <p class="lead-p">In classical ML the biggest gains rarely come from switching algorithms. They come from giving the model <strong>better features</strong> and <strong>properly prepared data</strong>. As Andrew Ng put it: <em>"Applied machine learning is basically feature engineering."</em></p>
+
+  <h3 id="feature-eng">Feature engineering</h3>
+  <p><strong>Feature engineering</strong> means using domain knowledge to create inputs that make the pattern easier to learn. A model can't discover that "Friday evenings have more orders" from a raw Unix timestamp, but it can from a <code>day_of_week</code> and an <code>hour</code> feature.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Technique</th><th>Example</th><th>Why it helps</th></tr></thead>
+    <tbody>
+      <tr><td>Date/time decomposition</td><td><code>timestamp</code> → hour, day_of_week, is_weekend, month</td><td>Exposes cyclic and seasonal patterns</td></tr>
+      <tr><td>Ratios &amp; differences</td><td><code>price / size_m2</code>, <code>debt / income</code></td><td>Captures relationships the model would struggle to find alone</td></tr>
+      <tr><td>Aggregations</td><td>customer's avg order value over 30 days</td><td>Summarizes history into a single number (beware of leakage!)</td></tr>
+      <tr><td>Log transform</td><td><code>log(1 + income)</code></td><td>Tames heavy-tailed, skewed distributions</td></tr>
+      <tr><td>Binning</td><td>age → 18–25, 26–40, 41–65, 65+</td><td>Captures non-linear steps and reduces noise</td></tr>
+      <tr><td>Interactions</td><td><code>size × district_premium</code></td><td>Lets linear models capture combined effects</td></tr>
+      <tr><td>Text features</td><td>word counts, TF-IDF, <strong>embeddings</strong></td><td>Turns unstructured text into numbers (Phase 4)</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">Encoding time so a model understands it's cyclical</div><div class="w-body">
+    <p>You add <code>hour</code> (0–23) as a feature for predicting food orders. To a linear model, hour 23 and hour 0 look 23 units apart, although they're one hour apart.</p>
+    <ol class="w-steps">
+      <li>Map each hour onto a circle: angle \( \alpha = 2\pi \cdot \text{hour} / 24 \).</li>
+      <li>Replace the single feature with two: \( \sin\alpha \) and \( \cos\alpha \).</li>
+      <li>Hour 0 becomes \( (0, 1) \), hour 6 becomes \( (1, 0) \), hour 12 becomes \( (0, -1) \), and hour 23 becomes \( (-0.26, 0.97) \).</li>
+      <li>The Euclidean distance between hours 23 and 0 is now about 0.26, the same as between any two adjacent hours.</li>
+    </ol>
+    <div class="answer">The same trick applies to day of week, month and wind direction. Feature engineering means representing information in a form that matches the model's assumptions, here the assumption that nearby numbers mean similar things.</div>
+  </div></div>
+
+  <h4>Feature selection</h4>
+  <p>More features aren't always better. Irrelevant or redundant features add noise, slow training, increase the risk of overfitting and make models harder to explain. Three families of methods pick a useful subset:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Family</th><th>How it works</th><th>Examples</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Filter</strong></td><td>Score each feature on its own against the target, before modeling</td><td>Correlation, mutual information, chi-squared test; drop near-constant features</td></tr>
+      <tr><td><strong>Wrapper</strong></td><td>Train models on different feature subsets and compare validation scores</td><td>Forward selection, backward elimination, recursive feature elimination (RFE)</td></tr>
+      <tr><td><strong>Embedded</strong></td><td>Selection happens as part of training</td><td>L1 regularization (weights driven to zero), tree-based feature importances</td></tr>
+    </tbody>
+  </table></div>
+  <p>Feature selection "learns from the data", so it must happen inside the cross-validation loop on training data only. Selecting features on the full dataset and then cross-validating is a classic leak that makes results look much better than they are.</p>
+
+  <div class="callout key"><span class="callout-title">Deep learning changed this</span><p>Neural networks learn their own features from raw data (pixels, characters), which is why they took over images, audio and text. For <strong>tabular business data</strong>, though, feature engineering plus gradient-boosted trees (Phase 2) is still state of the art.</p></div>
+
+  <h3 id="scaling">Feature scaling</h3>
+  <p>Features often live on wildly different scales: income ranges from 20,000 to 200,000 while age ranges from 18 to 80. Two families of algorithms are very sensitive to this:</p>
+  <ul>
+    <li><strong>Distance-based</strong> methods (KNN, K-Means, SVM). A distance of 1,000 in income swamps a distance of 40 in age, so age is effectively ignored.</li>
+    <li><strong>Gradient-based</strong> methods (linear/logistic regression, neural networks). Unscaled features create a stretched, narrow loss landscape that gradient descent zig-zags through slowly.</li>
+  </ul>
+  <p>Tree-based models (decision trees, random forests, XGBoost) are scale-invariant and don't need scaling.</p>
+
+  <div class="eq"><span class="eq-label">Min-max normalization</span>
+    $$x' = \frac{x - x_{\min}}{x_{\max} - x_{\min}} \in [0, 1]$$
+    <p class="eq-plain">Squeeze every feature into the 0–1 range. Simple, but a single outlier squashes everything else.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Standardization (z-score)</span>
+    $$z = \frac{x - \mu}{\sigma}$$
+    <p class="eq-plain">Shift each feature to mean 0 and stretch it to standard deviation 1, so each value becomes "how many standard deviations from average". This is the usual default.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Scaling changes who the nearest neighbor is</div><div class="w-body">
+    <p>Three customers described by (age, income in €): A = (25, 50,000), B = (60, 51,000), C = (27, 58,000). Who is most similar to A?</p>
+    <ol class="w-steps">
+      <li><strong>Unscaled distances:</strong> A–B = \( \sqrt{35^2 + 1000^2} \approx 1000.6 \); A–C = \( \sqrt{2^2 + 8000^2} \approx 8000.0 \). B looks far closer, although B is 35 years older. Income's units swamp age entirely.</li>
+      <li><strong>Standardize</strong> with typical population values, say age μ = 40, σ = 12 and income μ = 55,000, σ = 10,000. A becomes (−1.25, −0.5), B (1.67, −0.4), C (−1.08, 0.3).</li>
+      <li><strong>Scaled distances:</strong> A–B = \( \sqrt{2.92^2 + 0.1^2} \approx 2.92 \); A–C = \( \sqrt{0.17^2 + 0.8^2} \approx 0.82 \).</li>
+    </ol>
+    <div class="answer">After scaling, C (similar age, moderately higher income) is clearly A's nearest neighbor. Distance-based models give completely different answers depending on scaling, which is why the scaler is part of the model, not an optional extra.</div>
+  </div></div>
+
+  <p>Besides min-max and z-score scaling, scikit-learn offers <code>RobustScaler</code>, which centers on the median and divides by the IQR, so a few extreme values don't distort the scale for everyone else. For heavily skewed features, apply a log transform first and then scale.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📐</span><h4>Why Scaling Matters: who is the nearest neighbor?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-scale"></div>
+  </div>
+
+  <h3 id="encoding">Encoding categorical features</h3>
+  <p>Models need numbers. How you turn categories into numbers matters:</p>
+  <div class="demo">
+    <div class="demo-head"><span>🔣</span><h4>Encoding Explorer</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-encode"></div>
+  </div>
+  <div class="callout warn"><span class="callout-title">The ordinal trap</span><p>Encoding <code>district</code> as Shire=0, Bree=1, Rivendell=2 tells a linear model that Rivendell is "twice" Bree and that Bree lies "between" the others. That's nonsense for unordered categories. Use <strong>one-hot</strong> encoding for nominal data and ordinal integers only for truly ordered data (S &lt; M &lt; L). For high-cardinality features (10,000 product IDs), use target encoding or learned <strong>embeddings</strong>.</p></div>
+
+  <h4>Encodings compared</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Encoding</th><th>How</th><th>Columns created</th><th>Use when</th></tr></thead>
+    <tbody>
+      <tr><td><strong>One-hot</strong></td><td>One 0/1 column per category</td><td>\( K \) (or \( K - 1 \))</td><td>Nominal categories with modest cardinality (up to a few dozen values)</td></tr>
+      <tr><td><strong>Ordinal</strong></td><td>Map to ordered integers: S=0, M=1, L=2</td><td>1</td><td>Truly ordered categories; also fine for tree models with nominal data</td></tr>
+      <tr><td><strong>Target (mean) encoding</strong></td><td>Replace each category with the average target value for that category</td><td>1</td><td>High cardinality (zip codes, product IDs), with care</td></tr>
+      <tr><td><strong>Hashing</strong></td><td>Hash the category into one of \( m \) buckets</td><td>\( m \) (fixed)</td><td>Huge or open-ended vocabularies; accepts occasional collisions</td></tr>
+      <tr><td><strong>Learned embeddings</strong></td><td>A neural network learns a dense vector per category</td><td>e.g. 16–64</td><td>Very high cardinality in deep learning models (Phase 4's word embeddings are this idea)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Two technical notes. With one-hot encoding and a linear model with an intercept, the \( K \) columns always sum to 1, which duplicates the intercept (the "dummy variable trap"); dropping one column (<code>OneHotEncoder(drop="first")</code>) removes the redundancy, while regularized models usually cope either way. Target encoding uses the labels, so it's a leakage hazard: compute it on training folds only, and blend rare categories toward the global average (smoothing) so a category seen twice doesn't get an extreme value:</p>
+  <div class="eq"><span class="eq-label">Smoothed target encoding</span>
+    $$\text{enc}(c) = \frac{n_c\,\bar{y}_c + m\,\bar{y}}{n_c + m}$$
+    <p class="eq-plain">A weighted blend of the category's own average \( \bar{y}_c \) (from \( n_c \) examples) and the global average \( \bar{y} \). The smoothing strength m acts like m imaginary "average" examples: categories with few examples stay close to the global mean.</p>
+  </div>
+
+  <h3 id="pipelines">Pipelines: preprocessing without leakage</h3>
+  <p>Every preprocessing step that <em>learns something</em> from data (a mean for imputation, μ and σ for scaling, the category list for one-hot) must learn it <strong>only from the training data</strong>. scikit-learn's <code>Pipeline</code> and <code>ColumnTransformer</code> bundle preprocessing and model into one object, so <code>fit</code> learns everything from training data and <code>predict</code> reuses it, with no leakage possible:</p>
+  <pre data-lang="python" data-title="pipeline.py"><code>from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+
+numeric = ["size_m2", "bedrooms", "age_years"]
+categorical = ["district"]
+
+preprocess = ColumnTransformer([
+    ("num", Pipeline([("impute", SimpleImputer(strategy="median")),
+                      ("scale", StandardScaler())]), numeric),
+    ("cat", OneHotEncoder(handle_unknown="ignore"), categorical),
+])
+
+model = Pipeline([("prep", preprocess),
+                  ("clf", LogisticRegression(C=1.0))])
+
+model.fit(X_train, y_train)      # learns medians, means, std devs, categories AND weights, from train only
+model.predict(X_test)            # applies the exact same transformations</code></pre>
+  <div class="callout java"><span class="callout-title">Coming from Spring</span><p>A <code>Pipeline</code> is like a Spring filter chain or a chain of decorators: one object with a single interface (<code>fit</code>/<code>predict</code>) that hides several ordered steps. And just like you'd deploy a single JAR, you serialize the <em>whole pipeline</em> (e.g. with <code>joblib</code>), never just the model, so production preprocessing can't drift from training.</p></div>
+
+  <h4>fit, transform and fit_transform</h4>
+  <p>Every scikit-learn preprocessing step separates <em>learning</em> its parameters from <em>applying</em> them:</p>
+  <ul>
+    <li><code>fit(X_train)</code> learns the statistics: a scaler stores the mean and standard deviation of each column; an encoder stores the list of categories it saw.</li>
+    <li><code>transform(X)</code> applies the <em>stored</em> statistics to any data, without updating them.</li>
+    <li><code>fit_transform(X_train)</code> does both in one call. Use it on training data only; on validation, test and production data, call only <code>transform</code>.</li>
+  </ul>
+  <p>A <code>Pipeline</code> wires these calls together correctly. <code>pipeline.fit(X_train, y_train)</code> calls <code>fit_transform</code> on each preprocessing step in order and <code>fit</code> on the final model. <code>pipeline.predict(X_new)</code> calls only <code>transform</code> on each step, then <code>predict</code>. Inside cross-validation, the whole pipeline is refitted from scratch on each training fold, so the held-out fold never influences the preprocessing. That single property eliminates a whole category of leakage bugs.</p>
+  <pre data-lang="python" data-title="persist.py"><code>import joblib
+joblib.dump(model, "churn_pipeline_v3.joblib")      # save preprocessing + model together
+model = joblib.load("churn_pipeline_v3.joblib")     # in the serving process
+model.predict_proba(new_customers)                  # raw rows in, probabilities out</code></pre>
+  <div class="callout warn"><span class="callout-title">Pickled models are code</span><p><code>joblib</code> and <code>pickle</code> files can execute arbitrary code when loaded. Only load model files you produced yourself or obtained from a trusted source, and pin the scikit-learn version used to save them, since files are not guaranteed to load across versions. (Phase 12 discusses this as a supply-chain risk.)</p></div>
+
+  <h3 id="cross-validation">Cross-validation</h3>
+  <p>A single validation split is noisy. With a small dataset, your score depends heavily on <em>which</em> rows happened to land in validation. <strong>K-fold cross-validation</strong> fixes this: split the training data into \( k \) equal folds, train \( k \) times (each time holding out a different fold for validation), and average the scores.</p>
+  <div class="eq"><span class="eq-label">Cross-validation score</span>
+    $$\text{CV}_{k} = \frac{1}{k}\sum_{i=1}^{k} \text{Score}_i \qquad \text{(report as mean} \pm \text{std)}$$
+    <p class="eq-plain">Every sample gets to be in validation exactly once. You get both an average score and a sense of how stable it is.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔄</span><h4>K-Fold Cross-Validation, Animated</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-kfold"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">5-fold cross-validation on 10 examples</div><div class="w-body">
+    <p>Ten training examples, numbered 0–9, already shuffled. With \( k = 5 \), each fold holds 2 examples.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Round</th><th>Train on</th><th>Validate on</th><th>Score (accuracy)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>2–9</td><td>0, 1</td><td>1.00</td></tr>
+        <tr><td>2</td><td>0, 1, 4–9</td><td>2, 3</td><td>0.50</td></tr>
+        <tr><td>3</td><td>0–3, 6–9</td><td>4, 5</td><td>1.00</td></tr>
+        <tr><td>4</td><td>0–5, 8, 9</td><td>6, 7</td><td>0.50</td></tr>
+        <tr><td>5</td><td>0–7</td><td>8, 9</td><td>1.00</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">CV score = 0.80 ± 0.24 (mean ± standard deviation of the five scores). Every example was validated exactly once, by a model that never saw it. The large spread is the honest message here: with so little data, any single split could have reported anywhere from 50% to 100%. After choosing settings with CV, retrain once on all training data for the final model.</div>
+  </div></div>
+
+  <h4>Choosing k, and what CV costs</h4>
+  <p>Larger \( k \) means each model trains on more data (closer to the final model) but costs more training runs. \( k = 5 \) or \( 10 \) is the usual compromise. Leave-one-out (\( k = n \)) is occasionally used for tiny datasets. The cost multiplies: tuning 20 hyperparameter combinations with 5-fold CV means 100 training runs. For large deep learning models this is unaffordable, so they typically use a single fixed validation set instead.</p>
+
+  <h4>Nested cross-validation</h4>
+  <p>If you use CV to choose hyperparameters and then report that same CV score as the model's performance, you've made the "tuning on the test set" mistake from Section 1.2 in disguise: the reported score is optimistically biased. When you don't have a separate test set, <strong>nested CV</strong> solves this. An outer loop splits data into folds for <em>evaluation</em>; inside each outer training portion, an inner CV loop chooses the hyperparameters. The outer scores estimate the performance of the <em>whole procedure</em>, tuning included.</p>
+  <pre data-lang="python" data-title="nested_cv.py"><code>from sklearn.model_selection import GridSearchCV, cross_val_score
+inner = GridSearchCV(model, {"clf__C": [0.01, 0.1, 1, 10]}, cv=5, scoring="f1")
+outer_scores = cross_val_score(inner, X, y, cv=5, scoring="f1")   # 5 x (4 x 5 + 1) fits
+print(outer_scores.mean(), outer_scores.std())</code></pre>
+
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">⚖️</span>Stratified K-Fold</h5><p>Keeps class proportions equal in every fold. It's the default for classification in scikit-learn.</p></div>
+    <div class="card"><h5><span class="ico">⏳</span>TimeSeriesSplit</h5><p>Expanding window: train on the past, validate on the next chunk. It never peeks into the future.</p></div>
+    <div class="card"><h5><span class="ico">👥</span>GroupKFold</h5><p>Keeps all rows of the same customer or patient in the same fold, which prevents identity leakage.</p></div>
+  </div>
+
+  <h4>Hyperparameter tuning with CV</h4>
+  <pre data-lang="python" data-title="tuning.py"><code>from sklearn.model_selection import GridSearchCV
+
+param_grid = {"clf__C": [0.01, 0.1, 1, 10]}          # regularization strength candidates
+search = GridSearchCV(model, param_grid, cv=5, scoring="f1")
+search.fit(X_train, y_train)                         # 4 settings x 5 folds = 20 trainings
+
+print(search.best_params_, search.best_score_)
+final_score = search.score(X_test, y_test)           # the test set, used exactly once</code></pre>
+  <p><strong>Grid search</strong> tries every combination; <strong>random search</strong> samples combinations and is often more efficient with many hyperparameters; <strong>Bayesian optimization</strong> (e.g. Optuna) learns which regions look promising.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.5</span>
+    <ol>
+      <li>A feature has mean 50 and standard deviation 10, minimum 20 and maximum 120. What is the value 70 after standardization, and after min–max scaling?</li>
+      <li>Encode hour 23 and hour 0 as \( (\sin(2\pi h/24), \cos(2\pi h/24)) \). How far apart are they, compared with hours 0 and 12?</li>
+      <li>A <code>product_id</code> column has 50,000 distinct values. Why is one-hot encoding a poor choice, and what are the alternatives?</li>
+      <li>In 5-fold cross-validation on 1,000 examples, how many models are trained, on how many examples each, and evaluated on how many?</li>
+      <li>Why must the scaler be fitted inside each cross-validation fold rather than once on all the data?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Standardized: \( (70 - 50)/10 = 2.0 \). Min–max: \( (70 - 20)/(120 - 20) = 0.5 \).</p>
+      <p><b>2.</b> Hour 23 → \( (-0.259, 0.966) \); hour 0 → \( (0, 1) \). Distance \( \approx 0.26 \). Hour 12 → \( (0, -1) \), at distance 2 from hour 0. The encoding places 23:00 next to midnight, as it should.</p>
+      <p><b>3.</b> It creates 50,000 mostly-zero columns, most products appear rarely (so their columns are barely learned), and new products have no column at all. Alternatives: group rare values into "other", target encoding computed within training folds, feature hashing, or learned embeddings.</p>
+      <p><b>4.</b> Five models, each trained on 800 examples and evaluated on the remaining 200; every example is used for validation exactly once.</p>
+      <p><b>5.</b> Fitting the scaler on all the data lets the validation fold's statistics (its mean and spread) influence training, which is a small leak that makes scores optimistic. A pipeline refits the scaler on each training fold only.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Preparation & validation">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which model does <strong>not</strong> need feature scaling?</div>
+      <div class="q-opts"><button class="q-opt">K-Nearest Neighbors</button><button class="q-opt">Logistic regression trained with gradient descent</button><button class="q-opt">Support Vector Machine</button><button class="q-opt">Random Forest</button></div>
+      <div class="q-explain"><b>Random Forest.</b> Trees split on thresholds of one feature at a time ("age &gt; 40?"), so a feature's scale doesn't matter. Distance- and gradient-based methods are scale-sensitive.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">You compute the mean and std of the <em>entire</em> dataset, standardize it, then split into train and test. What's the problem?</div>
+      <div class="q-opts"><button class="q-opt">Leakage: test-set statistics influenced the training data</button><button class="q-opt">Standardization should use min-max instead</button><button class="q-opt">There's no problem</button><button class="q-opt">The model will underfit</button></div>
+      <div class="q-explain"><b>Leakage.</b> Fit the scaler on the training data only, then apply it to test. A <code>Pipeline</code> does this automatically. It's usually a small effect, but it can be large for aggregates or with small datasets.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="evaluation">
+  <div class="section-head">
+    <span class="section-num">1.6</span>
+    <div><h2>Evaluation Metrics</h2><p>"Is the model good?" depends entirely on what "good" means for your problem.</p></div>
+  </div>
+
+  <p class="lead-p">Choosing the metric is a <strong>business decision</strong> disguised as a technical one. A fraud model, a cancer screener and a spam filter can share the same accuracy yet be wildly different in usefulness. Let's build the toolkit.</p>
+
+  <h3 id="reg-metrics">Regression metrics</h3>
+  <div class="eq"><span class="eq-label">The four you'll meet everywhere</span>
+    $$\text{MAE} = \frac{1}{n}\sum|y_i - \hat{y}_i| \qquad \text{RMSE} = \sqrt{\frac{1}{n}\sum(y_i - \hat{y}_i)^2}$$
+    $$R^2 = 1 - \frac{\sum (y_i - \hat{y}_i)^2}{\sum (y_i - \bar{y})^2}$$
+    <dl class="eq-legend">
+      <dt>MAE</dt><dd>average error in the target's own units ("off by €18k on average"). Easy to explain to stakeholders.</dd>
+      <dt>RMSE</dt><dd>like MAE but punishes large errors more. Also in target units. Always ≥ MAE.</dd>
+      <dt>\( R^2 \)</dt><dd>the fraction of variance explained, compared with always predicting the mean \( \bar{y} \). 1 = perfect, 0 = no better than the mean, negative = worse than the mean.</dd>
+    </dl>
+    <p class="eq-plain">MAE and RMSE answer "how big are the errors?"; R² answers "how much better than a naive guess?"</p>
+  </div>
+  <p>You can see all of these update live in the "Fit-the-Line" demo in Section 1.3.</p>
+
+  <div class="worked"><div class="w-head">Computing MAE, RMSE and R² for four predictions</div><div class="w-body">
+    <p>True delivery times (minutes) \( y = [30, 40, 50, 60] \); predictions \( \hat{y} = [32, 37, 55, 58] \).</p>
+    <ol class="w-steps">
+      <li><strong>Errors:</strong> \( y - \hat{y} = [-2, 3, -5, 2] \).</li>
+      <li><strong>MAE</strong> \( = (2 + 3 + 5 + 2)/4 = 3.0 \) minutes.</li>
+      <li><strong>RMSE</strong> \( = \sqrt{(4 + 9 + 25 + 4)/4} = \sqrt{10.5} \approx 3.24 \) minutes. It's above MAE because the one 5-minute error is weighted more heavily.</li>
+      <li><strong>R²:</strong> the mean is \( \bar{y} = 45 \). Total sum of squares \( = 225 + 25 + 25 + 225 = 500 \). Residual sum of squares \( = 42 \). So \( R^2 = 1 - 42/500 = 0.916 \).</li>
+    </ol>
+    <div class="answer">"Off by about 3 minutes on average, explaining 92% of the variation in delivery time." The bigger the gap between RMSE and MAE, the more your errors are dominated by a few large misses.</div>
+  </div></div>
+  <p>Two cautions. <strong>MAPE</strong> (mean absolute <em>percentage</em> error) is popular with business stakeholders but explodes when true values are near zero and penalizes over- and under-prediction asymmetrically. And R² depends on how much the target varies in your test set, so it's not comparable across datasets. Always also report an error in the target's own units, and compare against a naive baseline such as "predict the training mean" or "predict last week's value".</p>
+
+  <h3 id="clf-metrics">Classification: why accuracy lies</h3>
+  <p>Accuracy is the fraction of predictions that are correct. Now imagine fraud detection where 1% of transactions are fraudulent. A "model" that always says <em>"not fraud"</em> is <strong>99% accurate</strong> and catches zero fraud. On imbalanced problems accuracy is close to meaningless. We need to look at the <em>kinds</em> of errors.</p>
+
+  <h4>The confusion matrix</h4>
+  <p>Every binary prediction lands in one of four boxes. Here "positive" is the class you're trying to detect (fraud, disease, spam):</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Predicted positive</th><th>Predicted negative</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Actually positive</strong></td><td>✅ <strong>True Positive (TP)</strong><br><span class="small">caught the fraud</span></td><td>❌ <strong>False Negative (FN)</strong><br><span class="small">missed fraud (Type II error)</span></td></tr>
+      <tr><td><strong>Actually negative</strong></td><td>❌ <strong>False Positive (FP)</strong><br><span class="small">false alarm (Type I error)</span></td><td>✅ <strong>True Negative (TN)</strong><br><span class="small">correctly left alone</span></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="eq"><span class="eq-label">Precision, recall &amp; F1</span>
+    $$\text{Precision} = \frac{TP}{TP + FP} \qquad \text{Recall} = \frac{TP}{TP + FN} \qquad F_1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}$$
+    <dl class="eq-legend">
+      <dt>Precision</dt><dd>"When the model raises an alarm, how often is it right?" (quality of the alarms)</dd>
+      <dt>Recall</dt><dd>"Of all the real positives, how many did we catch?" (coverage). Also called <em>sensitivity</em> or the true positive rate.</dd>
+      <dt>\( F_1 \)</dt><dd>the <em>harmonic</em> mean of the two. It's only high when <strong>both</strong> are high, so a model can't game it by maximizing just one.</dd>
+    </dl>
+  </div>
+
+  <h4>The full family of rates</h4>
+  <p>Each rate divides one cell of the confusion matrix by a row or column total, so each answers a different question:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Formula</th><th>Question it answers</th></tr></thead>
+    <tbody>
+      <tr><td>Recall / sensitivity / TPR</td><td>\( TP / (TP + FN) \)</td><td>Of the real positives, what fraction did we catch?</td></tr>
+      <tr><td>Specificity / TNR</td><td>\( TN / (TN + FP) \)</td><td>Of the real negatives, what fraction did we correctly leave alone?</td></tr>
+      <tr><td>False positive rate (FPR)</td><td>\( FP / (FP + TN) = 1 - \text{specificity} \)</td><td>Of the real negatives, what fraction did we wrongly flag?</td></tr>
+      <tr><td>Precision / PPV</td><td>\( TP / (TP + FP) \)</td><td>Of our alarms, what fraction were real?</td></tr>
+      <tr><td>Negative predictive value</td><td>\( TN / (TN + FN) \)</td><td>Of the cases we cleared, what fraction were truly negative?</td></tr>
+      <tr><td>Accuracy</td><td>\( (TP + TN) / \text{total} \)</td><td>What fraction of all predictions were right?</td></tr>
+    </tbody>
+  </table></div>
+  <p>An important asymmetry: recall, specificity and FPR are computed <em>within</em> a true class, so they don't depend on how rare the positive class is. Precision mixes both classes, so it falls as positives become rarer, even for the same model. This is the base-rate effect from Phase 0's Bayes example: a test with 90% sensitivity and a 9% false positive rate has only about 9% precision when the condition affects 1% of people.</p>
+
+  <p>When recall and precision don't matter equally, the \( F_\beta \) score generalizes F1:</p>
+  <div class="eq"><span class="eq-label">F-beta score</span>
+    $$F_\beta = (1 + \beta^2)\,\frac{\text{Precision}\cdot\text{Recall}}{\beta^2\,\text{Precision} + \text{Recall}}$$
+    <p class="eq-plain">β = 1 gives F1. β = 2 treats recall as twice as important (screening); β = 0.5 favors precision (auto-blocking).</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Every metric from one confusion matrix</div><div class="w-body">
+    <p>A fraud model is evaluated on 10,000 transactions, 100 of which are fraudulent. It flags 150; 75 of those are real fraud.</p>
+    <ol class="w-steps">
+      <li><strong>Fill the matrix:</strong> TP = 75, FP = 150 − 75 = 75, FN = 100 − 75 = 25, TN = 9,900 − 75 = 9,825.</li>
+      <li><strong>Recall</strong> = 75/100 = 0.75. <strong>Precision</strong> = 75/150 = 0.50.</li>
+      <li><strong>F1</strong> = 2 × 0.5 × 0.75 / 1.25 = 0.60. <strong>F2</strong> = 5 × 0.375 / (4 × 0.5 + 0.75) = 0.68.</li>
+      <li><strong>FPR</strong> = 75/9,900 ≈ 0.0076; <strong>specificity</strong> ≈ 0.992.</li>
+      <li><strong>Accuracy</strong> = (75 + 9,825)/10,000 = 0.99, the same as a model that never flags anything.</li>
+    </ol>
+    <div class="answer">The model catches three quarters of fraud, and half of its alerts are real. Whether that's good depends on costs: how much a missed fraud loses versus how much an analyst's review of a false alarm costs. That leads directly to choosing the threshold.</div>
+  </div></div>
+
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🩺</span>Prioritize recall</h5><p>When missing a positive is very costly: cancer screening, fraud, safety defects. You accept extra false alarms, because a human will review them.</p></div>
+    <div class="card"><h5><span class="ico">📧</span>Prioritize precision</h5><p>When false alarms are very costly: a spam filter hiding an important email, or auto-blocking a customer's card. You only want to act when sure.</p></div>
+  </div>
+
+  <h3 id="threshold">Thresholds, ROC &amp; AUC</h3>
+  <p>Most classifiers output a <strong>score or probability</strong>, not a hard yes/no. You choose a <strong>decision threshold</strong>: predict positive if \( \hat{p} \ge t \). The default \( t = 0.5 \) is arbitrary. Lowering it catches more positives (higher recall) but raises more false alarms (lower precision). Explore the tradeoff:</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎚️</span><h4>Threshold Lab: confusion matrix, metrics &amp; ROC curve</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-roc"></div>
+  </div>
+
+  <p>The <strong>ROC curve</strong> plots the true positive rate (recall) against the false positive rate \( \frac{FP}{FP + TN} \) for <em>every</em> possible threshold. The <strong>AUC</strong> (area under that curve) summarizes the model in a single threshold-independent number:</p>
+  <ul>
+    <li><strong>AUC = 1.0</strong>: perfect separation. <strong>AUC = 0.5</strong>: random guessing (the diagonal).</li>
+    <li>Intuitively, AUC is <em>the probability that a randomly chosen positive gets a higher score than a randomly chosen negative</em>.</li>
+    <li>For heavily imbalanced problems, the <strong>precision–recall curve</strong> (and its area, "average precision") is often more informative than ROC.</li>
+  </ul>
+  <div class="worked"><div class="w-head">Computing AUC by hand from rankings</div><div class="w-body">
+    <p>Use the probabilistic definition: AUC is the fraction of (positive, negative) pairs in which the positive gets the higher score. Three positives score 0.9, 0.7, 0.4; three negatives score 0.6, 0.3, 0.2.</p>
+    <ol class="w-steps">
+      <li>There are 3 × 3 = 9 pairs.</li>
+      <li>The positive at 0.9 beats all three negatives: 3 pairs. The positive at 0.7 beats all three: 3 pairs.</li>
+      <li>The positive at 0.4 beats 0.3 and 0.2 but loses to 0.6: 2 pairs.</li>
+      <li>AUC = (3 + 3 + 2)/9 ≈ 0.89. (Ties would count as half.)</li>
+    </ol>
+    <div class="answer">Only the <em>ordering</em> of scores matters for AUC. Multiply every score by 0.5 and AUC is unchanged. That makes AUC great for judging how well a model ranks, but it says nothing about whether the probabilities themselves are trustworthy, which is the next topic.</div>
+  </div></div>
+
+  <h4>Choosing the threshold from costs</h4>
+  <p>The threshold should come from the consequences of each kind of error, not from 0.5. If a false negative costs \( C_{FN} \) and a false positive costs \( C_{FP} \), the expected cost of flagging a case with predicted probability \( p \) is \( (1 - p)\,C_{FP} \), and of not flagging it is \( p\,C_{FN} \). Flag it when flagging is cheaper:</p>
+  <div class="eq"><span class="eq-label">Cost-optimal threshold (for calibrated probabilities)</span>
+    $$\text{flag if } p\,C_{FN} > (1 - p)\,C_{FP} \iff p > t^{*} = \frac{C_{FP}}{C_{FP} + C_{FN}}$$
+    <p class="eq-plain">If a missed fraud costs €500 and reviewing a false alarm costs €10, then t* = 10/510 ≈ 0.02: flag anything with more than a 2% chance of being fraud. The more expensive misses are relative to false alarms, the lower the threshold.</p>
+  </div>
+  <p>In practice, capacity often also constrains the threshold: if analysts can review only 200 cases a day, you flag the 200 highest scores, and the metric that matters is precision among those 200 (as in Section 1.1's churn example).</p>
+
+  <h4>Calibration: can you trust the probabilities?</h4>
+  <p>A model is <strong>calibrated</strong> if, among all cases it scores 0.8, about 80% are actually positive. The cost formula above assumes calibrated probabilities. Many models aren't: heavily regularized models, boosted trees and naive Bayes are often over- or under-confident, and resampling the training data to balance classes deliberately distorts the probabilities. Check calibration with a <strong>reliability diagram</strong> (bin the predictions, then plot the average predicted probability against the actual positive rate in each bin; a calibrated model follows the diagonal) and with the <strong>Brier score</strong>, the mean squared error between predicted probabilities and the 0/1 outcomes. Fix miscalibration with <code>CalibratedClassifierCV</code>, which fits a mapping from raw scores to calibrated probabilities on held-out data.</p>
+
+  <div class="callout tip"><span class="callout-title">Multi-class metrics</span><p>With more than two classes, compute precision, recall and F1 per class, then average. <strong>Macro</strong> averaging treats each class equally, which is good for spotting a neglected rare class. <strong>Weighted</strong> averaging weights by class frequency. <strong>Micro</strong> averaging pools all decisions. <code>classification_report</code> prints them all.</p></div>
+
+  <h3 id="sklearn">The scikit-learn workflow, end to end</h3>
+  <p><strong>scikit-learn</strong> is the standard library for classical ML. Its best feature is a <strong>uniform API</strong>: every model, from linear regression to random forests, exposes the same methods, a bit like one Java interface with many implementations:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Method</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>est.fit(X, y)</code></td><td>Learn parameters from training data</td></tr>
+      <tr><td><code>est.predict(X)</code></td><td>Hard predictions (classes or numbers)</td></tr>
+      <tr><td><code>est.predict_proba(X)</code></td><td>Class probabilities (classifiers), used for thresholds and ROC</td></tr>
+      <tr><td><code>est.transform(X)</code></td><td>Transform data (scalers, encoders, PCA)</td></tr>
+      <tr><td><code>est.score(X, y)</code></td><td>A default metric (accuracy or R²)</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="end_to_end.py"><code>from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import classification_report, roc_auc_score
+
+X, y = load_breast_cancer(return_X_y=True)
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
+
+model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+print("CV F1:", cross_val_score(model, X_train, y_train, cv=5, scoring="f1").mean())
+
+model.fit(X_train, y_train)
+proba = model.predict_proba(X_test)[:, 1]
+preds = (proba >= 0.5).astype(int)            # choose your threshold deliberately!
+
+print(classification_report(y_test, preds))
+print("ROC-AUC:", roc_auc_score(y_test, proba))</code></pre>
+
+  <h4>After the metrics: error analysis</h4>
+  <p>A single score tells you <em>how much</em> a model errs, not <em>why</em>. The most productive habit in applied ML is to look at the mistakes directly:</p>
+  <ol class="steps">
+    <li><strong>Collect</strong>Pull 50–100 misclassified validation examples, especially the most confident mistakes.</li>
+    <li><strong>Categorize</strong>Read them and tag recurring causes: mislabeled data, missing information, a subgroup the model handles badly, ambiguous cases even a human couldn't decide.</li>
+    <li><strong>Count and prioritize</strong>If 40% of errors come from mislabeled examples, fix the labels before touching the model. If 30% involve one product category, add features or data for it.</li>
+    <li><strong>Slice the metrics</strong>Report performance per segment (region, device, customer type). A good average can hide a model that fails badly on an important minority, which is both a quality and a fairness problem (Phase 12).</li>
+  </ol>
+  <p>Finally, remember that every metric is itself an estimate. Report it with an interval or a cross-validation spread, compare models on the same test examples, and treat small differences with suspicion (Section 1.2's test-set sizing applies to every metric here).</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 1.6</span>
+    <ol>
+      <li>A model has TP = 30, FP = 70, FN = 10, TN = 890. Compute precision, recall, F1 and accuracy. Is this a good model?</li>
+      <li>A missed defect costs €2,000; an unnecessary inspection costs €50. With calibrated probabilities, what threshold minimizes expected cost?</li>
+      <li>Model A has ROC-AUC 0.91 and model B 0.88, measured on 150 test cases with 12 positives. Should you confidently pick A?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Precision = 30/100 = 0.30; recall = 30/40 = 0.75; F1 = 2(0.3)(0.75)/1.05 ≈ 0.43; accuracy = 920/1,000 = 0.92. It catches three quarters of positives, but 70% of its alerts are false. Whether that's acceptable depends on the cost of reviewing alerts versus missing positives; accuracy alone says nothing useful here.</p>
+      <p><b>2.</b> \( t^* = 50 / (50 + 2000) \approx 0.024 \). Inspect anything with more than about a 2.4% predicted chance of a defect.</p>
+      <p><b>3.</b> No. With only 12 positives, AUC estimates are very noisy; a 0.03 difference is well within chance. Use cross-validation or a larger test set, and compare both models on the same examples before deciding.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Metrics">
+    <div class="q" data-answer="1">
+      <div class="q-text">A cancer screening model should send anyone who <em>might</em> be sick for a follow-up test. Which metric matters most?</div>
+      <div class="q-opts"><button class="q-opt">Precision</button><button class="q-opt">Recall</button><button class="q-opt">Accuracy</button><button class="q-opt">R²</button></div>
+      <div class="q-explain"><b>Recall.</b> Missing a sick patient (a false negative) is far worse than an unnecessary follow-up (a false positive). You'd lower the threshold to push recall up.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">TP = 40, FP = 10, FN = 40, TN = 910. What are precision and recall?</div>
+      <div class="q-opts"><button class="q-opt">Precision 0.5, recall 0.8</button><button class="q-opt">Precision 0.95, recall 0.5</button><button class="q-opt">Precision 0.8, recall 0.5</button><button class="q-opt">Precision 0.5, recall 0.5</button></div>
+      <div class="q-explain"><b>Precision = 40/(40+10) = 0.8; recall = 40/(40+40) = 0.5.</b> Accuracy is (40+910)/1000 = 95%, which looks great even though the model misses half the positives. That's why accuracy alone misleads.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does ROC-AUC = 0.5 indicate?</div>
+      <div class="q-opts"><button class="q-opt">The model ranks positives and negatives no better than random</button><button class="q-opt">50% accuracy at threshold 0.5</button><button class="q-opt">A perfect model</button><button class="q-opt">Precision equals recall</button></div>
+      <div class="q-explain"><b>Random ranking.</b> The ROC curve follows the diagonal. A useful model bows up toward the top-left corner.</div>
+    </div>
+  </div>
+</section>
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A fraud model on 1,000 transactions has TP = 40, FP = 10, FN = 20, TN = 930. Compute accuracy, precision, recall and F1.</li>
+      <li><span class="lvl e">warm-up</span>In the same data, 6% of transactions are fraud. What accuracy does a model that always says "not fraud" achieve, and what does that tell you about accuracy here?</li>
+      <li><span class="lvl m">core</span>A missed fraud costs $500 and a false alarm costs $20 in review time. Threshold A produces 100 false positives and 30 false negatives per day; threshold B produces 400 and 10. Which threshold is better, and by how much?</li>
+      <li><span class="lvl m">core</span>Minimize \( L(w) = w^2 \) from \( w = 1 \) by gradient descent with learning rate 1.1, and then with 0.4. Write the update as \( w \leftarrow c\,w \) for each and explain what happens.</li>
+      <li><span class="lvl m">core</span>5-fold cross-validation gives accuracies 0.82, 0.85, 0.79, 0.84 and 0.80. Report the mean and standard deviation, and say whether a competing model with a mean of 0.83 is clearly better.</li>
+      <li><span class="lvl h">challenge</span>Design the evaluation for a loan-default model trained on five years of applications, where 4% of loans default. Cover the split, the metrics, the decision threshold and the checks you'd run before launch.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Accuracy \( = 970/1000 = 0.97 \); precision \( = 40/50 = 0.80 \); recall \( = 40/60 \approx 0.667 \); F1 \( = 2 \times 0.8 \times 0.667/(0.8 + 0.667) \approx 0.727 \).</p>
+      <p><b>2.</b> 94% accuracy (and 0 recall). With imbalanced classes, accuracy mostly measures the majority class; precision, recall and PR curves describe the minority class you actually care about. Our model's 97% beats the baseline by only 3 points, yet it catches two-thirds of fraud.</p>
+      <p><b>3.</b> A: \( 100 \times 20 + 30 \times 500 = 17{,}000 \) dollars per day. B: \( 400 \times 20 + 10 \times 500 = 13{,}000 \). B saves $4,000 a day despite four times the false alarms. Choose thresholds by expected cost, not by a default of 0.5.</p>
+      <p><b>4.</b> \( L'(w) = 2w \), so \( w \leftarrow w - \eta \cdot 2w = (1 - 2\eta)w \). With \( \eta = 1.1 \): \( c = -1.2 \), so \( w \) flips sign and grows by 20% every step: divergence. With \( \eta = 0.4 \): \( c = 0.2 \), so \( w \) shrinks by 80% per step: fast convergence. For this loss, any \( \eta \) between 0 and 1 converges.</p>
+      <p><b>5.</b> Mean 0.82, sample standard deviation about 0.025. A difference of 0.01 is well inside the fold-to-fold spread, so "clearly better" is not supported; compare both models on the <em>same</em> folds (a paired comparison), and prefer the simpler one if the difference stays within the noise.</p>
+      <p><b>6.</b> One strong answer: <em>split by time</em> (train on years 1–3, validate on year 4, test on year 5, and only use loans whose outcome is known, since defaults take time to appear). <em>Metrics</em>: PR-AUC and recall at a fixed precision for ranking quality, plus calibration (do predicted 10% risks default about 10% of the time?), because lending decisions use the probabilities. <em>Threshold</em>: from expected profit and loss per decision, and regulatory limits. <em>Checks</em>: leakage audit of every feature (nothing known only after the loan was issued), performance per segment and protected group (Phase 12), stability over time, and a comparison with the current rule-based process.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">An Introduction to Statistical Learning (with Applications in Python)</span><span class="rl-meta">James, Witten, Hastie, Tibshirani &amp; Taylor · Springer, 2023 (free PDF)</span><span class="rl-why">The clearest textbook treatment of bias–variance, resampling and model assessment. Chapters 2 and 5 match this phase.</span></li>
+    <li><span class="rl-title">Hands-On Machine Learning with Scikit-Learn, Keras and TensorFlow</span><span class="rl-meta">Aurélien Géron · 3rd ed., O'Reilly, 2022</span><span class="rl-why">Chapter 2's end-to-end project is the best practical companion to this phase.</span></li>
+    <li><span class="rl-title">scikit-learn User Guide: model evaluation, cross-validation, pipelines</span><span class="rl-meta">scikit-learn.org</span><span class="rl-why">Precise definitions of every metric and splitter, with pitfalls.</span></li>
+    <li><span class="rl-title">Rules of Machine Learning: Best Practices for ML Engineering</span><span class="rl-meta">Martin Zinkevich · Google</span><span class="rl-why">Engineering wisdom on framing, features, launch and monitoring, written for software engineers.</span></li>
+    <li><span class="rl-title">Machine Learning Specialization</span><span class="rl-meta">Andrew Ng · DeepLearning.AI / Coursera</span><span class="rl-why">The classic video course covering the same ground with gentle pacing.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The vocabulary of machine learning, in sixteen cards.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Model">A function \( \hat{y} = f(\mathbf{x};\theta) \) with learnable parameters. Training finds θ; inference applies f to new inputs.</div>
+    <div class="flash" data-front="Supervised vs unsupervised">Supervised learns from labeled examples (regression, classification). Unsupervised finds structure in unlabeled data (clusters, compression).</div>
+    <div class="flash" data-front="Self-supervised">Labels generated from the data itself, e.g. predict the next word. It's how LLMs are pre-trained.</div>
+    <div class="flash" data-front="Train / val / test">Train fits the parameters. Validation tunes hyperparameters. Test is used once, at the end, for an honest estimate.</div>
+    <div class="flash" data-front="Data leakage">Information that won't exist at prediction time sneaking into training. It produces great offline scores and production failure.</div>
+    <div class="flash" data-front="MSE vs MAE">MSE squares errors (punishes big misses, sensitive to outliers). MAE uses absolute errors (robust).</div>
+    <div class="flash" data-front="Cross-entropy">−log of the probability given to the correct class. It punishes confident mistakes hard. It's the LLM training loss.</div>
+    <div class="flash" data-front="Epoch / iteration">Iteration = one update on one mini-batch. Epoch = one full pass over the training data.</div>
+    <div class="flash" data-front="Hyperparameter">A setting you choose (learning rate, depth, λ) rather than one the model learns. Tuned with validation or CV.</div>
+    <div class="flash" data-front="Overfitting">Low training error, high test error. The model memorized noise. High variance.</div>
+    <div class="flash" data-front="Underfitting">High error everywhere. The model is too simple. High bias.</div>
+    <div class="flash" data-front="L1 vs L2">L1 (Lasso) drives weights to exactly 0, so it selects features. L2 (Ridge / weight decay) shrinks all weights smoothly.</div>
+    <div class="flash" data-front="Standardization">\( z = (x-\mu)/\sigma \). Needed for distance- and gradient-based models; not for trees. Fit on train only.</div>
+    <div class="flash" data-front="K-fold CV">Train k times, each time validating on a different fold; report mean ± std. A more reliable estimate than one split.</div>
+    <div class="flash" data-front="Precision vs recall">Precision: how many alarms were real. Recall: how many real cases were caught. F1 balances the two.</div>
+    <div class="flash" data-front="ROC-AUC">Area under TPR-vs-FPR across all thresholds. It's the chance a random positive outranks a random negative. 0.5 = random.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Load <code>sklearn.datasets.load_breast_cancer</code>. Build a <code>Pipeline</code> (scaler + logistic regression) and evaluate it with 5-fold stratified CV.</li>
+      <li>Plot the ROC curve with <code>RocCurveDisplay</code>. Pick a threshold that gives recall ≥ 0.98 and report the precision you pay for it.</li>
+      <li>Fit polynomial regressions of degree 1–15 to noisy data and plot train vs. validation error. Recreate the U-curve.</li>
+      <li>Compare <code>Ridge</code> and <code>Lasso</code> across several <code>alpha</code> values and count how many coefficients Lasso zeroes out.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 2, Classical ML Algorithms</span><p>You now know <em>how</em> models are trained and judged. Phase 2 opens the toolbox: linear and logistic regression, KNN, Naive Bayes, SVMs, decision trees, random forests, gradient boosting, clustering, PCA and the core ideas of reinforcement learning. Each one comes with its own interactive demo.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-01.js"></script>
+</body>
+</html>

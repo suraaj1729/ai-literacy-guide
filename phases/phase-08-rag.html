@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 8 · Embeddings, Vector DBs &amp; RAG — The One Guide</title>
+<meta name="description" content="Semantic search, similarity metrics, vector databases (HNSW, IVF, pgvector), the RAG pipeline, chunking, hybrid search, re-ranking and advanced RAG, interactively.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="8">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 08 · Book IV · The Forge</span>
+      <h1>Embeddings, Vector DBs &amp; <span class="accent">RAG</span></h1>
+      <p class="lede">An LLM knows the public internet up to its training cutoff, not your Confluence, your contracts or yesterday's incident. <strong>Retrieval-Augmented Generation (RAG)</strong> fixes that: find the most relevant pieces of <em>your</em> data at query time and hand them to the model as context. It's the most widely deployed LLM pattern in industry, and it's built from three things you can now fully understand: <strong>embeddings</strong>, <strong>vector search</strong> and <strong>prompting</strong>.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>3</b> sections</span>
+        <span class="meta-chip">🎮 <b>6</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>3</b> quizzes</span>
+        <span class="meta-chip">🐘 Bonus: <b>pgvector</b> SQL</span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">08</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Explain how text embeddings enable semantic search</li>
+      <li>Choose between cosine, dot-product and Euclidean similarity</li>
+      <li>Explain why vector databases need approximate nearest-neighbor indexes</li>
+      <li>Describe how IVF and HNSW indexes work, and their trade-offs</li>
+      <li>Store and query embeddings in PostgreSQL with pgvector</li>
+      <li>Build the full RAG pipeline: ingest → chunk → embed → store → retrieve → augment → generate</li>
+      <li>Pick a chunking strategy and tune chunk size and overlap</li>
+      <li>Apply hybrid search, RRF, re-ranking, query rewriting and GraphRAG</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="embeddings-search">
+  <div class="section-head">
+    <span class="section-num">8.1</span>
+    <div><h2>Embeddings for Search</h2><p>Turning "find documents about X" into "find nearby vectors".</p></div>
+  </div>
+
+  <p class="lead-p">Phase 4 showed that embeddings place similar meanings close together. An <strong>embedding model</strong> extends that from words to whole sentences, paragraphs or documents: text in, a fixed-length vector out (typically 384–3072 numbers). Embed your documents once, embed each user question at query time, and the documents whose vectors are nearest to the question's vector are the most semantically relevant, <strong>even if they share no words</strong>.</p>
+
+  <h3 id="emb-models">Embedding models</h3>
+  <p>Embedding models are usually transformer <strong>encoders</strong> (Phase 5) fine-tuned with <strong>contrastive learning</strong>: show the model pairs that should match (a question and its answer passage, a title and its article) and push their vectors together, while pushing apart non-matching pairs in the same batch.</p>
+  <div class="eq"><span class="eq-label">Contrastive objective (InfoNCE, simplified)</span>
+    $$\mathcal{L} = -\log \frac{\exp\big(\text{sim}(\mathbf{q}, \mathbf{d}^{+})/\tau\big)}{\sum_{j}\exp\big(\text{sim}(\mathbf{q}, \mathbf{d}_j)/\tau\big)}$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{q}, \mathbf{d}^+ \)</dt><dd>embeddings of a query and its matching (positive) document</dd>
+      <dt>\( \mathbf{d}_j \)</dt><dd>all documents in the batch, including many non-matching "negatives"</dd>
+      <dt>\( \tau \)</dt><dd>temperature: how sharply to separate positives from negatives</dd>
+    </dl>
+    <p class="eq-plain">Cross-entropy over the batch: "out of all these documents, the right one should have the highest similarity." This is softmax from Phase 0, used for retrieval.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One InfoNCE step, and why hard negatives matter</div><div class="w-body">
+    <p>A batch holds a query, its matching passage and three other passages. Cosine similarities: positive 0.8; negatives 0.3, 0.5 and 0.1.</p>
+    <ol class="w-steps">
+      <li><strong>With \( \tau = 1 \):</strong> softmax over \( (0.8, 0.3, 0.5, 0.1) \) gives the positive only 0.352, and the loss is \( -\ln 0.352 = 1.05 \). Similarities live in \([-1, 1]\), so without a temperature, softmax can barely tell them apart.</li>
+      <li><strong>With \( \tau = 0.05 \)</strong> (typical): the scores become \( (16, 6, 10, 2) \), the positive gets 0.9975, and the loss is 0.0025. The model already separates these easily, so this example teaches it almost nothing.</li>
+      <li><strong>Add a hard negative</strong>, a passage that looks relevant but isn't (same topic, different product version), with similarity 0.75. Its scaled score is 15, just 1 below the positive: the positive's probability falls to about 0.73 and the loss rises to about 0.31.</li>
+    </ol>
+    <div class="answer">Random in-batch negatives quickly become too easy. Good embedding models are trained with <strong>mined hard negatives</strong> (passages retrieved by BM25 or an earlier model that are <em>not</em> the answer) and very large batches, because the learning signal comes from the near misses. Fine-tuning an embedding model on your own domain (Phase 11) works the same way.</div>
+  </div></div>
+
+  <h4>How an embedding model turns text into one vector</h4>
+  <ol class="steps">
+    <li><strong>Tokenize</strong>The text becomes token IDs (Phase 4). Every model has a <strong>maximum input length</strong>, often 512 tokens for smaller open models and several thousand for larger ones. Text beyond it is usually <em>silently truncated</em>, so a 3,000-token chunk fed to a 512-token model is embedded only from its beginning.</li>
+    <li><strong>Encode</strong>A transformer encoder (bidirectional attention, Phase 5) produces a contextual vector for every token.</li>
+    <li><strong>Pool</strong>The token vectors are combined into one: either the vector of a special first token, or the average of all token vectors (mean pooling). Which one a model uses is fixed by its training.</li>
+    <li><strong>Normalize</strong>The vector is usually scaled to length 1, so the dot product equals cosine similarity.</li>
+  </ol>
+  <p>This design is called a <strong>bi-encoder</strong>: queries and documents are encoded <em>independently</em>, so document vectors can be computed once, stored and indexed. The query never "sees" the document during encoding; all of their interaction is compressed into one dot product. That independence makes search fast and is also its main limitation, which re-ranking addresses (Section 8.3).</p>
+  <p>Many retrieval models are <strong>asymmetric</strong>: a short question and the long passage that answers it look very different, so the model is trained with different prefixes for each. The E5 family expects inputs to start with <code>query: </code> or <code>passage: </code>, and BGE models recommend an instruction prefix for queries. Forgetting these prefixes quietly lowers retrieval quality; read the model card.</p>
+
+  <h4>Choosing an embedding model</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Consideration</th><th>Why it matters</th></tr></thead>
+    <tbody>
+      <tr><td>Retrieval quality on <em>your</em> data</td><td>Public benchmarks (MTEB's retrieval tasks) are a starting point; domain vocabulary (legal, medical, internal product names) can reorder rankings completely. Test on 50–200 real queries with known answers.</td></tr>
+      <tr><td>Maximum input length</td><td>Must exceed your chunk size, or chunks get truncated.</td></tr>
+      <tr><td>Dimension</td><td>Storage and search cost scale linearly with it: 1,536 floats is 6 KB per vector. Some models support <em>truncating</em> vectors (Matryoshka training), so you can trade quality for size later.</td></tr>
+      <tr><td>Languages</td><td>Multilingual models can match a German question to an English document; English-only models can't.</td></tr>
+      <tr><td>Hosting and data</td><td>API models are easy but send your documents to a provider; open models run on your own hardware (Phase 13).</td></tr>
+      <tr><td>Cost and throughput</td><td>Embedding a corpus is usually cheap compared with generation, but re-embedding everything after a model change is a real migration.</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>Popular choices include API models (OpenAI <code>text-embedding-3</code>, Cohere Embed, Voyage AI, Google's embedding models) and open models you can self-host (<code>bge</code>, <code>e5</code>, <code>gte</code>, <code>nomic-embed</code>, <code>all-MiniLM-L6-v2</code> via <code>sentence-transformers</code>). Compare them for <em>your</em> domain; public leaderboards such as MTEB are a starting point.</p>
+  <div class="callout warn"><span class="callout-title">One model per index</span><p>Vectors from different embedding models live in <strong>different, incompatible spaces</strong>. Queries must be embedded with the same model (and version) that embedded the documents. Changing the embedding model means re-embedding the whole corpus, so plan for it like a database migration.</p></div>
+
+  <h3 id="similarity">Similarity metrics</h3>
+  <div class="eq"><span class="eq-label">Three ways to compare vectors</span>
+    $$\text{cos}(\mathbf{a},\mathbf{b}) = \frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\lVert\mathbf{b}\rVert} \qquad \mathbf{a}\cdot\mathbf{b} = \sum_i a_i b_i \qquad d(\mathbf{a},\mathbf{b}) = \lVert\mathbf{a}-\mathbf{b}\rVert$$
+    <dl class="eq-legend">
+      <dt>Cosine</dt><dd>angle only, ignores length. The most common default for text.</dd>
+      <dt>Dot product</dt><dd>angle <em>and</em> length. Fast. Some models encode extra signal (e.g. confidence) in the length.</dd>
+      <dt>Euclidean (L2)</dt><dd>straight-line distance. Smaller = more similar.</dd>
+    </dl>
+    <p class="eq-plain">If vectors are normalized to length 1 (many embedding models do this), all three produce the <strong>same ranking</strong>, and dot product is the cheapest to compute.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>📐</span><h4>Cosine vs. Dot Product vs. Euclidean</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-metrics"></div>
+  </div>
+
+  <h4>Why the three agree on unit vectors, and when they don't</h4>
+  <p>Expand the squared distance: \( \lVert\mathbf{a} - \mathbf{b}\rVert^2 = \lVert\mathbf{a}\rVert^2 + \lVert\mathbf{b}\rVert^2 - 2\,\mathbf{a}\cdot\mathbf{b} \). When every vector has length 1, this becomes \( 2 - 2\cos(\mathbf{a}, \mathbf{b}) \), and the dot product equals the cosine. Smaller distance, larger dot product and larger cosine are then the same ordering, so the choice only affects speed. Vector databases exploit this: for normalized embeddings they compute the cheapest of the three, the dot product (often called "inner product" in their configuration).</p>
+  <div class="worked"><div class="w-head">When lengths differ, the metrics disagree</div><div class="w-body">
+    <p>A query \( \mathbf{q} = (1, 0) \) and two unnormalized document vectors: \( \mathbf{a} = (3, 3) \), long but at 45° to the query, and \( \mathbf{b} = (0.9, 0.1) \), short but nearly aligned with it.</p>
+    <ol class="w-steps">
+      <li><strong>Dot product:</strong> \( \mathbf{q}\cdot\mathbf{a} = 3.0 \), \( \mathbf{q}\cdot\mathbf{b} = 0.9 \). It ranks <strong>a</strong> first.</li>
+      <li><strong>Cosine:</strong> \( 3/(1 \times 4.24) = 0.707 \) for a, \( 0.9/(1 \times 0.906) = 0.994 \) for b. It ranks <strong>b</strong> first.</li>
+      <li><strong>Euclidean distance:</strong> 3.61 for a, 0.14 for b. It also ranks <strong>b</strong> first.</li>
+    </ol>
+    <div class="answer">The dot product rewards length as well as direction. That's a feature only if the embedding model was trained to put meaningful information in the length (some are, for example to encode how informative or popular a document is). The rule is simple: use the metric the model was trained with, as stated on its model card, and if you normalize vectors yourself, normalize queries and documents alike.</div>
+  </div></div>
+  <p>One more practical point: similarity scores are <strong>not calibrated probabilities</strong>. A cosine of 0.80 can mean "highly relevant" for one model and "loosely related" for another, because models differ in how they spread vectors out. Any threshold (for "no relevant document found", or for a semantic cache in Phase 13) must be tuned on labeled examples for the specific model, and re-tuned when the model changes.</p>
+
+  <h3 id="semantic-vs-keyword">Semantic vs. keyword search</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Keyword (BM25 / TF-IDF)</th><th>Semantic (embeddings)</th></tr></thead>
+    <tbody>
+      <tr><td>Matches</td><td>Exact terms</td><td>Meaning: synonyms, paraphrases, other languages</td></tr>
+      <tr><td>Great at</td><td>IDs, error codes, product names, rare jargon (<code>ERR_4812</code>, <code>pgvector</code>)</td><td>Natural-language questions ("how do I get my money back?" → refund policy)</td></tr>
+      <tr><td>Weak at</td><td>Vocabulary mismatch</td><td>Exact identifiers, numbers, negation; can return "related but wrong"</td></tr>
+      <tr><td>Explainability</td><td>High: you can see the matching words</td><td>Lower: "the vectors were close"</td></tr>
+    </tbody>
+  </table></div>
+
+  <h4>BM25: how keyword search actually scores</h4>
+  <p>Phase 4's TF-IDF says a term matters more if it's frequent in the document and rare in the corpus. <strong>BM25</strong> ("Best Matching 25", Robertson and colleagues in the 1990s), the default scoring function of Lucene, Elasticsearch, OpenSearch and most full-text engines, adds two refinements that make it work much better in practice: term frequency <em>saturates</em>, and long documents are <em>normalized</em> so they don't win just by containing more words.</p>
+  <div class="eq"><span class="eq-label">Okapi BM25</span>
+    $$\mathrm{score}(D, Q) = \sum_{t \in Q} \mathrm{IDF}(t)\cdot\frac{f(t, D)\,(k_1 + 1)}{f(t, D) + k_1\left(1 - b + b\,\frac{|D|}{\mathrm{avgdl}}\right)}, \qquad \mathrm{IDF}(t) = \ln\!\left(\frac{N - n(t) + 0.5}{n(t) + 0.5} + 1\right)$$
+    <dl class="eq-legend">
+      <dt>\( f(t, D) \)</dt><dd>how many times query term \( t \) occurs in document \( D \)</dd>
+      <dt>\( |D|,\ \mathrm{avgdl} \)</dt><dd>the document's length and the average document length, in words</dd>
+      <dt>\( N,\ n(t) \)</dt><dd>number of documents, and number of documents containing \( t \)</dd>
+      <dt>\( k_1 \)</dt><dd>saturation, typically 1.2–2.0: how quickly extra occurrences stop helping</dd>
+      <dt>\( b \)</dt><dd>length normalization, typically 0.75: 0 ignores length, 1 fully normalizes</dd>
+    </dl>
+    <p class="eq-plain">Add up, over the query words, "how rare is this word" times "how much does this document use it", where using a word 10 times is only a bit better than using it twice, and long documents are penalized for having more chances to contain it.</p>
+  </div>
+  <div class="worked"><div class="w-head">Scoring "reset password" with BM25</div><div class="w-body">
+    <p>1,000 documents with average length 100 words; \( k_1 = 1.2 \), \( b = 0.75 \). "reset" appears in 100 documents, "password" in 20, and "the" in 950.</p>
+    <ol class="w-steps">
+      <li><strong>IDF:</strong> \( \mathrm{IDF}(\text{reset}) = \ln(900.5/100.5 + 1) = 2.30 \); \( \mathrm{IDF}(\text{password}) = \ln(980.5/20.5 + 1) = 3.89 \); \( \mathrm{IDF}(\text{the}) = 0.05 \). Rare words carry the score, and stop words barely count.</li>
+      <li><strong>Document A</strong> (150 words; "reset" twice, "password" once). Length factor \( 1 - 0.75 + 0.75 \times 1.5 = 1.375 \). Term parts: \( 2 \times 2.2/(2 + 1.65) = 1.21 \) and \( 2.2/(1 + 1.65) = 0.83 \). Score \( = 2.30 \times 1.21 + 3.89 \times 0.83 = 6.00 \).</li>
+      <li><strong>Document B</strong> (50 words; each term once). Length factor 0.625; each term part \( 2.2/(1 + 0.75) = 1.26 \). Score \( = (2.30 + 3.89) \times 1.26 = 7.78 \).</li>
+      <li><strong>Document C</strong> (400 words; "reset" six times, "password" once). Length factor 3.25; term parts 1.33 and 0.45. Score 4.81.</li>
+    </ol>
+    <div class="answer">The short, focused document B wins; C's six mentions of "reset" earn little because of saturation and its length. With average length, the term part for 1, 2, 5, 10 and 100 occurrences is 1.00, 1.38, 1.77, 1.96 and 2.17: it can never exceed \( k_1 + 1 = 2.2 \). That is why keyword stuffing doesn't work against BM25, and why it remains a strong baseline that hybrid search builds on.</div>
+  </div></div>
+  <div class="worked"><div class="w-head">Four queries, four different failure modes</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>"How do I get my money back?"</strong> The policy page is titled "Refunds and returns" and never says "money back". Keyword search scores it poorly; semantic search finds it easily. <em>Vocabulary mismatch favors embeddings.</em></li>
+      <li><strong>"ORA-01555"</strong>. Embeddings treat the code as a few rare sub-word tokens and return generally Oracle-related pages; keyword search finds the exact runbook. <em>Identifiers favor keywords.</em></li>
+      <li><strong>"Laptops without a touchscreen"</strong>. Both tend to return touchscreen laptops: keyword search matches "touchscreen", and embeddings place "with" and "without" close together. <em>Negation is weak in both; use metadata filters for attributes like this.</em></li>
+      <li><strong>"Q3 2026 revenue"</strong>. Semantic search may return Q2 2026 or Q3 2025 reports, since they're nearly identical in meaning. <em>Numbers and dates need exact matching or metadata filters.</em></li>
+    </ol>
+    <div class="answer">Neither approach dominates, and their failures are largely complementary, which is why production systems combine them (hybrid search, Section 8.3) and use structured metadata filters for attributes such as dates, product types and permissions.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔍</span><h4>Search Arena: keyword vs. semantic vs. hybrid</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-semantic"></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 8.1</span>
+    <ol>
+      <li>Two normalized document vectors are \( [0.6, 0.8] \) and \( [0.8, 0.6] \). What are their cosine similarity, dot product and Euclidean distance?</li>
+      <li>In the BM25 example, a 100-word document (exactly average length) mentions "reset" once and "password" twice. What is its score, and how does it compare with documents A and B?</li>
+      <li>Your chunks average 1,200 tokens and your embedding model's maximum input is 512. What happens, and how do you fix it?</li>
+      <li>You switch from E5 to another model and forget to remove the <code>query: </code> prefix. Is that a problem?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Dot product \( 0.48 + 0.48 = 0.96 \), equal to the cosine because both have length 1. Distance \( \sqrt{0.04 + 0.04} \approx 0.28 \); check: \( \sqrt{2 - 2 \times 0.96} \approx 0.28 \) (Phase 0's identity).</p>
+      <p><b>2.</b> Length factor \( 1 - 0.75 + 0.75 \times 1 = 1 \). Term parts: reset \( 2.2/(1 + 1.2) = 1.00 \); password \( 2 \times 2.2/(2 + 1.2) = 1.375 \). Score \( = 2.30 \times 1.00 + 3.89 \times 1.375 \approx 7.65 \): just below B (7.78) and well above A (6.00). Its second "password" helps because password is the rarer, higher-IDF term, but saturation keeps the gain modest.</p>
+      <p><b>3.</b> Each chunk is embedded only from its first 512 tokens, so content later in the chunk is invisible to search. Use smaller chunks (or a model with a longer input limit).</p>
+      <p><b>4.</b> Possibly: the new model wasn't trained with that prefix, so it becomes noise in every query. Follow each model's own input conventions, and re-run your retrieval eval after any model change.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Embeddings for search">
+    <div class="q" data-answer="2">
+      <div class="q-text">You upgrade your embedding model to a newer version. What must you do with the stored document vectors?</div>
+      <div class="q-opts"><button class="q-opt">Nothing; vectors are universal</button><button class="q-opt">Only re-embed new documents</button><button class="q-opt">Re-embed the whole corpus, because the new model's vector space is incompatible</button><button class="q-opt">Normalize them</button></div>
+      <div class="q-explain"><b>Re-embed everything.</b> Each model defines its own space; mixing them makes similarity scores meaningless.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Users search for error code <code>ORA-01555</code>. Which retrieval approach is most reliable?</div>
+      <div class="q-opts"><button class="q-opt">Keyword (BM25), or hybrid with a keyword component</button><button class="q-opt">Pure semantic search</button><button class="q-opt">Random sampling</button><button class="q-opt">Asking the LLM without retrieval</button></div>
+      <div class="q-explain"><b>Exact identifiers favor keyword search.</b> Embeddings blur rare tokens like codes, which is why hybrid search is the production default.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="vector-db">
+  <div class="section-head">
+    <span class="section-num">8.2</span>
+    <div><h2>Vector Databases</h2><p>Finding the nearest of millions of vectors in milliseconds.</p></div>
+  </div>
+
+  <p class="lead-p">Finding the k most similar vectors is k-nearest-neighbor search (KNN, Phase 2). The exact way is to compare the query against every vector, which is \( O(N \cdot d) \): 10 million chunks × 1,536 dimensions is about 15 billion multiply-adds <em>per query</em>. A B-tree can't help, because "nearness" in hundreds of dimensions has no sort order. Vector databases use <strong>Approximate Nearest Neighbor (ANN)</strong> indexes that check only a small, smart subset of candidates, trading a little <strong>recall</strong> for huge speed-ups.</p>
+
+  <h3 id="ann">ANN indexes: IVF and HNSW</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🗂️</span>IVF (Inverted File Index)</h5><p>Cluster all vectors with K-Means (Phase 2) into, say, 1,000 cells. At query time, find the closest <code>nprobe</code> centroids and search only inside those cells. More probes give higher recall and slower queries.</p></div>
+    <div class="card"><h5><span class="ico">🕸️</span>HNSW (Hierarchical Navigable Small World)</h5><p>A multi-layer graph where each vector links to its near neighbors. The top layers have few nodes and long-range links (like highways); lower layers are dense (local streets). Search starts at the top and greedily hops toward the query, descending layer by layer. Very fast with high recall: the most popular choice today.</p></div>
+  </div>
+  <div class="worked"><div class="w-head">What exact search costs, and what IVF saves</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Storage:</strong> 10 million chunks × 1,536 dimensions × 4 bytes (float32) ≈ <strong>61 GB</strong> of vectors (about 31 GB in float16), before any index structures.</li>
+      <li><strong>Exact search:</strong> 10 million dot products of length 1,536 ≈ \( 1.5 \times 10^{10} \) multiply-adds per query. Even at several billion per second per core, that's seconds of CPU per query.</li>
+      <li><strong>IVF on 1 million vectors with 1,000 cells</strong> (about 1,000 vectors per cell) and <code>nprobe = 10</code>: compare the query with 1,000 centroids, then with the 10,000 vectors in the 10 nearest cells. That's 11,000 comparisons instead of 1,000,000, about 90× less work.</li>
+      <li><strong>The price:</strong> a true neighbor sitting just across a cell boundary, in a cell that wasn't probed, is missed. Raising <code>nprobe</code> to 20 or 50 recovers it at proportionally higher cost.</li>
+    </ol>
+    <div class="answer">IVF needs a training step (K-Means on a sample of vectors) and works best when the cluster centroids still represent the data; after large changes to the corpus, retrain. A common starting point is around \( \sqrt{N} \) cells and an <code>nprobe</code> tuned against measured recall.</div>
+  </div></div>
+
+  <details class="deep"><summary>Why exact nearest-neighbor search is hard in high dimensions</summary><div class="deep-body">
+    <p>In two dimensions, a tree that splits space into boxes (a k-d tree) finds the nearest point in roughly logarithmic time: most boxes are obviously too far away and are never opened. In hundreds of dimensions this pruning stops working, a phenomenon known as the <strong>curse of dimensionality</strong>.</p>
+    <p>One symptom is easy to measure. Take 2,000 random points in a unit cube and one random query, and compute the relative contrast \( (d_{\max} - d_{\min})/d_{\min} \) between the farthest and nearest point:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Dimensions</th><th>2</th><th>10</th><th>100</th><th>1,000</th></tr></thead>
+      <tbody><tr><td>Relative contrast</td><td>≈ 267</td><td>≈ 3.0</td><td>≈ 0.50</td><td>≈ 0.12</td></tr></tbody>
+    </table></div>
+    <p>In 1,000 dimensions, the farthest random point is only about 12% farther away than the nearest one. Bounding boxes and distance bounds can then rule out almost nothing, and exact search degenerates into comparing against everything. Real embeddings are not uniform random points (their data occupies a much lower-dimensional structure, which is why ANN works so well on them), but the geometry explains why exact indexes give up and why practical systems accept <em>approximate</em> answers measured by recall.</p>
+    <p>HNSW sidesteps the problem with a navigable graph instead of a partition of space: each greedy step only needs to know which of the current node's neighbors is closer to the query. Its search cost grows roughly logarithmically with the number of vectors (times the number of neighbors examined per step), at the price of extra memory for the graph links and slower inserts.</p>
+  </div></details>
+
+  <h4>HNSW in more depth</h4>
+  <p>HNSW builds a graph in which each vector is connected to a handful of its nearest neighbors. Each new vector is assigned a random top layer (most vectors exist only in layer 0, exponentially fewer reach each higher layer), and it's linked to its closest vectors in every layer it belongs to. Search enters at the top layer, repeatedly moves to whichever neighbor is closest to the query until no neighbor is closer, then drops a layer and continues with that position as the starting point. The sparse upper layers cover long distances in few hops; the dense bottom layer refines locally. The number of steps grows roughly logarithmically with the number of vectors.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Parameter</th><th>Meaning</th><th>Effect of raising it</th></tr></thead>
+    <tbody>
+      <tr><td><code>M</code> (pgvector: <code>m</code>)</td><td>Links per vector per layer</td><td>Better recall and robustness; more memory and slower builds. Typical 16–64.</td></tr>
+      <tr><td><code>efConstruction</code></td><td>Candidate list size while building</td><td>A higher-quality graph; slower indexing. Typical 64–400.</td></tr>
+      <tr><td><code>efSearch</code> (pgvector: <code>hnsw.ef_search</code>)</td><td>Candidate list size while searching</td><td>Higher recall; slower queries. Tunable per query, the main runtime knob.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Strengths: excellent recall–speed trade-off, no training step, and incremental inserts. Costs: the graph adds memory on top of the vectors (with M = 16, on the order of a hundred-plus bytes per vector for the links), building is slower than IVF, and deletions are handled by marking entries rather than truly removing them, so heavily updated indexes benefit from periodic rebuilds.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧭</span><h4>Flat vs. IVF vs. Graph Search: count the comparisons</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ann"></div>
+  </div>
+  <div class="eq"><span class="eq-label">Recall@k: the quality metric for ANN</span>
+    $$\text{Recall@}k = \frac{|\,\text{ANN top-}k \;\cap\; \text{exact top-}k\,|}{k}$$
+    <p class="eq-plain">What fraction of the true nearest neighbors did the fast index actually find? Production systems typically tune for 95–99% recall.</p>
+  </div>
+  <p><strong>Product Quantization (PQ)</strong> additionally compresses vectors (e.g. 1,536 floats → a few dozen bytes) so billions fit in memory, at some accuracy cost. It's the same idea as quantizing model weights in Phase 6.</p>
+  <div class="worked"><div class="w-head">How product quantization compresses a vector</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Split</strong> each 1,536-dimensional vector into 96 sub-vectors of 16 dimensions.</li>
+      <li><strong>Learn a codebook</strong> for each of the 96 positions: K-Means with 256 centroids on that sub-vector's values across the data.</li>
+      <li><strong>Encode</strong> each sub-vector as the ID (0–255) of its nearest centroid: one byte. The whole vector becomes 96 bytes instead of 6,144 bytes in float32, a 64× reduction.</li>
+      <li><strong>Search</strong> by precomputing, for the query, its distance to all 256 centroids in each of the 96 positions (a small lookup table); the approximate distance to any stored vector is then the sum of 96 table lookups.</li>
+    </ol>
+    <div class="answer">10 million vectors shrink from about 61 GB to about 1 GB. Distances become approximate, so systems often combine IVF with PQ (IVF-PQ) for the candidate search and then <em>re-score</em> the top few hundred candidates with the full-precision vectors kept on disk.</div>
+  </div></div>
+
+  <h3 id="vdb-options">Choosing a vector store</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Option</th><th>Type</th><th>Good fit when…</th></tr></thead>
+    <tbody>
+      <tr><td><strong>pgvector</strong> (PostgreSQL)</td><td>Extension to your existing database</td><td>You already run Postgres; you want SQL, joins, transactions and filters alongside vectors. A great default for most teams.</td></tr>
+      <tr><td><strong>Elasticsearch / OpenSearch</strong></td><td>Search engine with vector fields</td><td>You already run them for keyword search, so you get hybrid search in one system.</td></tr>
+      <tr><td><strong>Qdrant, Weaviate, Milvus</strong></td><td>Dedicated open-source vector DBs</td><td>Large scale, rich filtering, high QPS; self-hosted or managed cloud.</td></tr>
+      <tr><td><strong>Pinecone</strong></td><td>Fully managed SaaS</td><td>Zero ops; pay per usage.</td></tr>
+      <tr><td><strong>Chroma</strong>, <strong>FAISS</strong></td><td>Embedded / library</td><td>Prototypes, notebooks, in-process search (FAISS is a library, not a database).</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="sql" data-title="pgvector.sql"><code>-- Enable the extension and store chunks with their embeddings
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE chunks (
+    id         bigserial PRIMARY KEY,
+    doc_id     text NOT NULL,
+    team       text,                       -- metadata for filtering / permissions
+    content    text NOT NULL,
+    embedding  vector(384)                 -- dimension must match the embedding model
+);
+
+-- ANN index (HNSW) using cosine distance
+CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+
+-- Top-5 most similar chunks for a query vector $1, restricted to one team
+SELECT id, doc_id, content, 1 - (embedding <=> $1) AS similarity
+FROM chunks
+WHERE team = 'payments'
+ORDER BY embedding <=> $1          -- <=> is cosine distance
+LIMIT 5;</code></pre>
+  <div class="callout java"><span class="callout-title">Coming from SQL</span><p>Think of an embedding column as an index you can <code>ORDER BY</code> on similarity, and the HNSW index as a specialized index type, like GIN for full-text search. Your existing skills (schemas, migrations with Flyway or Liquibase, connection pools, backups, row-level security) all carry over. <strong>Metadata filters</strong> (tenant, team, date, document type, access rights) are essential in enterprise RAG, both for relevance and for making sure users only retrieve documents they're allowed to see.</p></div>
+  <div class="callout warn"><span class="callout-title">Filtering gotcha</span><p>Applying a restrictive filter <em>after</em> ANN search ("post-filtering") can return fewer than k results, or none, because the ANN step only found neighbors outside the filter. Check how your store handles filtered search (pre-filtering, filtered HNSW, partitions), and test with realistic filters.</p></div>
+
+  <h4>Hybrid search in a single SQL query</h4>
+  <p>PostgreSQL already has full-text search, so with pgvector you can run keyword and vector search side by side and fuse them with RRF (Section 8.3), all in SQL:</p>
+  <pre data-lang="sql" data-title="hybrid_search.sql"><code>-- One-time setup: a full-text column and index next to the embedding
+ALTER TABLE chunks ADD COLUMN tsv tsvector
+    GENERATED ALWAYS AS (to_tsvector('english', content)) STORED;
+CREATE INDEX ON chunks USING gin (tsv);
+
+-- $1 = query embedding, $2 = query text
+WITH semantic AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> $1) AS rnk
+    FROM chunks
+    WHERE team = 'payments'
+    ORDER BY embedding <=> $1
+    LIMIT 50
+),
+keyword AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(tsv, q) DESC) AS rnk
+    FROM chunks, plainto_tsquery('english', $2) AS q
+    WHERE team = 'payments' AND tsv @@ q
+    ORDER BY ts_rank_cd(tsv, q) DESC
+    LIMIT 50
+)
+SELECT c.id, c.doc_id, c.content,
+       COALESCE(1.0 / (60 + s.rnk), 0) + COALESCE(1.0 / (60 + k.rnk), 0) AS rrf_score
+FROM semantic s
+FULL OUTER JOIN keyword k ON s.id = k.id
+JOIN chunks c ON c.id = COALESCE(s.id, k.id)
+ORDER BY rrf_score DESC
+LIMIT 10;</code></pre>
+  <p>Each common table expression produces up to 50 candidates with their rank; the full outer join keeps documents found by either method; and the RRF formula rewards documents found by both. Check the query plan with <code>EXPLAIN ANALYZE</code> on realistic data, since you want the HNSW and GIN indexes to be used, and pass the user's permitted teams or tenant as a bound parameter rather than a literal. Elasticsearch and OpenSearch offer the same pattern natively.</p>
+
+  <h4>Three ways to filter</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Approach</th><th>How</th><th>Risk</th></tr></thead>
+    <tbody>
+      <tr><td>Post-filtering</td><td>ANN search first, then drop results that fail the filter</td><td>Too few results when the filter is selective</td></tr>
+      <tr><td>Pre-filtering</td><td>Apply the filter first, then search exactly among the survivors</td><td>Exact but slow when many vectors pass the filter</td></tr>
+      <tr><td>Filter-aware ANN</td><td>The index skips non-matching vectors during graph traversal, or partitions by a common filter (one partition per tenant)</td><td>Depends on the engine; test with your real filter selectivity</td></tr>
+    </tbody>
+  </table></div>
+  <p>In pgvector, filtered HNSW queries can return fewer than <code>LIMIT</code> rows when the filter is selective, because the scan stops after <code>hnsw.ef_search</code> candidates. Raising <code>hnsw.ef_search</code> helps, and newer pgvector versions add <em>iterative index scans</em> (<code>SET hnsw.iterative_scan = relaxed_order;</code>) that keep scanning until enough matching rows are found. For multi-tenant systems with a few large tenants, partitioning or separate indexes per tenant is often simplest.</p>
+
+  <h4>Operating a vector store in production</h4>
+  <ul>
+    <li><strong>Updates and deletes:</strong> when a source document changes, delete all its old chunks and insert the new ones, keyed by document ID, ideally in one transaction. A content hash per document lets the ingestion pipeline skip unchanged documents.</li>
+    <li><strong>Re-embedding migrations:</strong> a new embedding model means a new vector column or index. Build it alongside the old one (blue–green), compare retrieval quality on your eval set, switch the query path, then drop the old index.</li>
+    <li><strong>Permissions:</strong> store access metadata (tenant, team, document ACL groups) with every chunk and filter on it in every query, derived from the authenticated user, never from the prompt.</li>
+    <li><strong>Backups and reproducibility:</strong> vectors can be regenerated from source documents, but that costs time and money; back up like any database, and record which model and chunking settings produced each index.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">How much memory do 10 million chunks need?</div><div class="w-body">
+    <p>10 million chunks embedded with a 1,024-dimensional model.</p>
+    <ol class="w-steps">
+      <li><strong>float32</strong> (4 bytes per number): \( 10^7 \times 1{,}024 \times 4 = 41 \) GB of raw vectors. HNSW adds the graph links on top (with 16–32 neighbors per node, several more GB), and it performs best when everything fits in RAM.</li>
+      <li><strong>float16 / bfloat16:</strong> 20.5 GB, with negligible quality loss for most models.</li>
+      <li><strong>int8 scalar quantization:</strong> 10.2 GB, usually within about 1% of float32 retrieval quality.</li>
+      <li><strong>Binary quantization</strong> (one bit per dimension, keeping only the sign): 1.3 GB, a 32× reduction. Quality drops noticeably on its own, so systems search the binary index for, say, 200 candidates and then <strong>re-score</strong> them with the full-precision vectors stored on disk.</li>
+      <li><strong>Matryoshka truncation</strong> to 256 dimensions (for models trained to support it) in float32: 10.2 GB, combinable with quantization.</li>
+    </ol>
+    <div class="answer">At scale, the vector index is a memory-sizing problem, just like a database buffer pool. Quantize, truncate or use product quantization (above) to fit the hot index in RAM, keep full vectors on cheaper storage for re-scoring, and always check recall@k on your evaluation set after each compression step.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 8.2</span>
+    <ol>
+      <li>An IVF index on 4 million vectors uses 2,000 cells. With <code>nprobe = 8</code>, roughly how many distance computations does a query need?</li>
+      <li>The exact top-5 neighbors are {A, B, C, D, E}; the ANN index returned {A, C, D, F, G}. What is recall@5?</li>
+      <li>What's the PQ-compressed size of 50 million 768-dimensional vectors using 48 one-byte codes per vector?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> About 2,000 vectors per cell. 2,000 centroids + 8 × 2,000 = 18,000 comparisons, compared with 4 million for exact search.</p>
+      <p><b>2.</b> 3 of the 5 true neighbors were found: recall@5 = 0.6, too low for most applications; raise <code>nprobe</code> or <code>efSearch</code>.</p>
+      <p><b>3.</b> 50 million × 48 bytes = 2.4 GB (versus about 154 GB in float32).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Vector databases">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why do vector databases use approximate rather than exact nearest-neighbor search?</div>
+      <div class="q-opts"><button class="q-opt">Exact search is mathematically impossible in high dimensions</button><button class="q-opt">Exact search compares the query with every vector, which is too slow at millions of vectors; ANN gives ~95–99% recall at a fraction of the cost</button><button class="q-opt">To save disk space only</button><button class="q-opt">Because embeddings are random</button></div>
+      <div class="q-explain"><b>Speed vs. recall.</b> Brute force is O(N·d) per query; IVF and HNSW visit a small subset of candidates.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In an IVF index, what happens when you increase <code>nprobe</code>?</div>
+      <div class="q-opts"><button class="q-opt">The index uses less memory</button><button class="q-opt">Vectors get re-embedded</button><button class="q-opt">Fewer clusters are created</button><button class="q-opt">More clusters are searched: higher recall, slower queries</button></div>
+      <div class="q-explain"><b>It's the recall/latency knob.</b> Searching more cells makes it more likely the true neighbors are found.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="rag">
+  <div class="section-head">
+    <span class="section-num">8.3</span>
+    <div><h2>Retrieval-Augmented Generation</h2><p>The pipeline, the knobs, and the advanced techniques.</p></div>
+  </div>
+
+  <p class="lead-p">RAG combines retrieval and generation: <strong>retrieve</strong> the most relevant chunks of your data for a question, <strong>augment</strong> the prompt with them, and let the LLM <strong>generate</strong> an answer grounded in those sources, ideally with citations. It gives the model fresh, private and verifiable knowledge without retraining it, and it sharply reduces hallucinations (Phase 6).</p>
+
+  <h3 id="pipeline">The pipeline</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🏭</span>Indexing (offline, ahead of time)</h5><p><b>Ingest</b> documents (PDF, Confluence, tickets, code) → <b>parse</b> and clean → <b>chunk</b> into passages → <b>embed</b> each chunk → <b>store</b> vectors + text + metadata in the vector DB. Re-run when documents change (a perfect fit for a Kafka-driven pipeline, Phase 13).</p></div>
+    <div class="card"><h5><span class="ico">⚡</span>Querying (online, per question)</h5><p><b>Embed</b> the question → <b>retrieve</b> the top-k chunks (with filters) → optionally <b>re-rank</b> → <b>augment</b> a prompt with the chunks → <b>generate</b> the answer with citations → return it to the user.</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🔄</span><h4>RAG, End to End: ask the company handbook</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-rag"></div>
+  </div>
+
+  <h4>Ingestion in detail</h4>
+  <p>The indexing pipeline is ordinary data engineering, and it determines retrieval quality more than any clever query-time trick:</p>
+  <ol class="steps">
+    <li><strong>Connect and extract</strong>Pull documents from their sources (file shares, Confluence, SharePoint, ticket systems, databases) along with metadata: title, URL, author, last modified, and access permissions.</li>
+    <li><strong>Parse</strong>Convert to clean text while keeping structure. PDFs are the hard case: multi-column layouts, headers and footers repeated on every page, tables, and scanned pages that need OCR. Tables are often best converted to Markdown or kept as separate chunks. Modern multimodal models can also read page images directly (Phase 7).</li>
+    <li><strong>Clean</strong>Remove boilerplate (navigation menus, signatures, legal footers), normalize whitespace, and drop near-duplicate documents.</li>
+    <li><strong>Chunk and enrich</strong>Split into chunks (below), carrying the document's metadata onto every chunk, and optionally add a heading path or a generated context sentence.</li>
+    <li><strong>Embed and store</strong>Batch the embedding calls, then upsert chunks with their vectors, text and metadata, keyed so re-ingesting a document replaces its old chunks.</li>
+    <li><strong>Keep it fresh</strong>Re-run incrementally on changes (via webhooks, change-data-capture or a schedule), using content hashes to skip unchanged documents, and propagate deletions and permission changes, which are easy to forget and a common source of data leaks.</li>
+  </ol>
+
+  <h3 id="chunking">Chunking</h3>
+  <p>Documents are too long to embed or retrieve whole, so they're split into <strong>chunks</strong>. Chunk size is a real trade-off: <strong>too small</strong> and a chunk lacks the context to be understood ("it increased by 20%" — what did?); <strong>too large</strong> and its embedding becomes a blurry average of several topics, retrieval gets less precise, and you waste context tokens. Typical starting points are 200–800 tokens with 10–20% overlap, then tune with evals.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>How</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>Fixed-size</td><td>Every N characters or tokens, with overlap</td><td>Simple; can cut sentences in half</td></tr>
+      <tr><td>Sentence / paragraph</td><td>Split on natural boundaries, then pack up to N</td><td>Keeps ideas intact</td></tr>
+      <tr><td>Recursive</td><td>Try headings → paragraphs → sentences → words until chunks fit</td><td>The common default (e.g. LangChain's <code>RecursiveCharacterTextSplitter</code>)</td></tr>
+      <tr><td>Structure-aware</td><td>Follow document structure: Markdown headings, HTML sections, code functions, table rows</td><td>Best for technical docs and code</td></tr>
+      <tr><td>Semantic</td><td>Split where the embedding similarity between consecutive sentences drops</td><td>Topic-coherent chunks; more compute</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">Sizing the chunks for a 500-page manual</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Size of the source:</strong> 500 pages × about 500 words ≈ 250,000 words ≈ 333,000 tokens (at roughly 0.75 words per token).</li>
+      <li><strong>Chunking:</strong> 400-token chunks with 50 tokens of overlap advance 350 tokens each, giving about \( (333{,}000 - 400)/350 + 1 \approx 952 \) chunks.</li>
+      <li><strong>Overlap overhead:</strong> 952 × 400 = 381,000 embedded tokens, about 14% more than the source. That's the price of not cutting ideas in half at chunk boundaries.</li>
+      <li><strong>Prompt budget at query time:</strong> retrieving k = 5 chunks adds about 2,000 tokens of context per question.</li>
+    </ol>
+    <div class="answer">The whole manual is a few hundred thousand tokens, which would fit in a modern 1M-token context window. But sending 333,000 tokens on every question costs over 150× more than sending 2,000 (before caching), and answer quality is usually better with a focused context. Chunking and retrieval remain worthwhile even with long context windows, and essential once the corpus exceeds them.</div>
+  </div></div>
+
+  <h4>Chunking content that isn't plain prose</h4>
+  <p>Real corpora are full of material that generic splitters handle badly. A few patterns cover most of it:</p>
+  <ul>
+    <li><strong>Carry the heading path.</strong> A chunk that says "The limit is 30 days" is ambiguous on its own. Prefix every chunk with its document title and section path ("Travel Policy 2026 › Expenses › Receipts") before embedding and before showing it to the model. This costs a few tokens and fixes a large share of "retrieved but unusable" chunks; contextual retrieval (Section 8.3) is the generalized version.</li>
+    <li><strong>Tables.</strong> Splitting a table by characters separates values from their column headers, making them meaningless. Convert tables to Markdown or to one line per row with the headers repeated ("Plan: Pro · Monthly price: €49 · Users: 10"), and keep small tables whole. For large numeric tables that users query precisely, consider putting the data in a database and giving the model a query tool instead (Phase 9).</li>
+    <li><strong>Code.</strong> Split on syntactic units (classes, functions) using a parser rather than character counts, and include the file path and enclosing class name. A function split in half retrieves badly and reads worse.</li>
+    <li><strong>PDFs and scans.</strong> Text extraction is the weakest link: multi-column layouts interleave lines, headers and footers repeat on every page, and scanned pages need OCR. Inspect extracted text before tuning anything downstream; layout-aware parsers and vision models that read the page image can produce far cleaner input.</li>
+    <li><strong>Q&amp;A and FAQ pages.</strong> Keep each question with its answer in one chunk; the question text is usually the best possible match for future user queries.</li>
+  </ul>
+  <p>Finally, attach <strong>metadata</strong> to every chunk at ingestion time: source document ID and version, section path, dates (published, effective), language, product, and access-control groups. Metadata powers filters (only current versions, only the user's country, only documents they may see), citations and deletions, and it is far cheaper to capture during ingestion than to reconstruct later.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>✂️</span><h4>Chunking Lab</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-chunk"></div>
+  </div>
+
+  <h3 id="augment">The augmented prompt</h3>
+  <pre data-lang="python" data-title="rag_minimal.py"><code>import anthropic
+import numpy as np
+from sentence_transformers import SentenceTransformer
+
+embedder = SentenceTransformer("all-MiniLM-L6-v2")
+chunks = load_chunks()                                       # your chunked documents
+chunk_vecs = embedder.encode([c.text for c in chunks], normalize_embeddings=True)
+
+def retrieve(question: str, k: int = 4):
+    q = embedder.encode([question], normalize_embeddings=True)[0]
+    scores = chunk_vecs @ q                                  # cosine (vectors are normalized)
+    return [chunks[i] for i in np.argsort(-scores)[:k]]      # top-k (use a vector DB at scale)
+
+def answer(question: str) -> str:
+    docs = retrieve(question)
+    context = "\n\n".join(
+        f'&lt;source id="{i+1}" title="{d.title}"&gt;\n{d.text}\n&lt;/source&gt;' for i, d in enumerate(docs))
+    client = anthropic.Anthropic()
+    response = client.messages.create(
+        model="claude-opus-5-5",
+        max_tokens=16000,
+        system=("Answer using ONLY the provided sources. Cite sources like [1]. "
+                "If the sources don't contain the answer, say you don't know."),
+        messages=[{"role": "user", "content": f"&lt;sources&gt;\n{context}\n&lt;/sources&gt;\n\nQuestion: {question}"}],
+    )
+    return "".join(b.text for b in response.content if b.type == "text")</code></pre>
+  <div class="callout tip"><span class="callout-title">Three prompt rules that make RAG trustworthy</span><p>(1) <b>Delimit</b> each source clearly and give it an ID; (2) instruct the model to <b>answer only from the sources and cite them</b>; (3) explicitly <b>allow "I don't know"</b> when the sources are insufficient. Show citations in the UI so users can verify. Some APIs also offer built-in citation features for documents.</p></div>
+
+  <h4>Built-in citations</h4>
+  <p>Instead of asking the model to write "[1]" and hoping it cites accurately, the Claude API can return citations natively. Pass each retrieved chunk as a <code>document</code> content block with citations enabled; the answer comes back as text blocks, and those that are supported by a source carry a <code>citations</code> list pointing at the exact text they rely on.</p>
+  <pre data-lang="python" data-title="rag_citations.py"><code>def answer_with_citations(question: str):
+    docs = retrieve(question)
+    content = [
+        {"type": "document",
+         "source": {"type": "text", "media_type": "text/plain", "data": d.text},
+         "title": d.title,
+         "citations": {"enabled": True}}
+        for d in docs
+    ] + [{"type": "text", "text": question}]
+
+    response = client.messages.create(
+        model="claude-opus-5-5", max_tokens=16000,
+        system="Answer from the provided documents. If they don't contain the answer, say so.",
+        messages=[{"role": "user", "content": content}],
+    )
+    for block in response.content:
+        if block.type == "text":
+            print(block.text, end="")
+            for c in (block.citations or []):            # supported spans point at their sources
+                print(f'  [{docs[c.document_index].title}: "{c.cited_text[:60]}..."]', end="")</code></pre>
+
+  <h4>How much context, and in what order?</h4>
+  <p>More chunks raise the chance that the answer is somewhere in the context (recall) but add noise and cost, and models make less reliable use of information buried in the middle of long contexts. Start around 3–8 chunks after re-ranking, then tune with evals. Put the most relevant chunks first, keep each chunk's title and source attached, and put the question last (Phase 7). When two chunks contradict each other (an old and a new version of a policy), include their dates and tell the model how to resolve conflicts, or better, exclude superseded documents at ingestion.</p>
+
+  <h4>Measuring retrieval</h4>
+  <p>Retrieval can be measured on its own, before any LLM is involved, using a set of questions with known relevant chunks:</p>
+  <div class="eq"><span class="eq-label">Three standard retrieval metrics</span>
+    $$\text{Recall@}k = \frac{|\text{relevant} \cap \text{top-}k|}{|\text{relevant}|} \qquad \text{MRR} = \frac{1}{|Q|}\sum_{q}\frac{1}{\text{rank}_q} \qquad \text{nDCG@}k = \frac{\sum_{i=1}^{k} \frac{rel_i}{\log_2(i+1)}}{\text{ideal DCG@}k}$$
+    <dl class="eq-legend">
+      <dt>Recall@k</dt><dd>did the relevant chunks make it into the top k at all? The most important number for RAG, because the LLM can't use what isn't retrieved</dd>
+      <dt>MRR</dt><dd>mean reciprocal rank: how high the first relevant result appears (0 if none is found)</dd>
+      <dt>nDCG</dt><dd>rewards putting the <em>most</em> relevant results first, with graded relevance; 1.0 is the ideal ordering</dd>
+    </dl>
+  </div>
+  <div class="worked"><div class="w-head">MRR and nDCG by hand</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>MRR over three queries:</strong> the first relevant chunk appears at rank 1, at rank 3, and not at all. MRR = \( (1 + 1/3 + 0)/3 \approx 0.44 \).</li>
+      <li><strong>nDCG@4:</strong> graded relevances of the returned results, in order: 3, 2, 0, 1. DCG = \( 3/1 + 2/\log_2 3 + 0 + 1/\log_2 5 \approx 3 + 1.262 + 0.431 = 4.693 \).</li>
+      <li><strong>Ideal order</strong> 3, 2, 1, 0 gives DCG = \( 3 + 1.262 + 1/\log_2 4 = 4.762 \). nDCG = \( 4.693/4.762 \approx 0.99 \).</li>
+    </ol>
+    <div class="answer">The ranking is nearly ideal: only the third and fourth results are swapped. Track recall@k and MRR on a fixed question set every time you change chunking, embeddings or search settings; they're cheap to compute and catch most regressions before they reach users.</div>
+  </div></div>
+
+  <h3 id="advanced">Advanced RAG</h3>
+  <p>Naive RAG (embed → top-k → stuff the prompt) gets you surprisingly far. When evals show retrieval misses, these techniques are the standard toolbox:</p>
+
+  <h4>Hybrid search &amp; Reciprocal Rank Fusion</h4>
+  <p>Run keyword (BM25) and vector search in parallel and merge the two ranked lists. Their scores aren't comparable (BM25 scores vs cosine similarities), so the robust approach fuses <em>ranks</em>:</p>
+  <div class="eq"><span class="eq-label">Reciprocal Rank Fusion (RRF)</span>
+    $$\text{RRF}(d) = \sum_{r \,\in\, \text{retrievers}} \frac{1}{k + \text{rank}_r(d)}, \qquad k \approx 60$$
+    <p class="eq-plain">A document ranked highly by <em>either</em> retriever gets a strong score; one ranked well by <em>both</em> gets the strongest. The constant k damps the influence of the very top ranks.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Fusing two rankings with RRF</div><div class="w-body">
+    <p>Keyword search returns A, B, C, D (in that order); vector search returns C, A, E, B. With \( k = 60 \):</p>
+    <ol class="w-steps">
+      <li>A: \( 1/61 + 1/62 \approx 0.03252 \) (1st and 2nd).</li>
+      <li>C: \( 1/63 + 1/61 \approx 0.03227 \) (3rd and 1st).</li>
+      <li>B: \( 1/62 + 1/64 \approx 0.03175 \) (2nd and 4th).</li>
+      <li>E: \( 1/63 \approx 0.01587 \) (vector only); D: \( 1/64 \approx 0.01563 \) (keyword only).</li>
+    </ol>
+    <div class="answer">Fused order: A, C, B, E, D. Documents both retrievers agree on rise to the top; documents found by only one stay in the list but lower. Because only ranks are used, no score normalization is needed, which is why RRF is a robust default for hybrid search.</div>
+  </div></div>
+
+  <h4>Re-ranking</h4>
+  <p>The embedding model is a <strong>bi-encoder</strong>: it embeds query and document <em>separately</em>, which is fast and indexable but coarse. A <strong>cross-encoder re-ranker</strong> reads the query and a candidate <em>together</em> in one transformer pass and outputs a precise relevance score. It's too slow for millions of documents, but perfect for re-ordering the top 20–100 candidates. Retrieve broadly, then re-rank precisely.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🧬</span><h4>Hybrid Search + RRF + Re-ranking</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-rrf"></div>
+  </div>
+
+  <pre data-lang="python" data-title="rerank.py"><code>from sentence_transformers import CrossEncoder
+
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")   # a small, widely used re-ranker
+
+def retrieve_and_rerank(question: str, k_candidates: int = 50, k_final: int = 5):
+    candidates = hybrid_search(question, k=k_candidates)             # fast and broad
+    scores = reranker.predict([(question, c.text) for c in candidates])   # one joint pass per pair
+    ranked = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
+    return [c for c, _ in ranked[:k_final]]                           # slow and precise, on 50 not millions</code></pre>
+  <p>The cost profile explains the two-stage design: a cross-encoder needs one transformer pass per (query, candidate) pair at query time, so scoring 50 candidates is affordable while scoring 10 million is not. Hosted re-ranking APIs and larger open re-rankers trade more latency for more accuracy; measure the gain on your eval set.</p>
+
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">✍️</span>Query rewriting &amp; multi-query</h5><p>Have an LLM rewrite a vague or conversational question ("and what about for contractors?") into a standalone search query, or generate several variants and merge the results.</p></div>
+    <div class="card"><h5><span class="ico">🔮</span>HyDE</h5><p>Hypothetical Document Embeddings: ask the LLM to write a <em>hypothetical answer</em>, then embed that to search. An answer looks more like the target documents than a short question does.</p></div>
+    <div class="card"><h5><span class="ico">🪆</span>Parent-document / small-to-big</h5><p>Index small chunks for precise matching, but return their larger parent section to the LLM for full context.</p></div>
+    <div class="card"><h5><span class="ico">🏷️</span>Contextual retrieval</h5><p>Before embedding, prepend each chunk with a short generated description of where it sits in its document ("This chunk is from the 2026 travel policy, section on per-diems…"). It fixes chunks that are ambiguous in isolation.</p></div>
+    <div class="card"><h5><span class="ico">🕸️</span>GraphRAG</h5><p>Extract entities and relationships into a knowledge graph, and retrieve along graph connections and community summaries. It helps with "connect-the-dots" and global questions ("what are the main themes across all incident reports?") that single chunks can't answer.</p></div>
+    <div class="card"><h5><span class="ico">🤖</span>Agentic RAG</h5><p>Let an agent decide <em>when</em> and <em>what</em> to search, iterating over several searches and tools before answering. This is Phase 10.</p></div>
+  </div>
+
+  <p><strong>Contextual retrieval</strong> deserves a closer look because it's simple and effective. Anthropic's published experiments (2024) reported that prepending a short, model-generated context to each chunk before embedding <em>and</em> before BM25 indexing reduced failed retrievals by 49%, and by 67% when combined with re-ranking. The cost is one LLM call per chunk at indexing time, which prompt caching makes cheap, because every chunk of a document shares the same document prefix.</p>
+
+  <div class="worked"><div class="w-head">What contextual retrieval costs to index</div><div class="w-body">
+    <p>10,000 documents averaging 8,000 tokens, each split into 20 chunks of 400 tokens. Each contextualization call sends the whole document plus one chunk and short instructions (about 8,500 input tokens) and returns about 60 tokens. A small model at $0.10 / $0.50 per million input/output tokens (Claude Haiku 5.5).</p>
+    <ol class="w-steps">
+      <li><strong>Without caching:</strong> per document \( 20 \times 8{,}500 = 170{,}000 \) input tokens (\$0.017) and \( 20 \times 60 = 1{,}200 \) output tokens (\$0.0006). For the corpus: about <strong>\$176</strong>.</li>
+      <li><strong>With prompt caching</strong>, put the document first and the chunk last. The 8,000-token document prefix is written to the cache once and <em>read</em> by the other 19 calls at a small fraction of the normal input price; only the 500 varying tokens per call are billed in full. The document tokens, about 94% of the input, become nearly free, and the total falls to a few tens of dollars.</li>
+      <li><strong>Batch API:</strong> indexing isn't interactive, so the Message Batches API (Phase 7) halves the remaining cost.</li>
+    </ol>
+    <div class="answer">A one-off cost of tens of dollars, repeated only for changed documents, for roughly half the retrieval failures. Order the prompt so that the shared part comes first: caching matches on an exact <em>prefix</em>, so a prompt that starts with the chunk would never hit the cache.</div>
+  </div></div>
+
+  <h4>GraphRAG: when the answer isn't in any single chunk</h4>
+  <p>Vector search retrieves chunks that look like the question. Some questions have no such chunk. "What are the recurring themes across all 2,000 incident reports?" needs every document at once. "Which customer-facing services were affected by incidents caused by the payments-db migration?" needs a chain: migration → incidents → affected services → which of those face customers. Each link may live in a different document.</p>
+  <p>GraphRAG (Microsoft Research, 2024, and similar systems) adds an indexing stage that builds a <strong>knowledge graph</strong>:</p>
+  <ol class="steps">
+    <li><strong>Extract</strong>An LLM reads every chunk and lists entities (services, teams, people, systems) and relationships between them ("INC-412 <em>caused by</em> payments-db migration", "INC-412 <em>affected</em> checkout-api").</li>
+    <li><strong>Merge</strong>Mentions of the same entity across chunks are merged into one node, keeping references back to the source chunks.</li>
+    <li><strong>Cluster</strong>A community-detection algorithm (typically Leiden) groups densely connected entities, at several levels of granularity.</li>
+    <li><strong>Summarize</strong>An LLM writes a summary of each community: "Payments infrastructure: 14 incidents, mostly migration and connection-pool related…".</li>
+  </ol>
+  <p>Queries then use one of two modes. <strong>Local search</strong> finds the entities mentioned in the question, walks their graph neighborhood, and hands those entities, relationships and source chunks to the LLM: good for multi-hop questions about specific things. <strong>Global search</strong> runs a map-reduce over community summaries (each summary produces a partial answer, then an LLM combines them): good for "themes across everything" questions that ordinary RAG can't answer.</p>
+  <p>The trade-offs are significant. Indexing makes an LLM call for every chunk plus every community summary, often many times the cost of plain embedding; extraction errors become wrong edges in the graph; and updating the graph as documents change is harder than re-embedding one chunk. Use it when your evaluation set shows that connect-the-dots or corpus-wide questions matter and plain hybrid RAG fails on them. If your data is <em>already</em> a graph (a service catalog, a CMDB, a dependency map), query that directly instead of having an LLM rediscover it.</p>
+
+  <h4>Agentic RAG: retrieval as a tool</h4>
+  <p>Classic RAG always retrieves exactly once, before generation. In <strong>agentic RAG</strong>, search is a tool the model may call zero, one or several times, choosing its own queries. It can skip retrieval for "thanks!", search again with different terms when the first results are poor, and break a multi-part question into several searches.</p>
+  <pre data-lang="python" data-title="agentic_rag.py — search as a tool"><code>import anthropic
+
+client = anthropic.Anthropic()
+tools = [{
+    "name": "search_handbook",
+    "description": ("Hybrid search over the company handbook. Returns up to 5 passages with "
+                    "source IDs. Use specific terms; call again with different terms if "
+                    "results are not relevant. Search before answering any policy question."),
+    "input_schema": {"type": "object",
+                     "properties": {"query": {"type": "string"}},
+                     "required": ["query"]},
+}]
+
+def answer(question: str, user, max_steps: int = 5) -> str:
+    messages = [{"role": "user", "content": question}]
+    for _ in range(max_steps):                                  # always bound the loop
+        response = client.messages.create(
+            model="claude-opus-5-5", max_tokens=4096, tools=tools,
+            system="Answer only from search results and cite source IDs. "
+                   "If the handbook doesn't cover it, say so.",
+            messages=messages)
+        if response.stop_reason != "tool_use":
+            return next(b.text for b in response.content if b.type == "text")
+        messages.append({"role": "assistant", "content": response.content})
+        results = []
+        for block in response.content:
+            if block.type == "tool_use":
+                passages = hybrid_search(block.input["query"], user=user, k=5)   # ACL filter here
+                results.append({"type": "tool_result", "tool_use_id": block.id,
+                                "content": format_passages(passages)})
+        messages.append({"role": "user", "content": results})
+    return "I couldn't find a confident answer in the handbook."</code></pre>
+  <p>Two details carry the safety: the permission filter comes from the authenticated <code>user</code> passed in by your code, never from anything the model writes, and the loop has a hard step limit. The trade-off against classic RAG is latency and cost (each extra search is another model turn) for better answers on vague, multi-part or multi-hop questions. A common design runs classic one-shot RAG for most traffic and escalates to the agentic path when the first retrieval scores poorly. Phase 9 covers the tool-calling protocol and Phase 10 the agent patterns in full.</p>
+
+  <div class="worked"><div class="w-head">Rewriting a follow-up question before searching</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Conversation:</strong> "What's the parental leave policy?" → (answer) → "And for contractors?"</li>
+      <li><strong>Searching the raw follow-up</strong> "And for contractors?" retrieves generic contractor documents: invoicing, onboarding. The leave context is lost.</li>
+      <li><strong>Rewrite step:</strong> a small, fast model receives the history and returns a standalone query: "parental leave policy for contractors".</li>
+      <li><strong>Search with the rewritten query</strong>, and keep the original wording for the final answer.</li>
+    </ol>
+    <div class="answer">Conversational RAG almost always needs this step, because users speak in follow-ups. It adds one quick LLM call per turn; many systems skip it for first messages, which are usually already standalone.</div>
+  </div></div>
+
+  <h4>A latency budget</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Step</th><th>Typical time</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>Query rewrite (small model)</td><td>0.3–1 s</td><td>Optional; skip for standalone questions</td></tr>
+      <tr><td>Embed the query</td><td>10–100 ms</td><td>Local model or API</td></tr>
+      <tr><td>Vector + keyword search</td><td>5–50 ms</td><td>Run both in parallel</td></tr>
+      <tr><td>Re-rank 50 candidates</td><td>50–300 ms</td><td>Depends on model size and hardware</td></tr>
+      <tr><td>LLM time to first token</td><td>0.5–3 s</td><td>Grows with prompt length; prompt caching helps</td></tr>
+      <tr><td>LLM generation</td><td>2–20 s</td><td>Stream it, so users read while it writes</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Rough orders of magnitude for planning; measure your own system (Phase 13).</p>
+
+  <h4>Diagnosing a bad answer</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr></thead>
+    <tbody>
+      <tr><td>The right document exists but is never retrieved</td><td>Vocabulary mismatch, poor chunking, missing keyword search</td><td>Hybrid search, contextual retrieval, better chunk boundaries, query rewriting</td></tr>
+      <tr><td>Retrieved, but ranked below irrelevant chunks</td><td>Coarse bi-encoder ranking</td><td>Re-ranking, more candidates</td></tr>
+      <tr><td>Retrieved and ranked well, but the answer is wrong</td><td>Generation: ignoring sources, mixing in prior knowledge</td><td>Stronger grounding instructions, citations, a more capable model</td></tr>
+      <tr><td>Correct but from an outdated document</td><td>Stale or duplicate versions in the index</td><td>Ingestion hygiene, date metadata, filter to current versions</td></tr>
+      <tr><td>Answer includes information the user shouldn't see</td><td>Missing permission filter</td><td>Enforce access filters in retrieval, from the authenticated identity (Phase 12)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="rag-vs">RAG vs. fine-tuning vs. long context</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>RAG</th><th>Fine-tuning (Phase 11)</th><th>Long context ("stuff it all in")</th></tr></thead>
+    <tbody>
+      <tr><td>Adds knowledge</td><td>✅ Fresh, private, citeable</td><td>⚠️ Poorly; facts are learned unreliably</td><td>✅ If it fits</td></tr>
+      <tr><td>Changes behavior, style or format</td><td>❌</td><td>✅ Its main strength</td><td>⚠️ Via instructions or examples</td></tr>
+      <tr><td>Updates</td><td>Re-index changed docs (minutes)</td><td>Retrain (hours or days)</td><td>Instant</td></tr>
+      <tr><td>Cost per query</td><td>Low (small context)</td><td>Low at inference</td><td>High for large corpora; caching helps</td></tr>
+      <tr><td>Access control</td><td>✅ Filter per user at retrieval</td><td>❌ Everything is baked in</td><td>✅ You choose what to include</td></tr>
+      <tr><td>Use when</td><td>Large or changing knowledge bases</td><td>Consistent format, tone or domain skill</td><td>Small corpora, single-document Q&amp;A</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout key"><span class="callout-title">Where RAG usually fails, and how you'll know</span><p>Most bad RAG answers are <strong>retrieval failures</strong> (the right chunk was never retrieved), not generation failures. Measure each stage separately: <b>retrieval</b> (recall@k, context precision: did we fetch the right chunks?) and <b>generation</b> (faithfulness: is the answer supported by the chunks? answer relevance). Tools like RAGAS automate this. Phase 12 builds it properly.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 8.3</span>
+    <ol>
+      <li>Keyword search returns X, Y, Z; vector search returns Z, W, X. Compute the RRF scores (k = 60) and the fused order.</li>
+      <li>A 120,000-token policy collection is chunked at 300 tokens with 30-token overlap. About how many chunks result?</li>
+      <li>Your retrieval recall@5 is 0.95, but users still report wrong answers. Where do you look next?</li>
+      <li>For each question, choose plain hybrid RAG, GraphRAG global search, or agentic RAG: (a) "What's the per-diem for Berlin?" (b) "Summarize the most common root causes across this year's incidents." (c) "Compare our EU and US parental leave, and tell me which applies to a contractor based in Dublin."</li>
+      <li>Why must the contextualization prompt put the document before the chunk?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> X: \( 1/61 + 1/63 \approx 0.03227 \); Z: \( 1/63 + 1/61 \approx 0.03227 \) (a tie); Y: \( 1/62 \approx 0.01613 \); W: \( 1/62 \approx 0.01613 \). Fused order: X and Z (tied), then Y and W (tied). Ties are broken by a secondary rule, for example the vector rank.</p>
+      <p><b>2.</b> Stride 270 tokens: \( (120{,}000 - 300)/270 + 1 \approx 444 \) chunks.</p>
+      <p><b>3.</b> Retrieval is working, so look at generation: is the answer faithful to the retrieved chunks (Phase 12's faithfulness metric)? Are contradictory or outdated chunks confusing it? Is the prompt clear about using only the sources? Also check that your eval questions resemble what users actually ask.</p>
+      <p><b>4.</b> (a) Plain hybrid RAG: one specific fact in one passage. (b) GraphRAG global search (or a map-reduce summarization over all incidents): no single chunk contains the answer. (c) Agentic RAG: it needs several searches (EU policy, US policy, contractor rules, Ireland's location rules) and reasoning across them.</p>
+      <p><b>5.</b> Prompt caching matches on an exact prefix. With the shared document first, all 20 calls for one document share an identical 8,000-token prefix and reuse the cache; with the chunk first, every prompt differs from its very first tokens and nothing is reused.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · RAG">
+    <div class="q" data-answer="1">
+      <div class="q-text">Your RAG bot gives wrong answers. Inspection shows the correct passage is never in the top-5 retrieved chunks. Where should you focus?</div>
+      <div class="q-opts"><button class="q-opt">Switch to a bigger LLM</button><button class="q-opt">Retrieval: chunking, embedding model, hybrid search, re-ranking, query rewriting</button><button class="q-opt">Raise the temperature</button><button class="q-opt">Shorten the system prompt</button></div>
+      <div class="q-explain"><b>Fix retrieval first.</b> No LLM can answer from a passage it never sees.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is the main advantage of a cross-encoder re-ranker over the bi-encoder used for retrieval?</div>
+      <div class="q-opts"><button class="q-opt">It reads query and document together, so its relevance scores are more accurate (but too slow to run over the whole corpus)</button><button class="q-opt">It produces smaller vectors</button><button class="q-opt">It doesn't need a GPU</button><button class="q-opt">It replaces the vector database</button></div>
+      <div class="q-explain"><b>Joint attention over query and document.</b> That's why it's applied only to the top-N candidates.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">An HR bot must answer from policies that change monthly, and only show each employee the documents they're entitled to see. Best approach?</div>
+      <div class="q-opts"><button class="q-opt">Fine-tune a model on all policies each month</button><button class="q-opt">Put every policy in the system prompt</button><button class="q-opt">RAG with per-user permission filters at retrieval time</button><button class="q-opt">Rely on the model's pre-training knowledge</button></div>
+      <div class="q-explain"><b>RAG + filters.</b> It's easy to update, the answers can be cited, and access control is enforced before anything reaches the model.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A 2-million-token corpus is chunked at 500 tokens with a 50-token overlap. About how many chunks result?</li>
+      <li><span class="lvl e">warm-up</span>Each of 10 test queries has exactly one relevant chunk. In 8 of them it appears in the top 5 results. What is recall@5?</li>
+      <li><span class="lvl m">core</span>Keyword search ranks d1, d2, d3 and vector search ranks d3, d1, d4. Compute the RRF scores with \( k = 60 \) and give the fused order.</li>
+      <li><span class="lvl m">core</span>For four queries, the first relevant result appears at ranks 1, 3 and 2, and not at all for the fourth. Compute the mean reciprocal rank.</li>
+      <li><span class="lvl m">core</span>How much memory do 5 million 768-dimensional embeddings need in <code>float32</code>, <code>int8</code> and binary form?</li>
+      <li><span class="lvl h">challenge</span>Design retrieval for a multi-tenant SaaS help assistant: each customer has private documents, documents change daily, and some questions mention exact error codes. Cover storage, indexing, access control, freshness, hybrid search and evaluation.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Stride \( 500 - 50 = 450 \); chunks \( \approx (2{,}000{,}000 - 500)/450 + 1 \approx 4{,}444 \).</p>
+      <p><b>2.</b> 0.8. The two misses are the cases to read first: was the chunk badly split, the vocabulary different, or the query ambiguous?</p>
+      <p><b>3.</b> d1: \( 1/61 + 1/62 \approx 0.03252 \); d3: \( 1/63 + 1/61 \approx 0.03227 \); d2: \( 1/62 \approx 0.01613 \); d4: \( 1/63 \approx 0.01587 \). Fused order: d1, d3, d2, d4. Documents found by both retrievers rise to the top.</p>
+      <p><b>4.</b> \( (1 + 1/3 + 1/2 + 0)/4 \approx 0.458 \).</p>
+      <p><b>5.</b> float32: \( 5\times10^6 \times 768 \times 4 \approx 15.4 \) GB; int8: 3.84 GB; binary (1 bit per dimension): 480 MB.</p>
+      <p><b>6.</b> One strong design: a shared Postgres + pgvector store (or a vector database with namespaces), every chunk tagged with <code>tenant_id</code> and document ACL groups, and the filter applied in every query from the authenticated session, never from the prompt; large tenants get their own partition or index. Ingestion is event-driven (Phase 13): a document change publishes an event, a consumer re-chunks and upserts that document's chunks idempotently, and a content hash skips unchanged ones. Hybrid search (BM25 for error codes, vectors for meaning) fused with RRF, then a re-ranker over the top 50. Contextual retrieval for chunks that are ambiguous in isolation. Evaluation: a golden set per major tenant or domain, with recall@k for retrieval and faithfulness for answers (Phase 12), plus a test that no query ever returns another tenant's chunk.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</span><span class="rl-meta">Lewis et al. · NeurIPS, 2020</span><span class="rl-why">The paper that named RAG.</span></li>
+    <li><span class="rl-title">The Probabilistic Relevance Framework: BM25 and Beyond</span><span class="rl-meta">Robertson &amp; Zaragoza · Foundations and Trends in IR, 2009</span><span class="rl-why">Where BM25's formula comes from, by its authors.</span></li>
+    <li><span class="rl-title">Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs</span><span class="rl-meta">Malkov &amp; Yashunin · IEEE TPAMI, 2018</span><span class="rl-why">The HNSW paper.</span></li>
+    <li><span class="rl-title">Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods</span><span class="rl-meta">Cormack, Clarke &amp; Büttcher · SIGIR, 2009</span><span class="rl-why">The two-page paper behind RRF.</span></li>
+    <li><span class="rl-title">Introducing Contextual Retrieval</span><span class="rl-meta">Anthropic · 2024</span><span class="rl-why">The experiments and cost analysis behind contextual embeddings and contextual BM25.</span></li>
+    <li><span class="rl-title">From Local to Global: A Graph RAG Approach to Query-Focused Summarization</span><span class="rl-meta">Edge et al. · Microsoft Research, 2024</span><span class="rl-why">The GraphRAG paper: local and global search over community summaries.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The most-used pattern in applied LLM engineering.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Embedding model">Text → fixed-length vector; trained contrastively so matching texts are close.</div>
+    <div class="flash" data-front="Cosine vs dot vs L2">Angle · angle+length · distance. With normalized vectors they rank identically.</div>
+    <div class="flash" data-front="Bi-encoder">Embeds query and documents separately. Fast, indexable, coarse. Used for retrieval.</div>
+    <div class="flash" data-front="Cross-encoder">Reads query + document together. Accurate, slow. Used for re-ranking the top-N.</div>
+    <div class="flash" data-front="ANN">Approximate nearest neighbor: trade a little recall for huge speed.</div>
+    <div class="flash" data-front="IVF">Cluster vectors; search only the nprobe closest clusters.</div>
+    <div class="flash" data-front="HNSW">Layered proximity graph; greedy hops from coarse to fine. Fast with high recall.</div>
+    <div class="flash" data-front="pgvector">Postgres extension: vector column, &lt;=&gt; cosine distance, HNSW/IVFFlat indexes.</div>
+    <div class="flash" data-front="RAG pipeline">Ingest → chunk → embed → store | embed query → retrieve → (re-rank) → augment → generate.</div>
+    <div class="flash" data-front="Chunk size trade-off">Too small: lacks context. Too big: blurry embedding, wasted tokens. Start at ~200–800 tokens with overlap.</div>
+    <div class="flash" data-front="Hybrid + RRF">Combine BM25 and vector results via Σ 1/(k + rank). Robust to incomparable scores.</div>
+    <div class="flash" data-front="HyDE">Embed a hypothetical answer instead of the short question.</div>
+    <div class="flash" data-front="GraphRAG">Entity/relationship graph + community summaries for connect-the-dots questions.</div>
+    <div class="flash" data-front="RAG vs fine-tune">RAG adds knowledge (fresh, citeable, permissioned); fine-tuning changes behavior and style.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Build the minimal RAG above over 50 of your own documents (READMEs, runbooks). Print the retrieved chunks with every answer.</li>
+      <li>Run Postgres with pgvector in Docker, store the embeddings, and query with <code>ORDER BY embedding &lt;=&gt; $1</code>.</li>
+      <li>Write 20 test questions with known source documents; measure recall@5. Then try different chunk sizes and a re-ranker, and measure again.</li>
+      <li>Add BM25 (e.g. <code>rank_bm25</code>) and fuse with RRF. Does recall improve for questions with IDs or error codes?</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 9, LLM Frameworks &amp; App Building</span><p>You've hand-built the core pieces. Phase 9 introduces the frameworks that package them: LangChain, LlamaIndex, LangGraph, and for your Java stack, <strong>Spring AI</strong> and <strong>LangChain4j</strong>, plus tool calling so the model can query databases and APIs itself.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-08.js"></script>
+</body>
+</html>

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glossary — The One Guide</title>
+<meta name="description" content="Every term in The One Guide, from accuracy to zero-shot, defined in plain language with a link to the section where it is taught.">
+<link rel="stylesheet" href="assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="assets/css/theme.css">
+<script src="assets/js/core.js"></script>
+</head>
+<body data-root=".">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Reference · The Index of Middle-earth</span>
+      <h1>The <span class="accent">Glossary</span></h1>
+      <p class="lede">Every term used in the course, defined in a sentence or two, with a link to the section that teaches it properly. Search by name or by anything in the definition: try <em>cache</em>, <em>overfitting</em> or <em>Kafka</em>.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">📖 <b id="gl-count">0</b> terms</span>
+        <span class="meta-chip">🔗 Linked to all <b>14</b> phases</span>
+        <span class="meta-chip">⌨️ Press <b>/</b> to search</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="layout" style="display: block;">
+  <main class="content" style="max-width: 920px;">
+    <section class="gloss-wrap">
+      <div class="gloss-tools">
+        <input id="gl-search" class="gloss-search" type="search" placeholder="Search terms and definitions…" aria-label="Search the glossary" autocomplete="off">
+        <nav class="gloss-letters" id="gl-letters" aria-label="Jump to letter"></nav>
+      </div>
+      <div id="gl-list"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  // [term, definition, phase, anchor]
+  var T = [
+    ["Accuracy", "The share of predictions that are correct. Misleading when classes are imbalanced: always predicting \"not fraud\" can score 99%.", 1, "clf-metrics"],
+    ["Activation function", "The non-linear function applied to a neuron's weighted sum (ReLU, GELU, sigmoid, tanh). Without it, any stack of layers collapses into a single linear map.", 3, "activations"],
+    ["Adam / AdamW", "An optimizer that adapts each parameter's step size using running averages of its gradients and squared gradients. AdamW applies weight decay separately from the gradient update; it is the default for transformers.", 3, "optimizers"],
+    ["Adapter", "A small trainable module inserted into a frozen pre-trained network; the original parameter-efficient fine-tuning method.", 11, "peft"],
+    ["Advisor (Spring AI)", "An interceptor around a ChatClient call that can modify the request and response: adding memory, retrieved documents, logging or safety checks.", 9, "spring-ai"],
+    ["Agent", "A system in which a model runs in a loop: it chooses actions (tool calls), observes results and decides what to do next until the goal is met or a limit is reached.", 10, "when-agents"],
+    ["Agentic RAG", "Retrieval exposed as a tool that the model may call zero or more times with queries of its own choosing, instead of one fixed retrieval before generation.", 8, "advanced"],
+    ["AI gateway", "A central proxy in front of all model providers that handles authentication, routing, rate limits, caching, fallbacks and logging for every LLM call in an organization.", 13, "k8s-gpu"],
+    ["ANN (approximate nearest neighbor)", "Index structures (IVF, HNSW, product quantization) that find vectors close to a query in milliseconds by accepting a small loss of recall.", 8, "ann"],
+    ["Anomaly detection", "Finding observations that differ markedly from the rest, for example with Isolation Forest or distance-based methods; often unsupervised.", 2, "anomaly"],
+    ["Attention", "A mechanism that computes a weighted average of value vectors, with weights given by the softmax of query–key similarities. The core operation of the transformer.", 5, "sdpa"],
+    ["Attention (seq2seq)", "The original form of attention: a decoder computes a fresh weighted average of all encoder states at each output step, removing the single-vector bottleneck.", 4, "seq2seq"],
+    ["AUC (ROC-AUC)", "The area under the ROC curve: the probability that a randomly chosen positive example is scored higher than a randomly chosen negative one.", 1, "threshold"],
+    ["Autoencoder / VAE", "A network trained to reconstruct its input through a narrow bottleneck. A variational autoencoder makes the bottleneck a probability distribution, so new samples can be generated.", 3, "autoencoders"],
+    ["Autoregressive generation", "Producing output one token at a time, each conditioned on everything generated so far. How GPT-style models write text.", 5, "loop"],
+    ["Backpropagation", "The chain rule applied backward through a network's computation graph to compute the gradient of the loss with respect to every parameter.", 3, "backprop"],
+    ["Bag of Words", "Representing a document by its word counts, ignoring order.", 4, "bow"],
+    ["Bagging", "Training many models on bootstrap samples of the data and averaging their predictions, which reduces variance. Random forests are bagged trees.", 2, "bagging"],
+    ["Batch API", "An asynchronous API for non-interactive work: submit many requests, receive results later, at a discount (50% on the Claude API).", 7, "tokens-cost"],
+    ["Batch, mini-batch", "The set of examples used for one gradient step. Mini-batch gradient descent balances noisy single-example steps against slow full-dataset steps.", 1, "batches"],
+    ["Batch normalization", "Normalizing each layer's activations using statistics of the current mini-batch, which stabilizes and speeds up training of deep networks.", 3, "gradients"],
+    ["Bayes' rule", "P(A | B) = P(B | A) P(A) / P(B): how to update a belief after seeing evidence. Explains why rare conditions produce many false positives.", 0, "probability"],
+    ["BERT", "An encoder-only transformer trained to predict masked words using context from both sides; used for classification and embeddings rather than generation.", 5, "confusions"],
+    ["Bias (statistical)", "Systematic error from a model that is too simple for the pattern in the data; leads to underfitting.", 1, "bias-variance"],
+    ["Bias–variance tradeoff", "Expected error decomposes into bias, variance and irreducible noise. More flexible models reduce bias but increase variance.", 1, "bias-variance"],
+    ["Bi-encoder", "An embedding model that encodes queries and documents independently, so document vectors can be precomputed and indexed. Fast but coarser than a cross-encoder.", 8, "emb-models"],
+    ["BM25", "The standard keyword ranking function: sums, over query terms, IDF times a term-frequency component that saturates and is normalized for document length.", 8, "semantic-vs-keyword"],
+    ["BPE (Byte-Pair Encoding)", "A subword tokenizer built by repeatedly merging the most frequent adjacent pair of symbols in a corpus.", 4, "bpe"],
+    ["Broadcasting", "NumPy's rule for combining arrays of different shapes by aligning trailing dimensions and stretching size-1 axes, without copying data.", 0, "np-broadcasting"],
+    ["Canary release", "Sending a small share of production traffic to a new version and comparing its metrics with the current version before rolling out further.", 13, "cicd"],
+    ["Catastrophic forgetting", "When fine-tuning on a new task degrades abilities the model had before, including safety behavior.", 11, "training"],
+    ["Causal mask", "A mask that prevents each position from attending to later positions, so a decoder can only use the past when predicting the next token.", 5, "masking"],
+    ["Chain-of-thought", "Having a model write out intermediate reasoning before its answer; improves multi-step problems. Built into reasoning models.", 7, "fewshot"],
+    ["Chat template", "The format, with special tokens, that turns a list of chat messages into the single token sequence a model is trained on. Training and serving must use the same one.", 6, "sft"],
+    ["Chinchilla scaling", "The finding that compute-optimal training uses roughly 20 tokens per parameter, so model size and data should grow together.", 6, "scaling"],
+    ["Chunking", "Splitting documents into pieces small enough to embed and retrieve precisely but large enough to carry meaning.", 8, "chunking"],
+    ["Circuit breaker", "A resilience pattern that stops calling a failing dependency after too many failures, fails fast for a cool-down period, then probes with trial calls.", 13, "resilience"],
+    ["Classification", "Supervised learning that predicts a category (spam or not, ticket type).", 1, "ml-types"],
+    ["Clustering", "Unsupervised grouping of similar examples, for example with k-means, hierarchical clustering or DBSCAN.", 2, "kmeans"],
+    ["CNN (convolutional neural network)", "A network that applies small learned filters across an image (or sequence), sharing weights across positions; the classic architecture for vision.", 3, "convolution"],
+    ["Cohen's kappa", "Agreement between two raters corrected for the agreement expected by chance; used to check an LLM judge against human labels.", 12, "judge"],
+    ["Compaction", "Summarizing earlier parts of a long conversation or agent run so the work can continue within the context window.", 10, "context-engineering"],
+    ["Computer use", "An agent operating a graphical interface from screenshots, issuing mouse and keyboard actions; for systems without an API.", 10, "hitl"],
+    ["Concept drift", "A change in the relationship between inputs and correct outputs over time, so a model decays even when inputs look the same.", 13, "mlops"],
+    ["Confusion matrix", "A table of true positives, false positives, false negatives and true negatives, from which precision, recall and accuracy follow.", 1, "clf-metrics"],
+    ["Constitutional AI / RLAIF", "Aligning a model using AI feedback guided by a written set of principles, reducing reliance on human preference labels.", 6, "rlaif-dpo"],
+    ["Context engineering", "Deciding what goes into a model's context at each step (instructions, tools, retrieved data, memory, history) and what is left out.", 10, "context-engineering"],
+    ["Context precision / recall", "RAG retrieval metrics: whether retrieved chunks are relevant and ranked high, and whether they contain everything needed for the reference answer.", 12, "tools"],
+    ["Context window", "The maximum number of tokens a model can attend over in one request, including the prompt and the output.", 5, "context-window"],
+    ["Contextual embedding", "A word vector that depends on the surrounding sentence, so \"bank\" gets different vectors near \"river\" and near \"loan\".", 4, "contextual"],
+    ["Contextual retrieval", "Prepending a short, model-generated description of each chunk's place in its document before embedding and keyword indexing.", 8, "advanced"],
+    ["Continuous batching", "An LLM serving technique that adds and removes requests from the running batch at every decoding step, keeping the GPU busy.", 13, "batching"],
+    ["Contrastive learning (InfoNCE)", "Training embeddings by pulling matching pairs together and pushing non-matching ones apart, with a softmax over a batch of candidates.", 8, "emb-models"],
+    ["Cosine similarity", "The cosine of the angle between two vectors: their dot product divided by the product of their lengths. The usual similarity for text embeddings.", 0, "vectors"],
+    ["Cross-attention", "Attention in which queries come from one sequence (the decoder) and keys and values from another (the encoder output).", 5, "masking"],
+    ["Cross-encoder (re-ranker)", "A model that reads the query and a candidate document together and outputs a relevance score; more accurate than a bi-encoder but too slow for whole-corpus search.", 8, "advanced"],
+    ["Cross-entropy", "The loss −log p(correct class), averaged over examples; the standard loss for classification and for language modeling.", 1, "cross-entropy"],
+    ["Cross-validation (k-fold)", "Splitting data into k folds, training k times with each fold held out once, and averaging the scores for a more reliable estimate.", 1, "cross-validation"],
+    ["Curse of dimensionality", "In high dimensions distances concentrate (near and far points become almost equally distant), defeating exact nearest-neighbor indexes.", 8, "ann"],
+    ["Data drift", "A change in the distribution of a model's inputs over time, measured for example with the Population Stability Index.", 13, "mlops"],
+    ["Data leakage", "Information in training that won't be available at prediction time, or test information influencing training; produces scores that collapse in production.", 1, "leakage"],
+    ["DataFrame", "Pandas' labeled two-dimensional table, with SQL-like operations such as filtering, joining and grouping.", 0, "pandas"],
+    ["DBSCAN", "A density-based clustering algorithm that finds clusters of arbitrary shape and marks isolated points as noise.", 2, "dbscan"],
+    ["Dead-letter topic", "A Kafka topic where messages that repeatedly fail processing are sent, so they don't block the partition and can be inspected later.", 13, "pipelines"],
+    ["Decision tree", "A model that predicts by asking a sequence of feature questions, choosing each split to reduce impurity most.", 2, "trees"],
+    ["Decoder-only transformer", "A transformer with causal self-attention that generates text left to right; the GPT architecture used by most LLMs.", 5, "big-picture"],
+    ["Demographic parity", "A fairness criterion requiring equal positive-prediction rates across groups.", 12, "responsible"],
+    ["Diffusion model", "A generative model trained to remove noise step by step; generation starts from pure noise and denoises it into an image.", 3, "diffusion"],
+    ["Distillation", "Training a smaller model to imitate a larger one's outputs, keeping much of the quality at a fraction of the cost.", 6, "distillation"],
+    ["DoRA", "A LoRA variant that separates each weight into magnitude and direction and adapts the direction with low-rank updates.", 11, "lora-math"],
+    ["Dot product", "The sum of element-wise products of two vectors; large when they point the same way. Used everywhere from linear models to attention.", 0, "vectors"],
+    ["DPO (Direct Preference Optimization)", "Preference tuning directly from chosen/rejected pairs with a classification-style loss, without training a separate reward model or running RL.", 6, "rlaif-dpo"],
+    ["Dropout", "Randomly zeroing activations during training so the network can't rely on any single unit; a regularizer.", 3, "dl-regularization"],
+    ["DSPy", "A framework that treats prompts as programs and optimizes prompts and examples automatically against a metric.", 9, "others"],
+    ["Effort (API parameter)", "A setting that controls how much thinking and how many tokens a model spends on a response, trading quality against latency and cost.", 7, "anatomy"],
+    ["Embedding", "A dense vector that represents a token, word, sentence or document so that similar meanings are close together.", 4, "word2vec"],
+    ["Encoder–decoder (seq2seq)", "An architecture in which an encoder reads the input and a decoder generates a different output sequence (translation, summarization). T5 is a transformer example.", 4, "seq2seq"],
+    ["Ensemble", "Combining several models' predictions; bagging reduces variance, boosting reduces bias.", 2, "bagging"],
+    ["Epoch", "One full pass over the training data.", 1, "batches"],
+    ["Equal opportunity", "A fairness criterion requiring equal true-positive rates across groups among those who truly qualify.", 12, "responsible"],
+    ["Eval (evaluation)", "A repeatable test of an LLM application's quality on a fixed dataset with graders, used to compare prompts and models and to gate releases.", 12, "why-different"],
+    ["Exposure bias", "The mismatch between training on correct previous tokens (teacher forcing) and generating from the model's own predictions at inference.", 4, "seq2seq"],
+    ["F1 score", "The harmonic mean of precision and recall.", 1, "clf-metrics"],
+    ["Faithfulness", "The share of an answer's claims that are supported by the retrieved context; measures grounding, not truth.", 12, "tools"],
+    ["Feature engineering", "Turning raw data into informative model inputs: ratios, aggregates, cyclical time encodings, text features.", 1, "feature-eng"],
+    ["Feed-forward network (FFN)", "The per-position two-layer MLP in each transformer block; holds about two-thirds of a model's parameters.", 5, "ffn"],
+    ["Few-shot prompting", "Including a few input–output examples in the prompt so the model infers the task and format.", 7, "fewshot"],
+    ["Fine-tuning", "Continuing to train a pre-trained model on a smaller, task-specific dataset to change its behavior, format or skills.", 11, "ft-kinds"],
+    ["FlashAttention", "An exact attention algorithm that avoids writing the full attention matrix to GPU memory, making long contexts faster and lighter.", 5, "counting"],
+    ["GAN", "Generative adversarial network: a generator and a discriminator trained against each other.", 3, "gan"],
+    ["Generator (Python)", "A function using yield that produces values lazily, one at a time, keeping memory constant for large data.", 0, "py-iterators"],
+    ["Gini impurity", "1 − Σ p², the chance of mislabeling a random example in a node; decision trees choose splits that reduce it.", 2, "trees"],
+    ["Golden set", "A curated, versioned evaluation dataset of realistic inputs with expected outcomes, sliced by scenario.", 12, "golden"],
+    ["Gradient", "The vector of partial derivatives of a function; points in the direction of steepest increase.", 0, "derivatives"],
+    ["Gradient boosting / XGBoost", "Building an ensemble sequentially, each new tree fitting the errors of the current ensemble. The strongest default for tabular data.", 2, "boosting"],
+    ["Gradient descent", "Minimizing a loss by repeatedly stepping parameters against the gradient, scaled by the learning rate.", 1, "loss"],
+    ["GraphRAG", "Building a knowledge graph of entities and relationships from documents, clustering it into communities and summarizing them, to answer multi-hop and corpus-wide questions.", 8, "advanced"],
+    ["Grouped-query attention (GQA)", "Sharing each key/value head across several query heads, shrinking the KV cache with little quality loss.", 5, "context-window"],
+    ["Guardrails", "Checks around a model call (input filters, output validation, PII redaction, permission limits, human approval) that enforce safety and policy.", 12, "guardrails"],
+    ["Hallucination", "Fluent, confident output that is false or unsupported, a consequence of generating plausible text rather than retrieving facts.", 6, "hallucination"],
+    ["Hard negative", "A training example that looks relevant but isn't; the most informative kind of negative for embedding and re-ranker training.", 8, "emb-models"],
+    ["HNSW", "Hierarchical Navigable Small World: a layered proximity graph searched greedily; the most widely used ANN index.", 8, "ann"],
+    ["Human-in-the-loop", "Requiring a person to approve, edit or reject an AI system's consequential actions before they take effect.", 10, "hitl"],
+    ["Hybrid search", "Running keyword (BM25) and vector search together and fusing the rankings, usually with Reciprocal Rank Fusion.", 8, "advanced"],
+    ["HyDE", "Hypothetical Document Embeddings: generate a plausible answer, embed it and search with that vector instead of the short question.", 8, "advanced"],
+    ["Hyperparameter", "A setting chosen before training (learning rate, depth, regularization strength), tuned on the validation set.", 1, "hyperparams"],
+    ["IDF (inverse document frequency)", "log(N / df): a term's weight grows as fewer documents contain it.", 4, "tfidf"],
+    ["In-context learning", "A model picking up a task from instructions and examples in its prompt, with no weight updates.", 7, "fewshot"],
+    ["Indirect prompt injection", "Instructions hidden in content the model reads (web pages, emails, documents, tool results) that try to hijack its behavior.", 12, "defenses"],
+    ["Inference", "Using a trained model to make predictions; for LLMs, generating tokens.", 1, "ml-lifecycle"],
+    ["Instruction tuning (SFT)", "Supervised fine-tuning on (instruction, response) demonstrations, turning a pre-trained text predictor into an assistant.", 6, "sft"],
+    ["Isolation Forest", "An anomaly detector that isolates points with random splits; anomalies need fewer splits.", 2, "anomaly"],
+    ["IVF index", "Inverted-file ANN index: cluster vectors and search only the clusters nearest the query.", 8, "ann"],
+    ["k-means", "Clustering by alternately assigning points to the nearest centroid and moving centroids to the mean of their points.", 2, "kmeans"],
+    ["k-nearest neighbors", "Predicting from the labels of the k most similar training examples; a \"lazy\" learner with no training phase.", 2, "knn"],
+    ["Kafka partition / consumer group", "A topic is split into partitions; within a consumer group each partition is read by at most one consumer, which caps parallelism and preserves per-key order.", 13, "pipelines"],
+    ["KEDA", "Kubernetes Event-Driven Autoscaling: scales deployments from external metrics such as queue length or consumer lag.", 13, "k8s-gpu"],
+    ["Kernel trick", "Computing inner products in a high-dimensional feature space implicitly, letting SVMs learn non-linear boundaries.", 2, "svm"],
+    ["KV cache", "Stored keys and values of previous tokens, so each new token's attention doesn't recompute them; its memory grows with context length.", 5, "context-window"],
+    ["L1 / L2 regularization", "Penalties on weight size: L1 (sum of absolute values) drives some weights to zero; L2 (sum of squares, weight decay) shrinks all of them.", 1, "regularization"],
+    ["LangChain / LCEL", "A Python and JavaScript framework of LLM components sharing a Runnable interface, composed with the pipe operator.", 9, "langchain"],
+    ["LangChain4j", "A Java library for LLM applications whose AI Services generate implementations of annotated interfaces.", 9, "langchain4j"],
+    ["LangGraph", "A framework for LLM workflows and agents as explicit state graphs, with checkpoints and human-in-the-loop interrupts.", 9, "langgraph"],
+    ["Language model", "A model that assigns probabilities to sequences, usually by predicting the next token from the previous ones.", 4, "ngram"],
+    ["LayerNorm / RMSNorm", "Normalizing each token's vector across its features; RMSNorm is a cheaper variant used in many modern LLMs.", 5, "residual-norm"],
+    ["Learning rate", "The step size of gradient descent; too large diverges, too small crawls.", 0, "derivatives"],
+    ["Lethal trifecta", "The combination of access to private data, exposure to untrusted content and a way to communicate externally, which makes prompt injection exploitable.", 10, "hitl"],
+    ["LLM-as-a-judge", "Using a model with a rubric to grade outputs that code can't check; must be validated against human labels.", 12, "judge"],
+    ["LlamaIndex", "A framework focused on connecting LLMs to data: loaders, indexes, retrievers and query engines.", 9, "llamaindex"],
+    ["Logistic regression", "A linear model passed through a sigmoid to output a probability; the baseline classifier.", 2, "logistic"],
+    ["LoRA", "Low-Rank Adaptation: freeze the weights and learn a low-rank update BA beside each chosen matrix, training well under 1% of the parameters.", 11, "lora-math"],
+    ["Loss function", "The number training minimizes, measuring how wrong predictions are (MSE, cross-entropy).", 1, "loss"],
+    ["LSTM", "A recurrent network with gates that control what to remember and forget, easing the vanishing gradient problem.", 3, "lstm"],
+    ["MAE / MSE / RMSE", "Regression errors: mean absolute error, mean squared error and its square root. Squaring punishes large errors more.", 1, "loss"],
+    ["Matryoshka embeddings", "Embeddings trained so that their first dimensions alone remain useful, allowing truncation to save storage.", 8, "emb-models"],
+    ["Maximum likelihood", "Choosing parameters that make the observed data most probable; cross-entropy training is maximum likelihood.", 0, "probability"],
+    ["MCP (Model Context Protocol)", "An open protocol through which applications expose tools, resources and prompts to AI clients over JSON-RPC.", 10, "mcp-arch"],
+    ["McNemar's test", "A significance test for two classifiers evaluated on the same cases, using only the cases where they disagree.", 12, "variance"],
+    ["Memory (chat / agent)", "How an application carries information across turns or sessions: message windows, summaries, retrieval-based memory or files.", 10, "memory-types"],
+    ["Mixture of Experts (MoE)", "Layers containing many expert FFNs of which a router activates only a few per token: large capacity, smaller compute per token.", 6, "moe"],
+    ["MLflow / model registry", "Tools for tracking training runs and for versioning models with aliases (such as \"champion\") that deployments refer to.", 13, "mlops"],
+    ["Model routing", "Sending each request to the cheapest model that handles it well, by rules or a classifier.", 13, "routing"],
+    ["MRR (mean reciprocal rank)", "The average of 1 / rank of the first relevant result across queries.", 8, "augment"],
+    ["Multi-head attention", "Several attention operations in parallel, each with its own projections, letting the model track different relationships at once.", 5, "multihead"],
+    ["Naive Bayes", "A classifier applying Bayes' rule with the simplifying assumption that features are independent given the class.", 2, "naive-bayes"],
+    ["nDCG", "Normalized discounted cumulative gain: a ranking metric that rewards relevant results near the top, with graded relevance.", 8, "augment"],
+    ["Negative sampling", "Training Word2Vec by contrasting a true context word with a few random words instead of a full softmax over the vocabulary.", 4, "word2vec"],
+    ["N-gram model", "A language model predicting the next word from the previous n − 1 words using counts.", 4, "ngram"],
+    ["NF4", "4-bit NormalFloat: a data type whose levels suit normally distributed weights; used by QLoRA.", 11, "qlora"],
+    ["Next-token prediction", "The self-supervised training objective of language models: predict each token from those before it.", 4, "neural-lm"],
+    ["One-hot encoding", "Representing a category as a vector with a single 1 in that category's position.", 1, "encoding"],
+    ["OpenTelemetry (GenAI conventions)", "The open standard for traces and metrics, including standard attribute names for model calls such as gen_ai.usage.input_tokens.", 13, "otel"],
+    ["Overfitting", "Fitting the training data's noise, so performance on new data is much worse than on training data.", 1, "bias-variance"],
+    ["OWASP Top 10 for LLMs", "The standard list of security risks for LLM applications, from prompt injection to unbounded consumption.", 12, "responsible"],
+    ["PagedAttention", "Storing the KV cache in fixed-size blocks like virtual memory pages, reducing fragmentation; the core idea of vLLM.", 13, "batching"],
+    ["Pandas", "Python's library for tabular data built around the DataFrame.", 0, "pandas"],
+    ["pass@k / pass^k", "pass@k: at least one of k attempts succeeds; pass^k: all k attempts succeed. The second measures consistency.", 10, "multi"],
+    ["PCA", "Principal component analysis: projecting data onto the directions of greatest variance to reduce dimensions.", 2, "pca"],
+    ["PEFT", "Parameter-efficient fine-tuning: training a small number of new or selected parameters while freezing the rest.", 11, "peft"],
+    ["Perplexity", "The exponential of the average negative log-likelihood per token; roughly how many tokens the model is choosing between.", 4, "perplexity"],
+    ["pgvector", "A PostgreSQL extension adding a vector type, distance operators and IVF/HNSW indexes.", 8, "vdb-options"],
+    ["Pipeline (scikit-learn)", "A chain of preprocessing steps and a model fitted together, so preprocessing is learned only from training folds.", 1, "pipelines"],
+    ["Positional encoding / RoPE", "Information about token order added to the model; rotary position embeddings rotate queries and keys by position-dependent angles.", 5, "positional"],
+    ["Precision / recall", "Precision: of the items flagged, the share that are correct. Recall: of the true items, the share that were flagged.", 1, "clf-metrics"],
+    ["Pre-training", "Training a model from scratch on a very large corpus with next-token prediction.", 6, "pt-data"],
+    ["Product quantization", "Compressing vectors by splitting them into sub-vectors and storing each as the ID of its nearest centroid.", 8, "ann"],
+    ["Prompt caching", "Reusing the processed prefix of a prompt across requests, billed at a fraction of the input price and with lower latency.", 7, "tokens-cost"],
+    ["Prompt engineering", "Writing instructions, context and examples so that a model reliably does what you need.", 7, "principles"],
+    ["Prompt injection", "Input crafted to override a model's instructions, either directly from the user or indirectly through content it reads.", 12, "defenses"],
+    ["PSI (Population Stability Index)", "Σ (a − e) ln(a / e) over bins: a drift statistic comparing current and baseline distributions.", 13, "mlops"],
+    ["Pydantic", "A Python library for data classes with runtime validation; used for structured outputs and settings.", 0, "py-types"],
+    ["QLoRA", "LoRA training on a base model stored in 4-bit NF4, fitting large-model fine-tuning on one GPU.", 11, "qlora"],
+    ["Quantization", "Storing weights (and sometimes activations) with fewer bits, such as 8 or 4, to save memory and bandwidth.", 6, "quantization"],
+    ["Query, key, value", "Three projections of each token: the query asks what to look for, keys are matched against it, and values are what gets averaged.", 5, "qkv"],
+    ["Query rewriting", "Turning a vague or conversational question into a standalone search query before retrieval.", 8, "advanced"],
+    ["RAG (retrieval-augmented generation)", "Retrieving relevant documents and including them in the prompt so the model answers from current, private and citable sources.", 8, "pipeline"],
+    ["Random forest", "Many decision trees trained on bootstrap samples with random feature subsets at each split, averaged.", 2, "bagging"],
+    ["Rate limiting / token bucket", "Capping usage per user or tenant; a token bucket allows bursts up to its capacity and refills at a steady rate.", 13, "resilience"],
+    ["ReAct", "An agent pattern alternating reasoning (thought), action (tool call) and observation (result).", 10, "react"],
+    ["Reasoning model", "A model trained, often with reinforcement learning, to think at length before answering, spending more compute at inference.", 6, "reasoning"],
+    ["Recall@k", "The share of relevant items that appear in the top k results; the main quality measure for ANN search and retrieval.", 8, "ann"],
+    ["Reciprocal Rank Fusion (RRF)", "Merging ranked lists by summing 1 / (k + rank) for each item, which works even when the original scores aren't comparable.", 8, "advanced"],
+    ["Regression", "Supervised learning that predicts a number.", 1, "ml-types"],
+    ["Regularization", "Any technique that discourages overfitting: weight penalties, dropout, early stopping, data augmentation.", 1, "regularization"],
+    ["Reinforcement learning", "Learning a policy from rewards obtained by acting in an environment, by trial and error.", 2, "mdp"],
+    ["ReLU / GELU", "Activation functions: ReLU is max(0, x); GELU is a smooth variant used in transformers.", 3, "activations"],
+    ["Re-ranking", "Re-scoring the top retrieved candidates with a slower, more accurate model (usually a cross-encoder).", 8, "advanced"],
+    ["Residual connection / stream", "Adding a layer's input to its output (x + f(x)). In transformers, the residual stream is the running vector each block reads from and writes to.", 5, "residual-norm"],
+    ["Reward model", "A model trained on human preference pairs to score responses, used as the reward signal in RLHF.", 6, "rlhf"],
+    ["RLHF", "Reinforcement learning from human feedback: optimize a model against a reward model trained on human preferences, with a KL penalty to stay close to the original.", 6, "rlhf"],
+    ["RNN", "A recurrent neural network that processes a sequence one step at a time, carrying a hidden state.", 3, "rnn-basic"],
+    ["Scaling laws", "Empirical power laws relating a model's loss to its parameters, training data and compute.", 6, "scaling"],
+    ["Self-attention", "Attention in which every position of a sequence attends to positions of the same sequence.", 5, "attn-intuition"],
+    ["Self-supervised learning", "Learning from labels derived from the data itself, such as the next word; how LLMs are pre-trained.", 1, "ml-types"],
+    ["Semantic cache", "Returning a stored answer when a new question's embedding is very similar to a past one; saves cost but risks wrong answers.", 13, "caching"],
+    ["Semantic search", "Retrieving by meaning with embeddings rather than by exact words.", 8, "semantic-vs-keyword"],
+    ["Seq2seq", "See encoder–decoder.", 4, "seq2seq"],
+    ["Sigmoid", "1 / (1 + e^−z): squashes any number into (0, 1), turning a score into a probability.", 2, "logistic"],
+    ["Softmax", "Turns a vector of scores into probabilities that sum to 1 by exponentiating and normalizing.", 0, "softmax"],
+    ["Spring AI", "Spring's framework for AI applications: ChatClient, advisors, structured output, vector stores, tools and MCP.", 9, "spring-ai"],
+    ["Stop reason", "Why a model stopped generating: end of turn, max tokens, a tool call, a stop sequence or a refusal. Always check it.", 7, "anatomy"],
+    ["Streaming (SSE)", "Receiving a response token by token as server-sent events, so users see text immediately.", 7, "streaming"],
+    ["Structured outputs", "Constraining a model's output to a JSON schema so it always parses.", 7, "structured"],
+    ["Supervised learning", "Learning a mapping from inputs to known labels.", 1, "ml-types"],
+    ["SVM (support vector machine)", "A classifier that finds the boundary with the widest margin between classes; the closest points are the support vectors.", 2, "svm"],
+    ["Synthetic data", "Training examples generated by a model, then filtered and reviewed; useful for rare cases and distillation.", 11, "dataset"],
+    ["System prompt", "Instructions that set a model's role, rules and context for a whole conversation.", 7, "anatomy"],
+    ["Teacher forcing", "Training a sequence model on the correct previous tokens rather than its own predictions.", 4, "seq2seq"],
+    ["Temperature", "Dividing scores by T before softmax: lower is sharper and more deterministic, higher is flatter and more varied.", 5, "decoding"],
+    ["Test set", "Data held out until the very end for one unbiased estimate of performance.", 1, "splits"],
+    ["TF-IDF", "Term frequency × inverse document frequency: weights words that are frequent in a document but rare overall.", 4, "tfidf"],
+    ["Token", "The unit of text a model reads and writes: a word, part of a word, a character or a byte sequence.", 4, "tok-levels"],
+    ["Tool calling (function calling)", "A model requesting that your code run a named function with JSON arguments; your code executes it and returns the result.", 9, "tool-flow"],
+    ["Top-p / top-k sampling", "Sampling only from the smallest set of tokens whose probabilities reach p, or from the k most likely tokens.", 5, "decoding"],
+    ["Transfer learning", "Reusing a model trained on one task as the starting point for another.", 3, "transfer"],
+    ["Transformer", "The architecture of modern LLMs: stacked blocks of self-attention and feed-forward layers with residual connections and normalization.", 5, "big-picture"],
+    ["TTFT / TPOT", "Time to first token and time per output token: the two latency numbers of LLM serving.", 13, "latency-metrics"],
+    ["Underfitting", "A model too simple to capture the pattern; poor on both training and validation data.", 1, "bias-variance"],
+    ["Unsupervised learning", "Finding structure in unlabeled data: clusters, components, anomalies.", 1, "ml-types"],
+    ["Validation set", "Data used to choose models, hyperparameters and checkpoints, kept separate from training and test data.", 1, "splits"],
+    ["Vanishing gradient", "Gradients shrinking toward zero as they flow back through many layers, so early layers stop learning.", 3, "gradients"],
+    ["Variance (statistical)", "Sensitivity of a model to the particular training sample; high variance means overfitting.", 1, "bias-variance"],
+    ["Vector database", "A store for embeddings with ANN indexes, metadata filtering and updates.", 8, "vdb-options"],
+    ["Virtual environment", "An isolated Python installation per project, so dependencies don't conflict.", 0, "py-envs"],
+    ["vLLM", "A high-throughput open-source LLM server using PagedAttention and continuous batching.", 13, "batching"],
+    ["Weight decay", "Shrinking weights a little at every step; equivalent to L2 regularization for plain gradient descent.", 1, "regularization"],
+    ["Word2Vec", "Learning word embeddings by predicting nearby words (skip-gram) or a word from its context (CBOW).", 4, "word2vec"],
+    ["Workflow (vs agent)", "A system where code defines the sequence of LLM calls; an agent lets the model choose the steps.", 10, "patterns"],
+    ["Zero-shot prompting", "Asking a model to perform a task from instructions alone, with no examples.", 7, "fewshot"]
+  ];
+
+  var files = {};
+  (window.OG ? OG.PHASES : []).forEach(function (p) { files[p.id] = p.file; });
+  T.sort(function (a, b) { return a[0].toLowerCase().localeCompare(b[0].toLowerCase()); });
+  document.getElementById("gl-count").textContent = T.length;
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function letterOf(t) { var c = t.charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : "#"; }
+
+  var listEl = document.getElementById("gl-list"), lettersEl = document.getElementById("gl-letters"), input = document.getElementById("gl-search");
+
+  function render(q) {
+    q = (q || "").trim().toLowerCase();
+    var groups = {}, order = [];
+    T.forEach(function (r) {
+      if (q && (r[0] + " " + r[1]).toLowerCase().indexOf(q) === -1) return;
+      var L = letterOf(r[0]);
+      if (!groups[L]) { groups[L] = []; order.push(L); }
+      groups[L].push(r);
+    });
+    var html = "";
+    order.forEach(function (L) {
+      html += '<div class="gloss-group" id="L-' + L + '"><h3>' + L + '</h3><dl class="gloss">';
+      groups[L].forEach(function (r) {
+        var href = "phases/" + (files[r[2]] || "") + (r[3] ? "#" + r[3] : "");
+        html += '<div><dt>' + esc(r[0]) + '<a class="gl-ph" href="' + href + '">Phase ' + r[2] + ' ›</a></dt><dd>' + esc(r[1]) + '</dd></div>';
+      });
+      html += "</dl></div>";
+    });
+    listEl.innerHTML = html || '<p class="gloss-empty">No terms match "' + esc(q) + '". Try a shorter word.</p>';
+    lettersEl.innerHTML = order.map(function (L) { return '<a href="#L-' + L + '">' + L + "</a>"; }).join("");
+  }
+
+  input.addEventListener("input", function () { render(input.value); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "/" && document.activeElement !== input) { e.preventDefault(); input.focus(); }
+  });
+  render("");
+})();
+</script>
+</body>
+</html>

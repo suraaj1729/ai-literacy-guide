@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 13 · LLMOps: Production &amp; Deployment — The One Guide</title>
+<meta name="description" content="Serving models with vLLM and managed APIs, Docker and Kubernetes with GPUs, Jenkins CI/CD with eval gates, observability with Datadog and OpenTelemetry, caching, routing, resilience, cost control, Kafka pipelines and MLOps basics.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="13">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 13 · Book V · Minas Tirith</span>
+      <h1>LLMOps: <span class="accent">Production &amp; Deployment</span></h1>
+      <p class="lede">This is where the journey comes home. Everything you know as a backend engineer (Docker, Kubernetes, Jenkins, Datadog, Kafka, SLOs, on-call) still applies to AI systems, with a handful of twists: requests are <strong>slow and expensive</strong>, latency is dominated by token generation, GPUs are scarce, providers rate-limit and go down, outputs drift without code changes, and the cost of a request depends on what the user typed. This phase shows how to serve, ship, observe, scale and pay for LLM applications without surprises.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>9</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🚀 Stack: <b>vLLM · K8s · Jenkins · Datadog · Kafka</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><polygon points="110,30 179,70 179,150 110,190 41,150 41,70" fill="none" stroke="rgba(var(--phase-rgb),.3)" stroke-width="10"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">13</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Choose between managed APIs and self-hosted serving (vLLM, Ollama) and estimate the break-even</li>
+      <li>Explain continuous batching, PagedAttention and the latency metrics TTFT and TPOT</li>
+      <li>Containerize an LLM app and deploy a GPU model server on Kubernetes</li>
+      <li>Build a Jenkins pipeline that versions prompts and blocks releases on eval regressions</li>
+      <li>Trace LLM calls with OpenTelemetry and Datadog LLM Observability; track tokens, latency and cost</li>
+      <li>Apply prompt caching, semantic caching, rate limits, retries, fallbacks and circuit breakers</li>
+      <li>Cut cost with model routing and batch processing</li>
+      <li>Design Kafka-driven ingestion pipelines and monitor data drift with PSI</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="serving">
+  <div class="section-head">
+    <span class="section-num">13.1</span>
+    <div><h2>Serving Models</h2><p>Rent intelligence by the token, or run your own GPUs?</p></div>
+  </div>
+
+  <p class="lead-p">There are two ways to put an LLM behind your application. <strong>Managed APIs</strong> (Anthropic, OpenAI and Google directly, or through cloud platforms such as AWS Bedrock, Google Vertex AI and Microsoft Foundry) give you frontier models with no infrastructure: you pay per token. <strong>Self-hosting</strong> means running open-weights models (Llama, Qwen, Mistral, Gemma, DeepSeek and others) on your own GPUs with an inference server. Most companies start with APIs and self-host selectively, for data-residency rules, very high steady volume, offline/edge use, or fine-tuned small models.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Option</th><th>What it is</th><th>Use it for</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Managed API</strong></td><td>Provider-hosted models via HTTPS + SDK</td><td>Frontier quality, zero ops, elastic scale. Cloud marketplaces add VPC integration, IAM and consolidated billing.</td></tr>
+      <tr><td><strong>vLLM</strong></td><td>High-throughput open-source inference server with an OpenAI-compatible HTTP API</td><td>Production self-hosting on GPUs; multi-LoRA serving (Phase 11)</td></tr>
+      <tr><td><strong>SGLang · TGI · TensorRT-LLM</strong></td><td>Other production servers (SGLang from LMSYS, Hugging Face's TGI, NVIDIA's TensorRT-LLM / Triton)</td><td>Alternatives with different performance and feature trade-offs. Check each project's current maintenance status before adopting.</td></tr>
+      <tr><td><strong>Ollama · llama.cpp</strong></td><td>Easy local runners for quantized (GGUF) models on laptops and CPUs; Ollama exposes a REST API on port 11434</td><td>Development, prototypes, offline and edge use. Not built for high-concurrency serving.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="latency-metrics">How LLM latency works</h3>
+  <p>Generation has two phases (Phase 5's KV cache). <strong>Prefill</strong> processes the whole prompt in parallel and produces the first token; <strong>decode</strong> then generates one token at a time, each step reading the entire model's weights from GPU memory. So decode is <strong>memory-bandwidth bound</strong>: a single request leaves most of the GPU's compute idle. That's why batching many requests together is the key to throughput.</p>
+  <div class="eq"><span class="eq-label">End-to-end latency of one request</span>
+    $$T_{\text{total}} \approx \underbrace{\text{TTFT}}_{\text{queue + prefill}} \;+\; (n_{\text{out}} - 1)\cdot \underbrace{\text{TPOT}}_{\text{time per output token}}$$
+    <dl class="eq-legend">
+      <dt>TTFT</dt><dd><strong>time to first token</strong>: queueing + prefill. Grows with prompt length. This is what users perceive as responsiveness when you stream (Phase 7).</dd>
+      <dt>TPOT</dt><dd>time per output token (also called inter-token latency): typically tens of milliseconds. Grows as the batch gets larger.</dd>
+      <dt>\( n_{\text{out}} \)</dt><dd>output tokens. Usually the biggest lever: 1,000 output tokens at 30 ms each is 30 seconds.</dd>
+    </dl>
+    <p class="eq-plain">Short outputs, streaming, and smaller/faster models do more for latency than almost anything else. Long prompts mostly hurt TTFT, and prompt caching reduces that.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The latency of one request, piece by piece</div><div class="w-body">
+    <p>A RAG request with a 3,000-token prompt produces a 400-token answer. Assume 0.2 s of queueing and network, prefill at 5,000 tokens/s, and 30 ms per output token during decode (illustrative but realistic orders of magnitude).</p>
+    <ol class="w-steps">
+      <li><strong>TTFT:</strong> \( 0.2 + 3{,}000/5{,}000 = 0.8 \) s.</li>
+      <li><strong>Decode:</strong> \( 399 \times 0.03 \approx 12.0 \) s.</li>
+      <li><strong>Total:</strong> about <strong>12.8 s</strong>, of which output generation is 94%.</li>
+      <li><strong>With streaming</strong>, the user starts reading after 0.8 s; without it, they stare at a spinner for 12.8 s.</li>
+      <li><strong>Halving the answer length</strong> to 200 tokens saves about 6 s; halving the prompt to 1,500 tokens saves only 0.3 s.</li>
+    </ol>
+    <div class="answer">For latency, output length dominates. Ask for concise answers, stream, and use smaller or faster models (or a faster serving mode) for latency-critical paths. Prompt length matters mainly for TTFT and cost, and prompt caching reduces both.</div>
+  </div></div>
+
+  <h4>Latency targets and "goodput"</h4>
+  <p>Serving is a trade-off between <strong>throughput</strong> (total tokens per second across all users, which determines cost) and <strong>latency</strong> (what each user experiences). Bigger batches raise throughput but slow every individual request's decode. Teams therefore define service-level objectives such as "p95 TTFT under 1 s and p95 time per output token under 50 ms", and measure <strong>goodput</strong>: the throughput achieved <em>while meeting</em> those objectives. A server tuned for maximum raw throughput can have excellent cost numbers and unusable latency.</p>
+
+  <h3 id="batching">Continuous batching &amp; PagedAttention</h3>
+  <p>Naive <strong>static batching</strong> groups requests and waits until the longest one finishes before starting the next batch, so short requests leave their slots idle. <strong>Continuous batching</strong> (also called in-flight batching) inserts a new request into the batch the moment any slot frees up, at the granularity of a single decode step. vLLM adds <strong>PagedAttention</strong>: the KV cache is stored in fixed-size blocks like virtual-memory pages instead of one contiguous buffer per request, which nearly eliminates memory fragmentation and lets far more requests fit on the GPU at once. The vLLM paper (Kwon et al., 2023) reported 2–4× higher throughput than earlier state-of-the-art systems at similar latency.</p>
+
+  <h4>Why decoding is limited by memory, not arithmetic</h4>
+  <p>To generate one token, the GPU must read every weight of the model from its memory (HBM) into the compute units, and it performs about two floating-point operations per parameter. With 16-bit weights, that is one FLOP per byte read. A modern GPU can do far more arithmetic than that per byte: an H100 offers roughly 989 TFLOP/s of dense bf16 compute but about 3.35 TB/s of memory bandwidth, a ratio of roughly 295 FLOPs per byte. At batch size 1, the compute units sit idle more than 99% of the time, waiting for weights to arrive.</p>
+  <div class="worked"><div class="w-head">The speed limit of a single request, and how batching lifts it</div><div class="w-body">
+    <p>An 8B-parameter model in bf16 (16 GB of weights) on one H100 (3.35 TB/s). Rough upper bounds, ignoring KV-cache reads and overheads.</p>
+    <ol class="w-steps">
+      <li><strong>One request:</strong> each decode step must stream 16 GB, which takes at least \( 16/3{,}350 \approx 4.8 \) ms, so at most about <strong>210 tokens/s</strong>, however fast the arithmetic is.</li>
+      <li><strong>A batch of 64:</strong> the same 16 GB read now serves 64 sequences, so the step takes about the same time and produces 64 tokens: up to about <strong>13,400 tokens/s</strong>. Throughput rose 64× for nearly the same cost per step.</li>
+      <li><strong>Where it stops:</strong> each request in the batch adds one FLOP per byte of weights read, so the step becomes compute-bound only around a batch of ~300. Long before that, the real limit is usually memory for the KV cache (next example) and the latency target.</li>
+    </ol>
+    <div class="answer">This is why serving economics are all about batching: an idle batch slot wastes the most expensive resource in the system, memory bandwidth. It also explains why quantizing weights to 8 or 4 bits speeds up decoding: fewer bytes to read per token.</div>
+  </div></div>
+
+  <h4>The KV cache decides how many requests fit</h4>
+  <p>Every active sequence keeps its keys and values for all previous tokens (Phase 5). For an 8B model with 32 layers and 8 KV heads of dimension 128 in bf16, that is \( 2 \times 32 \times 8 \times 128 \times 2 = 131{,}072 \) bytes, 128 KiB, per token. On an 80 GB GPU holding 16 GB of weights, roughly 60 GB remains for the cache, about 457,000 tokens in total. That's about 110 concurrent sequences of 4,000 tokens, but only about 14 if each request is allotted space for 32,000 tokens up front.</p>
+  <p>Older servers did exactly that: they reserved a contiguous buffer for each request's <em>maximum</em> possible length, because they couldn't know in advance how long the output would be. Most of that space was never used, but no other request could use it either. <strong>PagedAttention</strong> borrows the operating system's solution to the same problem: the cache is split into small fixed-size blocks (for example 16 tokens each), a per-sequence block table maps logical positions to physical blocks, and blocks are allocated only as the sequence actually grows. The waste per sequence falls to less than one block, so the GPU holds as many sequences as their <em>actual</em> lengths allow. Blocks can also be shared: requests that begin with the same system prompt can point to the same physical blocks for that prefix (automatic prefix caching).</p>
+
+  <h4>Static versus continuous batching, quantified</h4>
+  <p>Suppose four requests in a static batch need 100, 200, 800 and 1,000 output tokens. The batch runs for 1,000 decode steps, but the four slots do useful work for only \( 100 + 200 + 800 + 1{,}000 = 2{,}100 \) of the \( 4 \times 1{,}000 = 4{,}000 \) slot-steps: 52.5% utilization. The short requests also wait the full 1,000 steps before their users get a complete answer. Continuous batching fills the freed slot at step 101 with the next queued request, so utilization stays near 100% under load and each request finishes when it's done. Real output lengths vary widely, which is why the improvement in practice is so large.</p>
+
+  <h4>Other serving techniques you will meet</h4>
+  <ul>
+    <li><strong>Chunked prefill.</strong> A 50,000-token prompt's prefill is a long, compute-heavy burst that would stall every other request's decoding. Splitting the prefill into chunks interleaved with decode steps keeps time per output token smooth for everyone.</li>
+    <li><strong>Speculative decoding.</strong> A small, fast draft model proposes the next \( k \) tokens; the large model checks all of them in a single forward pass (cheap, because the pass is memory-bound anyway) and accepts the longest correct prefix, using a rejection-sampling rule that leaves the output distribution exactly unchanged. If each drafted token is accepted with probability \( \alpha \), each large-model step yields on average \( (1 - \alpha^{k+1})/(1 - \alpha) \) tokens: 3.4 for \( \alpha = 0.8, k = 4 \), and 2.3 for \( \alpha = 0.6 \). Speed-ups of 2–3× are typical for predictable text such as code.</li>
+    <li><strong>Quantized serving.</strong> Weight-only 4-bit formats (AWQ, GPTQ) and FP8 halve or quarter the bytes read per token, speeding up memory-bound decoding and freeing memory for KV cache. Always re-run the evaluation after quantizing (Phase 6).</li>
+    <li><strong>Tensor and pipeline parallelism.</strong> A model too large for one GPU is split across several: tensor parallelism divides each weight matrix across GPUs in the same node (it needs fast NVLink interconnects); pipeline parallelism places different layers on different GPUs or nodes. Both add communication overhead, so use the fewest GPUs that fit the model and its cache.</li>
+  </ul>
+  <div class="demo">
+    <div class="demo-head"><span>🧱</span><h4>Batching Simulator: static vs. continuous</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-batch"></div>
+  </div>
+
+  <h3 id="selfhost">Should you self-host? The economics</h3>
+  <p>An API bill grows linearly with tokens. A GPU costs the same per hour whether it's busy or idle, plus the engineering time to run it. Self-hosting only wins when you have <strong>high, steady utilization</strong> and an open model that's <strong>good enough for the task</strong> (measure with Phase 12 evals; a small open model is not equivalent to a frontier model).</p>
+  <div class="demo">
+    <div class="demo-head"><span>💰</span><h4>API vs. Self-Hosting Break-Even Calculator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-breakeven"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">Capacity planning for a self-hosted model</div><div class="w-body">
+    <p>Peak load: 50 requests per second, averaging 800 output tokens each. Load tests show one GPU serving your model sustains about 2,500 output tokens/s while meeting your latency objectives.</p>
+    <ol class="w-steps">
+      <li><strong>Required decode throughput:</strong> \( 50 \times 800 = 40{,}000 \) output tokens/s.</li>
+      <li><strong>GPUs at the SLO-compliant rate:</strong> \( 40{,}000 / 2{,}500 = 16 \).</li>
+      <li><strong>Headroom</strong> for traffic spikes, a failed node and rolling deployments: about 30%, so <strong>21 GPUs</strong> at peak.</li>
+      <li><strong>Off-peak</strong>, autoscaling can shrink the fleet, but scaling up takes minutes (new node plus model loading), so keep a warm minimum.</li>
+    </ol>
+    <div class="answer">The number that matters is throughput <em>at acceptable latency</em>, measured with your real prompt and output lengths, not a benchmark's headline figure. This is also the input to Section 13.1's break-even calculation: 21 GPUs around the clock is a significant fixed cost.</div>
+  </div></div>
+
+  <details class="deep"><summary>Why 30% headroom? A little queueing theory</summary><div class="deep-body">
+    <p>Capacity plans keep spare capacity because waiting time does not grow linearly with load. The simplest queueing model (one server, random arrivals and service times, known as M/M/1) gives the average time a request waits in the queue before service begins:</p>
+    <div class="eq"><span class="eq-label">Waiting time in an M/M/1 queue</span>
+      $$W_q = \frac{\rho}{1 - \rho}\,S, \qquad \rho = \frac{\lambda}{\mu}$$
+      <dl class="eq-legend">
+        <dt>\( \rho \)</dt><dd>utilization: arrival rate \( \lambda \) divided by service rate \( \mu \)</dd>
+        <dt>\( S \)</dt><dd>average service time</dd>
+      </dl>
+      <p class="eq-plain">The fuller the system, the longer the line, and the line explodes as utilization approaches 100%.</p>
+    </div>
+    <p>With an average service time of 2 s: at 50% utilization requests wait 2 s on average; at 80%, 8 s; at 90%, 18 s; at 95%, 38 s. Going from 80% to 95% utilization saves less than a fifth of the hardware and multiplies queueing delay almost fivefold. Real LLM servers are not single M/M/1 queues (continuous batching serves many requests at once, and service times depend on output length), but the shape holds: latency stays flat over a wide range of load and then rises steeply near saturation. That knee is why capacity is planned at the throughput that still meets the latency objective (goodput), with headroom for bursts, and why autoscaling should trigger on queue depth well before utilization hits 100%.</p>
+    <p>Little's law, \( L = \lambda W \), connects the pieces: the average number of requests in the system equals the arrival rate times the average time each spends there. At 50 requests/s and 8 s per request, about 400 requests are in flight, which sizes connection pools, KV-cache memory and provider concurrency limits.</p>
+  </div></details>
+
+  <h4>Using managed APIs well</h4>
+  <p>Even without GPUs to manage, managed APIs have operational concerns of their own. <strong>Rate limits</strong> (requests and tokens per minute, per organization and model) grow with usage tiers; request increases ahead of launches. <strong>Regions and data residency</strong>: choose deployments that keep data where it must stay, for example by using the provider through your cloud platform in a specific region. <strong>Capacity guarantees</strong>: some platforms sell reserved or provisioned throughput for predictable high volume. <strong>Model lifecycle</strong>: models are deprecated on published schedules, so pin versions and plan upgrades through your eval pipeline (Section 13.2).</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 13.1</span>
+    <ol>
+      <li>Using the latency example's assumptions, what is the total time for a 10,000-token prompt and a 100-token answer?</li>
+      <li>Your peak is 20 requests/s at 500 output tokens each, and one GPU sustains 2,000 tokens/s within the SLO. How many GPUs do you need with 25% headroom?</li>
+      <li>Why can maximizing batch size hurt users even as cost per token falls?</li>
+      <li>A 70B model in 8-bit (70 GB of weights) is served on a GPU with 3.35 TB/s of memory bandwidth. What is the upper bound on tokens per second for a single request?</li>
+      <li>With 128 KiB of KV cache per token and 40 GB free for the cache, how many 8,000-token sequences fit? How many if every request reserves 32,000 tokens up front?</li>
+      <li>Speculative decoding with \( k = 3 \) drafted tokens and acceptance probability 0.7: how many tokens does each large-model step yield on average?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> TTFT \( 0.2 + 10{,}000/5{,}000 = 2.2 \) s; decode \( 99 \times 0.03 \approx 3.0 \) s; total ≈ 5.2 s. Here the long prompt dominates the time to first token.</p>
+      <p><b>2.</b> \( 20 \times 500 = 10{,}000 \) tokens/s; \( 10{,}000/2{,}000 = 5 \) GPUs; with 25% headroom, 6.25, so 7 GPUs.</p>
+      <p><b>3.</b> Each decode step processes the whole batch, so larger batches make every step slower (higher time per output token) and queue new requests longer (higher TTFT). Throughput rises while each user's experience degrades; goodput under latency objectives captures the trade-off.</p>
+      <p><b>4.</b> Each token requires reading 70 GB: \( 70/3{,}350 \approx 21 \) ms per step, so at most about 48 tokens/s. In practice a model this size is split across several GPUs (tensor parallelism), which adds their bandwidth together.</p>
+      <p><b>5.</b> \( 40\times10^9/131{,}072 \approx 305{,}000 \) tokens: about 38 sequences of 8,000 tokens, but only about 9 with 32,000-token reservations. This waste is what PagedAttention removes.</p>
+      <p><b>6.</b> \( (1 - 0.7^4)/(1 - 0.7) = (1 - 0.2401)/0.3 \approx 2.53 \) tokens per step.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Serving">
+    <div class="q" data-answer="1">
+      <div class="q-text">Users complain the chatbot "feels slow" even though total generation time is acceptable. Which change helps most?</div>
+      <div class="q-opts"><button class="q-opt">Increase max_tokens</button><button class="q-opt">Stream tokens to the UI so time-to-first-token is what users wait for</button><button class="q-opt">Add more retries</button><button class="q-opt">Switch to static batching</button></div>
+      <div class="q-explain"><b>Streaming.</b> Perceived latency is dominated by TTFT when output is streamed; users start reading immediately.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why does continuous batching improve GPU throughput?</div>
+      <div class="q-opts"><button class="q-opt">It makes each token cheaper to compute</button><button class="q-opt">It uses a smaller model</button><button class="q-opt">Freed slots are refilled immediately instead of idling until the longest request in the batch finishes</button><button class="q-opt">It skips the prefill phase</button></div>
+      <div class="q-explain"><b>No idle slots.</b> Decode is memory-bound, so a fuller batch produces more tokens per second for almost the same cost.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="deploy">
+  <div class="section-head">
+    <span class="section-num">13.2</span>
+    <div><h2>Docker, Kubernetes &amp; CI/CD for AI</h2><p>Your existing pipeline, plus GPUs, prompts and eval gates.</p></div>
+  </div>
+
+  <h3 id="docker">Containerizing an LLM application</h3>
+  <p>Most LLM apps are ordinary stateless web services that call an API: containerize them exactly as you would any Spring Boot or FastAPI service. API keys come from secrets (Kubernetes Secrets, Vault, cloud secret managers), never from the image.</p>
+  <pre data-lang="dockerfile" data-title="Dockerfile"><code>FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app/ ./app
+COPY prompts/ ./prompts            # prompts are versioned with the code
+RUN useradd --create-home appuser
+USER appuser
+EXPOSE 8080
+# ANTHROPIC_API_KEY is injected at runtime from a secret, never baked in
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]</code></pre>
+  <p>What changes for an LLM-calling service is mostly its <strong>timing profile</strong>. A typical REST dependency answers in tens of milliseconds; a model call takes seconds to tens of seconds, and a streamed response holds its connection open the whole time. That has consequences you already know how to handle:</p>
+  <ul>
+    <li><strong>Timeouts</strong> must be set per call type (a 2-second timeout kills every long generation; no timeout lets a hung connection pin a thread forever). Set connect and read timeouts explicitly, and an overall deadline per user request.</li>
+    <li><strong>Concurrency</strong> is dominated by waiting. With blocking I/O, 200 concurrent requests that each wait 10 s need 200 threads; Java 21's virtual threads, reactive clients (WebFlux) or Python's <code>asyncio</code> handle this cheaply (Little's law: concurrency = arrival rate × time in system).</li>
+    <li><strong>Graceful shutdown</strong> must allow in-flight streams to finish: give the pod a termination grace period longer than your longest expected response, and stop accepting new requests first.</li>
+    <li><strong>Load balancers and proxies</strong> must allow long-lived streaming connections (server-sent events) without buffering them or cutting them off at an idle timeout.</li>
+  </ul>
+  <h4>Images for self-hosted model servers</h4>
+  <p>A model-server image is a different beast: a CUDA-enabled base image plus an inference server (vLLM, TGI or TensorRT-LLM) is already several gigabytes, and the weights add 16 GB for an 8B model in bf16 and well over 100 GB for a 70B model. There are three ways to get weights into the pod:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Approach</th><th>Pros</th><th>Cons</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Bake into the image</strong></td><td>Immutable, versioned artifact; no runtime dependency</td><td>Huge images; slow pulls on every new node; registry costs</td></tr>
+      <tr><td><strong>Mount a volume</strong> (a pre-populated persistent volume or node-local cache)</td><td>Small image; fast starts once the volume is warm</td><td>Volume lifecycle to manage; weights versioned separately from code</td></tr>
+      <tr><td><strong>Download at startup</strong> (from object storage or a model hub)</td><td>Simplest to set up</td><td>Every start pays the download; startup depends on an external service</td></tr>
+    </tbody>
+  </table></div>
+  <p>Startup time adds up: scheduling onto a GPU node (possibly provisioning a new one, minutes), pulling the image, loading 16 GB of weights at perhaps 1 GB/s from network storage (about 16 s, much longer for big models), allocating the KV cache and warming up. Use a <strong>startup probe</strong> generous enough for this, a <strong>readiness probe</strong> that passes only once the model can actually serve, and keep a warm minimum of replicas, because a model server can't scale up in the seconds a stateless web service can.</p>
+
+  <h3 id="k8s-gpu">Serving a model on Kubernetes with GPUs</h3>
+  <p>Self-hosted model servers are different: images are large, weights are gigabytes to hundreds of gigabytes, startup takes minutes, and pods need GPUs. Kubernetes exposes GPUs through the <strong>NVIDIA device plugin</strong> (usually installed via the NVIDIA GPU Operator) as a schedulable resource, <code>nvidia.com/gpu</code>.</p>
+  <pre data-lang="yaml" data-title="vllm-deployment.yaml"><code>apiVersion: apps/v1
+kind: Deployment
+metadata: { name: vllm-qwen, labels: { app: vllm-qwen } }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: vllm-qwen } }
+  template:
+    metadata: { labels: { app: vllm-qwen } }
+    spec:
+      nodeSelector: { gpu-type: l4 }            # schedule onto your GPU node pool
+      tolerations:
+        - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest         # pin an exact version in production
+          args: ["--model", "Qwen/Qwen2.5-7B-Instruct",
+                 "--max-model-len", "16384", "--gpu-memory-utilization", "0.90"]
+          ports: [{ containerPort: 8000 }]       # OpenAI-compatible API
+          resources:
+            limits: { nvidia.com/gpu: 1, memory: 32Gi }
+          volumeMounts: [{ name: hf-cache, mountPath: /root/.cache/huggingface }]
+          startupProbe:                          # weights take minutes to load
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+      volumes:
+        - name: hf-cache
+          persistentVolumeClaim: { claimName: hf-model-cache }   # don't re-download weights on every start</code></pre>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📈</span>Autoscale on the right signal</h5><p>CPU utilization is meaningless for a GPU server. Scale on <strong>queue depth</strong> (vLLM exposes Prometheus metrics such as the number of waiting requests), KV-cache usage or latency, using KEDA or the HPA with a custom-metrics adapter. Scale-up is slow (new GPU node + weight loading), so keep headroom.</p></div>
+    <div class="card"><h5><span class="ico">🧊</span>Cold starts &amp; capacity</h5><p>Cache weights on a persistent volume or local NVMe, pre-pull images onto GPU nodes, and reserve capacity: GPUs are often the scarcest resource in a cloud region. Scale-to-zero saves money but makes the first request wait minutes.</p></div>
+  </div>
+
+  <h4>Autoscaling on queue depth with KEDA</h4>
+  <pre data-lang="yaml" data-title="vllm-scaledobject.yaml"><code>apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: { name: vllm-qwen }
+spec:
+  scaleTargetRef: { name: vllm-qwen }          # the Deployment above
+  minReplicaCount: 2                           # keep warm capacity: GPU pods start slowly
+  maxReplicaCount: 12
+  cooldownPeriod: 600                          # scale down cautiously
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: sum(vllm:num_requests_waiting{app="vllm-qwen"})
+        threshold: "8"                         # add replicas when >8 requests wait per replica</code></pre>
+  <p>Queue depth reacts to real demand; CPU utilization doesn't. Pair pod autoscaling with a cluster autoscaler (or node auto-provisioning) for the GPU node pool, and remember that new GPU nodes can take several minutes, which is why the minimum stays above zero. GPUs can also be shared: NVIDIA's Multi-Instance GPU (MIG) splits one large GPU into isolated slices, useful for small models and embedding servers.</p>
+
+  <h4>An AI gateway in front of everything</h4>
+  <p>As LLM usage spreads across teams, many organizations route every model call through a central <strong>AI gateway</strong>, the same idea as an API gateway: one place to hold provider keys (teams never see them), enforce per-team rate limits and budgets, log prompts and usage, apply guardrails such as PII redaction, route between providers and models, and fail over during outages. Open-source proxies (LiteLLM, for example), API-gateway plugins and cloud services all offer this. For a Java organization it slots naturally into existing gateway and service-mesh infrastructure.</p>
+
+  <h3 id="cicd">CI/CD for AI: prompts are code, evals are tests</h3>
+  <p>In an LLM application, behavior changes come from four places: <strong>code</strong>, <strong>prompts</strong>, <strong>model versions</strong> and <strong>data</strong> (RAG index, few-shot examples). Each needs to be versioned and tested. The practical pattern:</p>
+  <ol class="steps">
+    <li><strong>Version prompts in git</strong>Store prompt templates as files next to the code (or in a prompt registry with immutable versions), reviewed in pull requests. Log the prompt version with every request.</li>
+    <li><strong>Pin model versions</strong>Use specific model IDs rather than moving aliases, and upgrade deliberately through the same pipeline.</li>
+    <li><strong>Run the golden set in CI</strong>Phase 12's eval suite runs on every change that touches prompts, models, retrieval or chains. Cheap code-based checks on every commit; the full LLM-judged suite on merge requests and nightly.</li>
+    <li><strong>Gate on regressions</strong>Fail the build if the overall score drops below a threshold, if any category drops by more than a few points, or if cost or latency exceed budgets.</li>
+    <li><strong>Roll out gradually</strong>Canary or A/B the new version on a small share of traffic, compare online metrics (thumbs-down rate, escalations, latency, cost), then promote or roll back. Shadow mode (run the new version silently alongside the old one) is great for comparing outputs safely.</li>
+  </ol>
+  <pre data-lang="groovy" data-title="Jenkinsfile"><code>pipeline {
+  agent { label 'docker' }
+  environment { ANTHROPIC_API_KEY = credentials('anthropic-api-key') }
+  stages {
+    stage('Unit tests')  { steps { sh 'pytest tests/unit -q' } }
+    stage('Build image') { steps { sh 'docker build -t registry.example.com/support-bot:${GIT_COMMIT} .' } }
+    stage('Eval suite') {
+      when { anyOf { changeset 'prompts/**'; changeset 'app/chains/**'; changeset 'config/models.yaml' } }
+      steps {
+        sh 'python -m evals.run --suite golden --out results/ --junit results/evals.xml'
+        sh 'python -m evals.gate --min-overall 0.85 --max-category-drop 0.03 --max-cost-per-req 0.004'
+      }
+      post { always { junit 'results/evals.xml'; archiveArtifacts 'results/**' } }
+    }
+    stage('Canary 5%') { steps { sh './deploy.sh canary --weight 5' } }
+    stage('Promote') {
+      input { message 'Canary metrics healthy. Promote to 100%?' }
+      steps { sh './deploy.sh promote' }
+    }
+  }
+}</code></pre>
+  <div class="demo">
+    <div class="demo-head"><span>🚦</span><h4>Release Pipeline with an Eval Gate</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-gate"></div>
+  </div>
+  <div class="callout warn"><span class="callout-title">Evals in CI cost money and vary</span><p>A 500-case LLM-judged suite might cost a few dollars per run, so trigger it on relevant changes and use Batch processing for nightly runs (50% cheaper on the Claude API, Section 13.4). Because scores are noisy (Phase 12), set gate thresholds with margin and compare against a baseline re-run, not a number someone wrote down months ago.</p></div>
+
+  <h4>Rollout strategies</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>How</th><th>Best for</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Shadow</strong></td><td>The new version processes real requests in parallel; only the old version's output is shown</td><td>Risky changes; comparing outputs at scale with zero user impact (costs double for the shadowed traffic)</td></tr>
+      <tr><td><strong>Canary</strong></td><td>A small share of traffic (1–5%) gets the new version; metrics compared; then ramp up</td><td>Most prompt and model changes</td></tr>
+      <tr><td><strong>A/B test</strong></td><td>A fixed split for long enough to measure business outcomes with statistical confidence</td><td>Decisions about user-facing quality (resolution rate, satisfaction)</td></tr>
+      <tr><td><strong>Feature flags</strong></td><td>Prompt or model version selected by configuration, per tenant or user</td><td>Instant rollback; gradual enablement for specific customers</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="worked"><div class="w-head">Upgrading to a new model version</div><div class="w-body">
+    <p>Your provider releases a new model, and the one you use will be retired in six months.</p>
+    <ol class="w-steps">
+      <li><strong>Offline evaluation:</strong> run the full golden set on the new model with your current prompts. Compare quality per slice, cost per request and latency (Phase 12's paired comparison).</li>
+      <li><strong>Adapt prompts:</strong> newer models often follow instructions more literally or need less scaffolding; read the provider's migration notes and re-tune prompts on failing slices, keeping changes versioned.</li>
+      <li><strong>Check behavior changes:</strong> refusal rates, output length, formatting, and API differences (some parameters are no longer accepted on newer models).</li>
+      <li><strong>Shadow, then canary</strong> with the new model ID behind a flag, watching online metrics.</li>
+      <li><strong>Promote and record:</strong> update the pinned model ID, keep the old configuration ready for rollback until the retirement date.</li>
+    </ol>
+    <div class="answer">Treat a model upgrade like a major dependency upgrade: planned, tested, gradual and reversible. Teams with a good eval suite do this in days; teams without one discover regressions from customers.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 13.2</span>
+    <ol>
+      <li>Why does the KEDA configuration keep <code>minReplicaCount</code> at 2 instead of scaling to zero?</li>
+      <li>Your eval gate requires the overall score to stay within 1 point of the baseline on a 300-case suite. Why might that gate be flaky, and how would you fix it?</li>
+      <li>When would you choose shadow mode over a canary?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A GPU pod can take minutes to schedule a node, pull a large image and load weights. Scaling from zero would leave the first users waiting that long; a warm minimum absorbs sudden load while more replicas start.</p>
+      <p><b>2.</b> With 300 cases, a score's sampling noise is several points (Phase 12), so a 1-point threshold fails randomly. Compare on the same cases with a paired test, use a margin that reflects measured noise, gate per slice on meaningful drops, or grow the suite.</p>
+      <p><b>3.</b> When a mistake would be costly even for a few users (financial advice, actions with side effects), or when you want to compare outputs on large volumes before exposing anyone. Shadow mode costs extra compute but has no user impact.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Deploy & CI/CD">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which metric should drive autoscaling of a vLLM deployment?</div>
+      <div class="q-opts"><button class="q-opt">Pod CPU utilization</button><button class="q-opt">Number of git commits</button><button class="q-opt">Disk usage</button><button class="q-opt">Request queue depth / KV-cache usage / latency</button></div>
+      <div class="q-explain"><b>GPU-server signals.</b> CPU stays low while the GPU is saturated; queue depth shows real demand.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A teammate edits a prompt directly in production config "just to fix a typo". What's the LLMOps problem?</div>
+      <div class="q-opts"><button class="q-opt">The change bypassed versioning and evals: even small prompt edits can shift behavior, and you can't trace or roll back what changed</button><button class="q-opt">Typos don't matter to LLMs</button><button class="q-opt">Prompts can't be stored in config</button><button class="q-opt">Nothing</button></div>
+      <div class="q-explain"><b>Prompts are code.</b> Version them, review them, run evals and log the version with every request.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="observe">
+  <div class="section-head">
+    <span class="section-num">13.3</span>
+    <div><h2>Observability: Tracing, Tokens, Latency &amp; Cost</h2><p>You can't debug what you can't see, and LLM bugs are invisible in HTTP 200s.</p></div>
+  </div>
+
+  <p class="lead-p">A traditional service fails loudly: exceptions, 500s, timeouts. An LLM application fails <strong>quietly</strong>: the request succeeds with HTTP 200, but the answer is wrong, the retriever returned irrelevant chunks, the agent looped six times, or a prompt change doubled the token count. LLM observability extends classic APM with what's inside each call: <strong>prompts and completions, token counts, model and prompt versions, retrieval results, tool calls, cost, and quality scores</strong>.</p>
+
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🧵</span>Traces</h5><p>One trace per user request, with nested spans: guardrails → retrieval → LLM call → tool call → LLM call. Essential for agents, where one request may make a dozen model calls.</p></div>
+    <div class="card"><h5><span class="ico">📊</span>Metrics</h5><p>Requests, errors and rate-limit responses; TTFT and total latency percentiles; input/output/cached tokens; <strong>cost per request, per user, per feature</strong>; cache hit rate.</p></div>
+    <div class="card"><h5><span class="ico">⭐</span>Quality signals</h5><p>Online LLM-judge scores on sampled traffic (Phase 12), user feedback, escalation rate, refusal rate, "regenerate" clicks. Attach them to traces so you can find bad examples.</p></div>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧵</span><h4>Trace Explorer: one agent request, then a thousand</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-trace"></div>
+  </div>
+
+  <h3 id="otel">OpenTelemetry &amp; the tool landscape</h3>
+  <p>OpenTelemetry has <strong>GenAI semantic conventions</strong> that standardize span attributes for model calls, such as <code>gen_ai.request.model</code>, <code>gen_ai.usage.input_tokens</code> and <code>gen_ai.usage.output_tokens</code> (the conventions are still evolving). Instrument once with OTel, then send data to the backend of your choice.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Tool</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Datadog LLM Observability</strong></td><td>Traces LLM chains and agents alongside your existing APM, infrastructure and log data; token and cost tracking, quality and safety evaluations, auto-instrumentation for popular SDKs and frameworks. A natural fit if your company already runs on Datadog.</td></tr>
+      <tr><td><strong>LangSmith</strong></td><td>Tracing, datasets, experiments and prompt management from the LangChain team; works with any framework.</td></tr>
+      <tr><td><strong>Langfuse</strong></td><td>Open-source (self-hostable) tracing, prompt management, evals and cost dashboards.</td></tr>
+      <tr><td><strong>Arize Phoenix</strong></td><td>Open-source tracing and evaluation built on OpenTelemetry/OpenInference.</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="Datadog LLM Observability (Python)"><code># Option 1: zero-code. Supported SDKs (including Anthropic's) are auto-instrumented:
+#   DD_LLMOBS_ENABLED=1 DD_LLMOBS_ML_APP=support-bot DD_API_KEY=... DD_SITE=datadoghq.eu \
+#   ddtrace-run python app.py
+
+# Option 2: in code, plus decorators to build the span tree for your own steps
+from ddtrace.llmobs import LLMObs
+from ddtrace.llmobs.decorators import workflow, retrieval
+
+LLMObs.enable(ml_app="support-bot")
+
+@retrieval
+def search_docs(query: str) -> list[dict]:
+    return vector_store.search(query, k=5)
+
+@workflow
+def answer(question: str) -> str:
+    docs = search_docs(question)
+    return call_claude(question, docs)       # LLM span captured by auto-instrumentation</code></pre>
+  <div class="callout warn"><span class="callout-title">Traces contain your users' data</span><p>Prompts and completions in traces are often the most sensitive data in your system. Apply Phase 12's PII redaction before export, restrict access, set retention limits, and check where your observability vendor stores data.</p></div>
+  <div class="callout java"><span class="callout-title">For the Java engineer</span><p>On the JVM, Spring AI emits Micrometer observations for model calls (token usage, latency) that export through your existing Micrometer/OpenTelemetry setup to Datadog or Prometheus. If you already have <code>dd-java-agent</code> or the OTel Java agent attached, LLM spans slot into the same distributed traces as your REST and Kafka spans.</p></div>
+
+  <h4>What to record for every model call</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>Why you'll need it</th></tr></thead>
+    <tbody>
+      <tr><td>Trace ID, user or tenant ID, feature name</td><td>Connect the call to the user request and attribute cost per tenant and feature</td></tr>
+      <tr><td>Model ID, prompt version, parameters (effort, max tokens)</td><td>Explain behavior changes; reproduce issues</td></tr>
+      <tr><td>Input, output, cache-read and cache-write tokens</td><td>Cost, cache effectiveness, context growth</td></tr>
+      <tr><td>TTFT, total latency, stop reason</td><td>Latency SLOs; truncations (<code>max_tokens</code>) and refusals</td></tr>
+      <tr><td>Tool calls with arguments and results; retrieved chunk IDs</td><td>Debug agent and RAG behavior (Phases 8–10)</td></tr>
+      <tr><td>Provider request ID</td><td>Support cases with the provider</td></tr>
+      <tr><td>Prompt and completion text (redacted, access-controlled, with retention limits)</td><td>Error analysis and evaluation sets; the most sensitive field, handle per Phase 12</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="otel_manual.py — instrumenting a call with OpenTelemetry"><code>from opentelemetry import trace
+
+tracer = trace.get_tracer("support-bot")
+
+def answer(question: str, tenant: str) -> str:
+    with tracer.start_as_current_span("chat claude-opus-5-5") as span:
+        span.set_attribute("gen_ai.operation.name", "chat")
+        span.set_attribute("gen_ai.request.model", "claude-opus-5-5")
+        span.set_attribute("app.tenant", tenant)                 # your own attributes, too
+        response = client.messages.create(
+            model="claude-opus-5-5", max_tokens=16000,
+            messages=[{"role": "user", "content": question}])
+        span.set_attribute("gen_ai.usage.input_tokens", response.usage.input_tokens)
+        span.set_attribute("gen_ai.usage.output_tokens", response.usage.output_tokens)
+        span.set_attribute("app.stop_reason", response.stop_reason)
+        return next(b.text for b in response.content if b.type == "text")</code></pre>
+  <p>In practice, auto-instrumentation (Datadog, OpenLLMetry, OpenInference, framework integrations) records most of this for you; manual spans are for your own steps and attributes. Because the spans join your existing distributed traces, an LLM call shows up in the same waterfall as the REST call, database query and Kafka message around it.</p>
+
+  <div class="worked"><div class="w-head">Why the average hides the problem</div><div class="w-body">
+    <p>100 requests: 90 take 2 s, 9 take 6 s (they needed a tool call), 1 takes 30 s (an agent loop that retried).</p>
+    <ol class="w-steps">
+      <li><strong>Mean:</strong> \( (90 \times 2 + 9 \times 6 + 30)/100 = 2.64 \) s. It looks healthy.</li>
+      <li><strong>p50:</strong> 2 s. <strong>p99:</strong> 6 s. <strong>Max:</strong> 30 s.</li>
+      <li>One user in a hundred waits 30 s, and at 100,000 requests a day that's about 1,000 people.</li>
+    </ol>
+    <div class="answer">Track percentiles (p50, p95, p99), not averages, and use traces to inspect the slow tail: in LLM systems it's usually long outputs, retries, tool calls or agent loops, each with a different fix.</div>
+  </div></div>
+
+  <div class="worked"><div class="w-head">Attributing cost by feature</div><div class="w-body">
+    <p>A month's total is $42,000. Grouping logged usage by the <code>feature</code> attribute shows: support chat $9,000; document Q&amp;A $6,000; nightly ticket summarization $4,000; and an internal "explain this error" tool $23,000.</p>
+    <ol class="w-steps">
+      <li>Drill into the internal tool: it sends entire log files (about 60,000 tokens) on every call, with no caching.</li>
+      <li>Fixes: send only the relevant log window (retrieval, Phase 8), cache the stable system prompt, and use a smaller model for first-pass triage.</li>
+      <li>Move nightly summarization to the Batch API at half price (Phase 7).</li>
+    </ol>
+    <div class="answer">Without per-feature attribution, the bill is one number and nobody owns it. With it, the most expensive feature turns out to be an internal tool nobody would have guessed. Tag every call with feature and tenant from day one.</div>
+  </div></div>
+
+  <h4>What to alert on</h4>
+  <ul>
+    <li><strong>Availability:</strong> provider error rate, 429 rate, fallback activations, circuit-breaker state.</li>
+    <li><strong>Latency:</strong> p95 TTFT and p95 total latency against SLOs.</li>
+    <li><strong>Cost:</strong> spend per hour versus forecast, and sudden jumps in tokens per request (a prompt change that doubled context, an agent loop).</li>
+    <li><strong>Quality:</strong> online judge scores, thumbs-down rate, escalation rate, refusal rate, guardrail trigger rate. Changes in these often precede user complaints.</li>
+    <li><strong>Inputs:</strong> drift in query topics, languages or lengths (Section 13.5).</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 13.3</span>
+    <ol>
+      <li>Your dashboard shows stable average latency, but complaints about slowness rise. What do you check?</li>
+      <li>Which recorded fields let you tell whether a cost increase came from more traffic or from bigger requests?</li>
+      <li>Why should prompt and completion text in traces have stricter access controls than latency metrics?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> p95 and p99 latency and TTFT, broken down by feature and model; then traces of the slowest requests to find the cause (long outputs, retries, tool calls, agent loops, queueing at the provider).</p>
+      <p><b>2.</b> Request counts versus tokens per request (input, output and cache), grouped by feature over time. If requests are flat but tokens per request rose, something changed in prompts, retrieval or agent behavior.</p>
+      <p><b>3.</b> They contain user data: personal information, business secrets, sometimes credentials pasted by users. Metrics are aggregate numbers; traces with text are sensitive records subject to privacy law and retention rules (Phase 12).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Observability">
+    <div class="q" data-answer="2">
+      <div class="q-text">Your dashboard shows p50 latency of 2.1 s, but users complain about 20-second waits. What's missing?</div>
+      <div class="q-opts"><button class="q-opt">Nothing: p50 is the right metric</button><button class="q-opt">The average</button><button class="q-opt">Tail percentiles (p95/p99) and traces of the slow requests, often agent loops, retries or very long outputs</button><button class="q-opt">CPU metrics</button></div>
+      <div class="q-explain"><b>Look at the tail.</b> LLM latency distributions are heavy-tailed; the median hides the worst experiences.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="scale">
+  <div class="section-head">
+    <span class="section-num">13.4</span>
+    <div><h2>Caching, Resilience, Routing &amp; Cost</h2><p>Making it fast, reliable and affordable at scale.</p></div>
+  </div>
+
+  <h3 id="caching">Three kinds of caching</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🧠</span>Prompt (prefix) caching</h5><p>The provider caches the processed <strong>prefix</strong> of your prompt (system prompt, tool definitions, long documents). Later requests that start with the identical prefix reuse it: lower TTFT and much cheaper input tokens. On the Claude API, cache reads cost a small fraction of the normal input price, while writing to the cache costs a little more than normal input. Keep stable content first and variable content last.</p></div>
+    <div class="card"><h5><span class="ico">🎯</span>Exact-match response cache</h5><p>Your own cache (Redis) keyed by a hash of model + prompt version + full input. Safe and simple, but only hits on identical requests: great for repeated batch jobs and popular fixed queries, rare for free-text chat.</p></div>
+    <div class="card"><h5><span class="ico">🧲</span>Semantic cache</h5><p>Embed the query (Phase 4) and return a stored answer if a previous query is similar enough. Higher hit rate, but <strong>similar is not the same</strong>: it can serve wrong answers. Tools: RedisVL, GPTCache, or a vector DB (Phase 8).</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🧲</span><h4>Semantic Cache Tuner: hit rate vs. wrong answers</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cache"></div>
+  </div>
+
+  <h4>Prompt caching: how it works and how to structure prompts for it</h4>
+  <p>Prompt caching reuses the <em>computation</em>, not the answer. During prefill the model computes keys and values for every prompt token (the KV cache, Section 13.1). If a later request begins with exactly the same tokens, those keys and values can be reloaded instead of recomputed, because a token's KV entries depend only on the tokens before it. That's why the cache matches on an <strong>exact prefix</strong>: change one token near the start, and everything after it must be recomputed.</p>
+  <p>The design rule follows directly: order the prompt from most stable to most variable. Tool definitions and the system prompt first, then large shared documents, then the conversation history, and the new user message last. On the Claude API you mark cache breakpoints explicitly; the cache has a minimum cacheable length and a time-to-live that is refreshed on each hit, and you can confirm it's working from the cache-read and cache-write token counts in every response's usage data (Section 13.3). Things that silently break caching include a timestamp or request ID in the system prompt, tools listed in a non-deterministic order, and trimming old conversation turns from the front (Phase 9).</p>
+
+  <h4>Exact-match response caching: design details</h4>
+  <p>A response cache stores the model's output under a key and returns it for an identical request, skipping the model entirely. It's only correct if the key captures everything that affects the answer: the model ID, the prompt template version, generation parameters, the normalized input (trimmed whitespace, consistent casing where it doesn't change meaning) and, critically, the tenant or user scope. A cache keyed only on the question text will happily return user A's answer about "my last invoice" to user B. Give entries a TTL matched to how fast the underlying knowledge changes, and invalidate them when the prompt version or source documents change. Exact-match caching shines for deterministic batch jobs (re-running a nightly classification over mostly unchanged records) and for a handful of extremely popular fixed queries.</p>
+
+  <h4>Semantic caching: making it safe</h4>
+  <p>A semantic cache embeds each incoming query and looks for a stored query above a similarity threshold. Its risk is structural: two questions can be close in embedding space and still need different answers ("cancel my order" and "don't cancel my order"; "refund policy for the EU" and "for the US"; the same question asked before and after a policy change). Practical safeguards:</p>
+  <ul>
+    <li><strong>Scope it</strong> to anonymous, non-personalized, slowly changing content (public FAQ answers), and partition by tenant, language and product.</li>
+    <li><strong>Exclude</strong> queries that mention accounts, orders, dates, amounts or negations; a small classifier or rules can route those around the cache.</li>
+    <li><strong>Tune the threshold on labeled pairs</strong>, measuring both hit rate and wrong-hit rate (the worked example later in this section), rather than picking a number such as 0.9.</li>
+    <li><strong>Verify on hit</strong> for higher-stakes uses: a cheap model call that checks "does this cached answer answer this new question?" still costs far less than full generation.</li>
+    <li><strong>Expire</strong> entries when source documents change, and log every cache hit so wrong answers can be traced and removed.</li>
+  </ul>
+
+  <h3 id="resilience">Resilience: rate limits, retries, fallbacks, circuit breakers</h3>
+  <p>LLM providers enforce <strong>rate limits</strong> (requests and tokens per minute) and occasionally return overload or server errors. Your service needs the same patterns you'd use for any flaky dependency (think Resilience4j), tuned for slow, expensive calls:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🔁</span>Retries with exponential backoff + jitter</h5><p>Retry 429 and 5xx errors after growing, randomized delays, honoring any <code>retry-after</code> header. Never retry 400-class validation errors. The official SDKs already retry these errors with backoff (2 retries by default in Anthropic's Python SDK, configurable via <code>max_retries</code>).</p></div>
+    <div class="card"><h5><span class="ico">🪂</span>Fallbacks</h5><p>If the primary model or region keeps failing, route to a secondary: another model, another region, or another cloud platform serving the same model. Fallbacks must be <strong>evaluated</strong> too (Phase 12): a fallback that gives bad answers isn't a fallback.</p></div>
+    <div class="card"><h5><span class="ico">⚡</span>Circuit breaker</h5><p>After repeated failures, stop calling the failing dependency for a cool-down period and fail fast or fall back immediately. This avoids retry storms that make an outage worse and keeps your threads free.</p></div>
+    <div class="card"><h5><span class="ico">🚰</span>Your own rate limits</h5><p>Per-user and per-tenant quotas in requests <em>and tokens</em> (a token bucket at the API gateway), caps on input size and <code>max_tokens</code>, and spending alerts (Phase 12's Unbounded Consumption).</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🌩️</span><h4>Resilience Lab: survive a provider outage</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-resil"></div>
+  </div>
+  <pre data-lang="python" data-title="resilient_client.py"><code>import anthropic
+
+client = anthropic.Anthropic(max_retries=3, timeout=60.0)   # SDK retries 429/5xx with exponential backoff
+
+SYSTEM = [{"type": "text", "text": POLICY_HANDBOOK,          # long, stable prefix → cache it
+           "cache_control": {"type": "ephemeral"}}]
+
+def answer(question: str) -> str:
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5"):   # fallback chain, both evaluated
+        try:
+            msg = client.messages.create(
+                model=model, max_tokens=2000, system=SYSTEM,
+                messages=[{"role": "user", "content": question}],
+            )
+            metrics.record(model=model, usage=msg.usage)       # input, output, cache_read_input_tokens
+            return next(b.text for b in msg.content if b.type == "text")
+        except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError):
+            continue                                           # retries exhausted → next model
+    raise ServiceUnavailable("All models are currently unavailable")</code></pre>
+
+  <h4>Circuit breakers and rate limiters, in Java terms</h4>
+  <div class="text-figure">   CLOSED ──(failure rate ≥ 50% over last 20 calls)──► OPEN ──(after 30 s)──► HALF-OPEN
+     ▲                                                   │                      │
+     │                                                   │ fail fast / fallback │ allow 3 trial calls
+     └───────────────────(trial calls succeed)◄──────────┴──────────────────────┘
+                                              (a trial call fails → back to OPEN)</div>
+  <span class="fig-cap">Figure 13.1 · The three states of a circuit breaker.</span>
+  <pre data-lang="java" data-title="LlmResilience.java (Resilience4j)"><code>CircuitBreakerConfig breakerConfig = CircuitBreakerConfig.custom()
+        .failureRateThreshold(50)                        // open at 50% failures...
+        .slidingWindowSize(20)                           // ...over the last 20 calls
+        .waitDurationInOpenState(Duration.ofSeconds(30)) // then probe again
+        .permittedNumberOfCallsInHalfOpenState(3)
+        .build();
+CircuitBreaker breaker = CircuitBreaker.of("anthropic-primary", breakerConfig);
+
+Supplier&lt;String&gt; primary = CircuitBreaker.decorateSupplier(breaker, () -&gt; primaryClient.ask(question));
+String answer = Try.ofSupplier(primary)
+        .recover(CallNotPermittedException.class, e -&gt; fallbackClient.ask(question))  // breaker open
+        .recover(Exception.class, e -&gt; fallbackClient.ask(question))                   // call failed
+        .get();</code></pre>
+  <p>For <strong>rate limiting</strong>, LLM systems should limit tokens, not just requests, because one request can cost a thousand times another. A <strong>token bucket</strong> per user or tenant holds up to a capacity (say 20,000 tokens) and refills at a steady rate (say 200 tokens per second). Each request withdraws its estimated tokens; if the bucket is empty, the request waits or is rejected with a 429. A user can burst up to 20,000 tokens at once, then is held to about 12,000 tokens per minute, and an empty bucket refills completely in 100 seconds.</p>
+
+  <div class="worked"><div class="w-head">What a semantic cache saves, and what it risks</div><div class="w-body">
+    <p>100,000 requests a day at $0.016 each. At a similarity threshold of 0.95, 30% of requests hit the cache, and spot checks find 2% of hits return an answer that's wrong for the new question.</p>
+    <ol class="w-steps">
+      <li><strong>Savings:</strong> \( 100{,}000 \times 0.30 \times \$0.016 = \$480 \) per day, plus much faster responses for the hits.</li>
+      <li><strong>Risk:</strong> \( 100{,}000 \times 0.30 \times 0.02 = 600 \) wrong answers per day.</li>
+      <li><strong>Decision:</strong> for an FAQ bot, 600 slightly mismatched answers may be acceptable; for account-specific or regulated answers, it isn't. Exclude those request types from the cache (Section 13.4's demo) or raise the threshold and accept fewer hits.</li>
+    </ol>
+    <div class="answer">A semantic cache is a precision–recall trade-off (Phase 1) disguised as an infrastructure optimization. Measure its error rate on real traffic before enabling it, and scope it narrowly.</div>
+  </div></div>
+
+  <h3 id="routing">Model routing &amp; cost management</h3>
+  <p>Model prices differ by an order of magnitude or more. At late-2026 list prices on the Claude API, Claude Haiku 5.5 costs $0.10 / $0.50 per million input/output tokens (for prompts up to 100K tokens), Sonnet 5.5 costs $2 / $10, and Opus 5.5 costs $4 / $20. A <strong>router</strong> sends each request to the cheapest model that handles it well: a rules-based router (by feature or input length), a small classifier, or a cheap model that decides. Validate every route with evals.</p>
+  <div class="eq"><span class="eq-label">Cost of one request</span>
+    $$\text{cost} = \frac{t_{\text{in}}\,p_{\text{in}} + t_{\text{cache-read}}\,p_{\text{cache}} + t_{\text{out}}\,p_{\text{out}}}{10^6}\;\times\;\begin{cases}0.5 & \text{batch processing}\\ 1 & \text{otherwise}\end{cases}$$
+    <p class="eq-plain">Prices are per million tokens. Output tokens typically cost 5× input tokens, so verbose answers and long reasoning are expensive. Cached input tokens cost a fraction of normal input, and Batch processing (asynchronous, results within 24 hours) halves everything.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Monthly Cost Calculator: routing, caching and batch</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cost"></div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Cost levers, roughly in order of effort</span><p>① Prompt caching for stable prefixes. ② Trim input: fewer, better RAG chunks; clear old tool results (Phase 10). ③ Cap output: concise formats, sensible <code>max_tokens</code>, appropriate effort level. ④ Batch everything nobody is waiting for (evals, backfills, nightly reports). ⑤ Route easy traffic to smaller models. ⑥ Response caching where safe. Attribute cost per feature and per tenant so you know where the money goes.</p></div>
+
+  <div class="worked"><div class="w-head">Routing 70% of traffic to a small model</div><div class="w-body">
+    <p>Requests average 2,000 input and 400 output tokens. Prices per million tokens: Claude Opus 5.5 $4/$20, Claude Haiku 5.5 $0.10/$0.50.</p>
+    <ol class="w-steps">
+      <li><strong>All on the large model:</strong> \( (2{,}000 \times 4 + 400 \times 20)/10^6 = \$0.016 \) per request.</li>
+      <li><strong>On the small model:</strong> \( (2{,}000 \times 0.10 + 400 \times 0.50)/10^6 = \$0.0004 \).</li>
+      <li><strong>Routing 70% to the small model:</strong> \( 0.7 \times 0.0004 + 0.3 \times 0.016 = \$0.00508 \) per request, a <strong>68% saving</strong>.</li>
+      <li><strong>The router itself</strong> (a small-model classification of about 300 input and 5 output tokens) adds about $0.00003, negligible.</li>
+    </ol>
+    <div class="answer">The saving is real only if quality holds: evaluate each route on its own slice of the golden set (Phase 12), monitor misrouted requests in production, and let the router send anything uncertain to the larger model. Alternatively, test the single most capable model at a lower effort level first; it's simpler to operate than two models and may meet the quality bar at an acceptable cost.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 13.4</span>
+    <ol>
+      <li>A token bucket has capacity 50,000 and refills at 500 tokens/s. How long after emptying is it full again, and what is the sustained rate per minute?</li>
+      <li>With the routing example's prices, what share must go to the small model to cut cost per request in half?</li>
+      <li>A circuit breaker opens during a provider outage and you have no fallback model. What should users experience?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 100 seconds; 30,000 tokens per minute sustained.</p>
+      <p><b>2.</b> Solve \( s \times 0.0004 + (1 - s) \times 0.016 = 0.008 \): \( 0.016 - 0.0156\,s = 0.008 \), so \( s \approx 0.51 \): about half the traffic.</p>
+      <p><b>3.</b> A fast, honest failure: a clear message that the assistant is temporarily unavailable, an alternative (search the help center, contact support), and possibly a queued request with a later reply. Fast failure is far better than every user waiting for timeouts.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Scale & cost">
+    <div class="q" data-answer="1">
+      <div class="q-text">Your semantic cache answered "Where is order 4813?" with order 4812's status. What went wrong?</div>
+      <div class="q-opts"><button class="q-opt">The threshold was too low</button><button class="q-opt">User-specific, data-dependent queries should never be served from a shared semantic cache; high similarity doesn't mean the same answer</button><button class="q-opt">The embedding model is too small</button><button class="q-opt">Redis was slow</button></div>
+      <div class="q-explain"><b>Scope the cache.</b> Exclude personalized and time-sensitive requests, or include the user/entity ID in the cache key.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">During a provider outage, aggressive retries without a circuit breaker typically…</div>
+      <div class="q-opts"><button class="q-opt">Multiply load on the failing service and tie up your threads, making recovery slower</button><button class="q-opt">Fix the outage</button><button class="q-opt">Reduce cost</button><button class="q-opt">Have no effect</button></div>
+      <div class="q-explain"><b>Retry storms.</b> Breakers fail fast (or fall back) and probe periodically until the dependency recovers.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="pipelines">
+  <div class="section-head">
+    <span class="section-num">13.5</span>
+    <div><h2>Event-Driven AI Pipelines &amp; MLOps</h2><p>Kafka for the heavy lifting; MLflow and drift monitoring for the long run.</p></div>
+  </div>
+
+  <p class="lead-p">Not every AI workload is a user waiting for a chat reply. Document ingestion for RAG, classifying every support ticket, summarizing call transcripts, enriching product catalogs: these are <strong>asynchronous pipelines</strong>, and Kafka is a great backbone for them. It decouples producers from slow, rate-limited model calls, absorbs bursts, enables replay (re-embed everything when you change embedding models, Phase 8), and lets you scale consumers independently.</p>
+  <div class="out-line"><span class="p">upload API →</span> docs.uploaded <span class="r">→ [parser]→</span> docs.parsed <span class="r">→ [chunker + embedder]→</span> docs.embedded <span class="r">→ [indexer]→</span> pgvector
+                                                    <span class="p">↘ failures → docs.dlq (dead-letter topic, inspect &amp; replay)</span></div>
+  <pre data-lang="java" data-title="EmbeddingConsumer.java (Spring Kafka, sketch)"><code>@Component
+public class EmbeddingConsumer {
+
+    @KafkaListener(topics = "docs.parsed", groupId = "embedder", concurrency = "6")
+    public void onParsed(DocumentParsed event) {
+        List&lt;Chunk&gt; chunks = chunker.split(event.text(), 800, 100);    // size, overlap (Phase 8)
+        List&lt;float[]&gt; vectors = embeddings.embedBatch(chunks);          // batch calls for throughput
+        vectorStore.upsert(event.docId(), chunks, vectors);              // idempotent: safe on redelivery
+        kafka.send("docs.embedded", new DocumentEmbedded(event.docId(), chunks.size()));
+    }
+}</code></pre>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🧩</span>Partitions cap parallelism</h5><p>In a consumer group, each partition is consumed by at most one consumer. Twelve consumers on six partitions means six sit idle. Partition by document or tenant ID to keep per-entity ordering.</p></div>
+    <div class="card"><h5><span class="ico">🚧</span>The model API is the real bottleneck</h5><p>Embedding and LLM APIs have rate limits. Past that limit, adding consumers only adds 429s. Use a shared rate limiter, batch requests, and alert on <strong>consumer lag</strong>, not just errors.</p></div>
+    <div class="card"><h5><span class="ico">♻️</span>Idempotency &amp; retries</h5><p>Kafka delivers at-least-once by default, so make writes idempotent (upsert by doc ID). Send poison messages to a dead-letter topic after N attempts instead of blocking the partition.</p></div>
+    <div class="card"><h5><span class="ico">🌊</span>Streaming inference</h5><p>Classify or enrich events in-stream (Kafka Streams or Flink calling a model), and write results to a new topic. Keep model calls off the critical path of the producer.</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🌊</span><h4>Kafka Ingestion Simulator: partitions, consumers &amp; rate limits</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-kafka"></div>
+  </div>
+
+  <h4>Designing a reliable LLM consumer</h4>
+  <ol>
+    <li><strong>Commit offsets after processing, not before.</strong> If the consumer crashes mid-document, the message is redelivered, which is why writes must be idempotent (upsert by document ID and chunk index, never blind inserts).</li>
+    <li><strong>Separate retryable from permanent failures.</strong> A 429, 529 or timeout is retryable: back off, or send the message to a retry topic with a delay (<code>ingest.retry.1m</code>, <code>ingest.retry.10m</code>). A document that can't be parsed, or a request rejected as invalid, is permanent: send it straight to the dead-letter topic with the error attached, and alert someone.</li>
+    <li><strong>Don't block the poll loop.</strong> A slow LLM call longer than <code>max.poll.interval.ms</code> makes the broker think the consumer died and triggers a rebalance, and then the same messages get processed twice. Keep batches small, process asynchronously with bounded concurrency, or pause partitions while work is in flight. The same rule applies to Kafka Streams threads.</li>
+    <li><strong>Carry versions in the message.</strong> Record the embedding model and chunking version with every output, so a re-index (Phase 8) can tell old vectors from new.</li>
+  </ol>
+
+  <div class="worked"><div class="w-head">Sizing partitions and consumers</div><div class="w-body">
+    <p>Documents arrive at a peak of 600 per minute. One consumer instance, with 4 concurrent embedding calls, processes 40 documents per minute. The embedding API allows 3,000 requests per minute, and each document averages 6 chunks embedded in a single batched request.</p>
+    <ol class="w-steps">
+      <li><strong>Consumers needed:</strong> \( 600 / 40 = 15 \) instances at peak.</li>
+      <li><strong>Partitions:</strong> at least 15, since each partition goes to at most one consumer in the group. Choose 24 for headroom, because adding partitions later reshuffles key-to-partition ordering.</li>
+      <li><strong>API ceiling:</strong> 600 documents per minute at one batched request each is 600 requests per minute, well under 3,000. If each chunk were a separate request, it would be 3,600 per minute, over the limit: batching is what makes the design fit.</li>
+      <li><strong>Lag check:</strong> a burst of 30,000 documents with 15 consumers clears in \( 30{,}000 / 600 = 50 \) minutes. If the freshness SLO is 15 minutes, autoscale consumers on lag (KEDA's Kafka trigger), up to the partition count and the API limit.</li>
+    </ol>
+    <div class="answer">Size from three numbers: arrival rate, per-consumer throughput and the downstream API limit. The smallest ceiling wins, and in LLM pipelines it's usually the API.</div>
+  </div></div>
+
+  <h3 id="mlops">Classic MLOps awareness</h3>
+  <p>When your system includes models you train (Phases 2–3 or Phase 11's fine-tunes), you need the classic MLOps toolkit. <strong>MLflow</strong> is the most common open-source choice: <em>experiment tracking</em> (parameters, metrics and artifacts of every training run), a <em>model registry</em> (versioned models with aliases such as "champion" and "challenger", and an approval workflow), and model packaging for serving. Recent MLflow versions also cover LLM tracing and evaluation.</p>
+  <p>Models also decay without any code change, because the world changes. <strong>Data drift</strong> means the inputs shift (new products, new slang, a new customer segment); <strong>concept drift</strong> means the relationship between inputs and the right output shifts (what counts as "urgent" changes). A standard drift statistic for a binned feature is the <strong>Population Stability Index</strong>:</p>
+  <div class="eq"><span class="eq-label">Population Stability Index</span>
+    $$\mathrm{PSI} = \sum_{i=1}^{B} \left(a_i - e_i\right)\,\ln\!\frac{a_i}{e_i}$$
+    <dl class="eq-legend">
+      <dt>\( e_i \)</dt><dd>share of the <strong>baseline</strong> (e.g. training or last month's) data in bin \( i \)</dd>
+      <dt>\( a_i \)</dt><dd>share of the <strong>current</strong> production data in bin \( i \)</dd>
+      <dt>\( B \)</dt><dd>number of bins (for an LLM app: query topics, input length buckets, languages, retrieval-score buckets)</dd>
+    </dl>
+    <p class="eq-plain">A common rule of thumb: PSI below 0.1 means stable, 0.1–0.25 moderate shift worth a look, above 0.25 a significant shift: re-evaluate, and possibly update prompts, the RAG corpus or the model.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>📡</span><h4>Drift Monitor: compute PSI on query topics</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-drift"></div>
+  </div>
+
+  <div class="worked"><div class="w-head">PSI by hand</div><div class="w-body">
+    <p>Query topics, three bins. Baseline shares \( e = (0.5, 0.3, 0.2) \) for billing, technical and account; this week \( a = (0.4, 0.3, 0.3) \).</p>
+    <ol class="w-steps">
+      <li><strong>Billing:</strong> \( (0.4 - 0.5)\ln(0.4/0.5) = (-0.1)(-0.2231) = 0.0223 \).</li>
+      <li><strong>Technical:</strong> \( (0.3 - 0.3)\ln 1 = 0 \).</li>
+      <li><strong>Account:</strong> \( (0.3 - 0.2)\ln(0.3/0.2) = (0.1)(0.4055) = 0.0405 \).</li>
+      <li><strong>PSI</strong> \( = 0.0223 + 0 + 0.0405 \approx 0.063 \).</li>
+    </ol>
+    <div class="answer">Below 0.1: stable overall. But note that each term is non-negative (the sign of \( a_i - e_i \) always matches the sign of the log), so PSI never cancels out, and the account bin contributes most. A 50% rise in account questions might still deserve a look at that slice's eval scores, even when the total is "stable". If a bin can be empty, add a small constant (for example 0.0001) to every share to avoid \( \ln 0 \).</div>
+  </div></div>
+
+  <h4>Drift signals specific to LLM applications</h4>
+  <ul>
+    <li><strong>Input drift:</strong> topic mix, language mix, query length, new product names the retriever has never seen.</li>
+    <li><strong>Retrieval drift:</strong> falling top-1 similarity scores, more "no relevant document" cases, a corpus that's going stale.</li>
+    <li><strong>Output drift:</strong> answer length, refusal rate, citation rate, judge scores on sampled traffic.</li>
+    <li><strong>Feedback drift:</strong> thumbs-down rate, escalations to humans, repeated questions in the same session.</li>
+    <li><strong>Provider change:</strong> pin model IDs and re-run the golden set before moving to a new version (Section 13.2).</li>
+  </ul>
+
+  <pre data-lang="python" data-title="track_and_register.py — MLflow for a model you train"><code>import mlflow
+from mlflow import MlflowClient
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import f1_score
+
+mlflow.set_experiment("ticket-urgency")
+
+with mlflow.start_run(run_name="logreg-C1"):
+    model = LogisticRegression(C=1.0, max_iter=1000).fit(X_train, y_train)
+    f1 = f1_score(y_val, model.predict(X_val))
+
+    mlflow.log_param("C", 1.0)
+    mlflow.log_param("features", "tfidf-20k")
+    mlflow.log_metric("val_f1", f1)
+    info = mlflow.sklearn.log_model(model, name="model",
+                                    registered_model_name="ticket-urgency")
+
+# After review: point the "champion" alias at this version; serving loads models:/ticket-urgency@champion
+client = MlflowClient()
+client.set_registered_model_alias("ticket-urgency", "champion",
+                                  info.registered_model_version)</code></pre>
+  <p>The pattern mirrors what you already do for services: every training run is recorded and comparable, the registry is the artifact repository, and the alias is the deployment pointer. Promoting a new model means moving the alias after its evaluation passes, and rollback means moving it back.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 13.5</span>
+    <ol>
+      <li>Baseline \( e = (0.6, 0.4) \), current \( a = (0.3, 0.7) \). Compute PSI and interpret it.</li>
+      <li>A consumer group has 8 partitions, and lag keeps growing. Someone scales consumers from 8 to 16. What happens?</li>
+      <li>Your consumer embeds a document, writes vectors, then crashes before committing the offset. What happens on restart, and what design makes it harmless?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( (-0.3)\ln 0.5 + (0.3)\ln 1.75 = 0.2079 + 0.1679 \approx 0.376 \). Above 0.25: a significant shift. Re-run the evals on recent traffic and check whether prompts, retrieval or the model need updating.</p>
+      <p><b>2.</b> Nothing useful: only 8 consumers can be assigned partitions, and the other 8 sit idle. Increase partitions (and check that the downstream API limit isn't the real bottleneck), or raise per-consumer concurrency.</p>
+      <p><b>3.</b> The message is redelivered and the document processed again. With idempotent upserts keyed by document ID and chunk index, the second write overwrites the first with identical data, so the only cost is a repeated embedding call.</p>
+    </div></details>
+  </div>
+  <div class="callout key"><span class="callout-title">The production checklist</span><p>✅ Golden-set evals gate every release · ✅ prompts and model IDs versioned and logged per request · ✅ traces with tokens, latency, cost and quality scores · ✅ PII redaction before logs and traces · ✅ per-user rate limits and spending alerts · ✅ retries, fallbacks and circuit breakers · ✅ prompt caching and model routing · ✅ async pipelines with lag alerts and dead-letter topics · ✅ drift and online-quality monitoring with an owner who gets paged.</p></div>
+
+  <div class="quiz" data-title="Quiz · Pipelines & MLOps">
+    <div class="q" data-answer="2">
+      <div class="q-text">Consumer lag on <code>docs.parsed</code> keeps growing. You scaled consumers from 6 to 24 and nothing improved. Most likely cause?</div>
+      <div class="q-opts"><button class="q-opt">Kafka is too slow</button><button class="q-opt">The documents are too small</button><button class="q-opt">The topic has 6 partitions (extra consumers idle) and/or the embedding API rate limit caps throughput</button><button class="q-opt">The JVM needs more heap</button></div>
+      <div class="q-explain"><b>Two ceilings:</b> partitions limit parallel consumers; the model API's rate limit caps total throughput. Batch requests, raise limits, or add partitions.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">PSI on query topics jumped from 0.04 to 0.31 after a product launch. What should you do?</div>
+      <div class="q-opts"><button class="q-opt">Ignore it; the code didn't change</button><button class="q-opt">Treat it as significant drift: sample new queries, add them to the golden set, re-run evals and update the RAG corpus or prompts</button><button class="q-opt">Delete the baseline</button><button class="q-opt">Lower the PSI threshold</button></div>
+      <div class="q-explain"><b>Significant drift.</b> Users are asking new things; make sure your evals and knowledge cover them.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A service receives 50 requests per second, each taking 4 seconds end to end. How many requests are in flight on average (Little's law)?</li>
+      <li><span class="lvl e">warm-up</span>A 99.9% monthly availability SLO allows how many minutes of downtime in a 30-day month?</li>
+      <li><span class="lvl m">core</span>Two self-hosted GPUs cost $3 per hour each. The equivalent API traffic costs $0.004 per request. Ignoring engineering time, at what daily volume does self-hosting break even, and what costs does that comparison leave out?</li>
+      <li><span class="lvl m">core</span>A per-tenant token bucket has capacity 30,000 tokens and refills at 250 tokens per second. What is the largest burst, how long does an empty bucket take to refill, and what is the sustained rate per minute?</li>
+      <li><span class="lvl m">core</span>Query topics were evenly split across four bins last quarter; this week they are 10%, 20%, 30% and 40%. Compute the PSI and interpret it.</li>
+      <li><span class="lvl h">challenge</span>Design the release pipeline for a prompt change to a customer-facing assistant: the stages, the gates, what you monitor during rollout, and the automatic rollback criteria.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( L = \lambda W = 50 \times 4 = 200 \) concurrent requests, which sizes connection pools, thread pools and provider concurrency limits.</p>
+      <p><b>2.</b> \( 30 \times 24 \times 60 \times 0.001 = 43.2 \) minutes.</p>
+      <p><b>3.</b> GPUs: \( 2 \times 3 \times 24 = \$144 \) per day; break-even \( 144/0.004 = 36{,}000 \) requests per day, assuming two GPUs can serve that load. Left out: engineering and on-call time, redundancy (a second replica set for availability), idle capacity at night, model upgrades, evaluation, and the quality difference between the models.</p>
+      <p><b>4.</b> Burst 30,000 tokens; refill \( 30{,}000/250 = 120 \) s; sustained \( 250 \times 60 = 15{,}000 \) tokens per minute.</p>
+      <p><b>5.</b> \( \sum (a_i - e_i)\ln(a_i/e_i) \) with \( e_i = 0.25 \): \( (-0.15)\ln 0.4 + (-0.05)\ln 0.8 + (0.05)\ln 1.2 + (0.15)\ln 1.6 \approx 0.137 + 0.011 + 0.009 + 0.071 = 0.228 \). Between 0.1 and 0.25: a moderate shift worth investigating. Re-run the evaluations on recent traffic, weighted toward the growing topics.</p>
+      <p><b>6.</b> One strong design: the prompt lives in version control with an ID; CI runs unit and contract tests, then the golden-set evaluation, and blocks the merge if the pass rate falls below the threshold or any critical slice regresses (with a significance check, Phase 12). The change ships behind a feature flag: shadow traffic first if possible, then a 5% canary, then 25%, 50% and 100% over hours or days. Monitor online judge scores, thumbs-down and escalation rates, refusal rate, latency and tokens per request, comparing canary against control. Roll back automatically if the canary's error rate, p95 latency or cost per request exceeds control by a set margin, or if a guardrail metric crosses its limit; every request logs the prompt version so issues can be traced.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Efficient Memory Management for Large Language Model Serving with PagedAttention</span><span class="rl-meta">Kwon et al. · SOSP, 2023</span><span class="rl-why">The vLLM paper: why KV-cache memory management determines serving throughput.</span></li>
+    <li><span class="rl-title">Site Reliability Engineering</span><span class="rl-meta">Beyer, Jones, Petoff &amp; Murphy (eds.) · O'Reilly, 2016 (free online)</span><span class="rl-why">SLOs, error budgets, monitoring and release engineering, all of which apply to LLM systems.</span></li>
+    <li><span class="rl-title">Hidden Technical Debt in Machine Learning Systems</span><span class="rl-meta">Sculley et al. · NeurIPS, 2015</span><span class="rl-why">The classic paper on why ML systems are hard to maintain.</span></li>
+    <li><span class="rl-title">Designing Machine Learning Systems</span><span class="rl-meta">Chip Huyen · O'Reilly, 2022</span><span class="rl-why">Data distribution shift, monitoring and continual learning in production.</span></li>
+    <li><span class="rl-title">OpenTelemetry Semantic Conventions for Generative AI</span><span class="rl-meta">opentelemetry.io</span><span class="rl-why">The standard attribute names for model calls in traces and metrics.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The road goes ever on, and now it runs in production.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="API vs self-host">APIs: frontier quality, zero ops, pay per token. Self-host: open models, steady high volume, data control, GPU ops burden.</div>
+    <div class="flash" data-front="TTFT vs TPOT">Time to first token (queue + prefill) vs time per output token (decode). Total ≈ TTFT + (n−1)·TPOT.</div>
+    <div class="flash" data-front="Continuous batching">Refill a freed batch slot immediately at each decode step: higher GPU utilization and throughput.</div>
+    <div class="flash" data-front="PagedAttention">vLLM's paged KV cache: fixed-size blocks, little fragmentation, more concurrent requests.</div>
+    <div class="flash" data-front="GPUs on Kubernetes">NVIDIA device plugin → nvidia.com/gpu limits; node selectors/taints; weight cache volumes; long startup probes.</div>
+    <div class="flash" data-front="CI/CD for AI">Version prompts and model IDs; run golden-set evals in the pipeline; gate on regressions; canary or shadow rollout.</div>
+    <div class="flash" data-front="LLM observability">Traces with nested spans + tokens, latency percentiles, cost per request/feature/tenant, quality scores.</div>
+    <div class="flash" data-front="OTel GenAI">Semantic conventions such as gen_ai.request.model and gen_ai.usage.input_tokens / output_tokens.</div>
+    <div class="flash" data-front="Prompt caching">Provider reuses an identical prompt prefix: cheaper input tokens and lower TTFT. Stable content first.</div>
+    <div class="flash" data-front="Semantic cache risk">Similar ≠ same answer. Exclude user-specific and time-sensitive queries; tune the threshold with evals.</div>
+    <div class="flash" data-front="Resilience trio">Retries with backoff + jitter, fallback models, circuit breakers (fail fast during outages).</div>
+    <div class="flash" data-front="Model routing">Send each request to the cheapest model that passes evals for that request type.</div>
+    <div class="flash" data-front="Batch processing">Asynchronous API at 50% of the price for work nobody is waiting on.</div>
+    <div class="flash" data-front="Kafka for AI">Decouple, absorb bursts, replay. Partitions cap consumers; the model API rate limit caps throughput.</div>
+    <div class="flash" data-front="PSI">Σ (a−e)·ln(a/e). &lt;0.1 stable, 0.1–0.25 moderate, &gt;0.25 significant drift.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice: your capstone runway</span>
+    <ol>
+      <li>Run a small open model with Ollama locally, then with vLLM in Docker on a GPU (or a cloud notebook). Measure TTFT and tokens/s at 1, 8 and 32 concurrent requests.</li>
+      <li>Containerize your Phase 8 RAG app and deploy it to a local Kubernetes cluster (kind or minikube) with secrets, probes and resource limits.</li>
+      <li>Add a Jenkins (or GitHub Actions) stage that runs your Phase 12 golden set and fails the build on a regression.</li>
+      <li>Instrument the app with Datadog LLM Observability or Langfuse; build a dashboard with p95 latency, tokens and cost per request.</li>
+      <li>Add prompt caching, a fallback model and a circuit breaker; simulate an outage by pointing the primary at a bad URL.</li>
+      <li>Build a Kafka ingestion pipeline (parser → embedder → indexer) with a dead-letter topic, and watch consumer lag while you upload 1,000 documents.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">🏁 The end of the road, and the beginning of the capstones</span><p>You've walked from Python and NumPy through classical ML, neural networks, transformers and LLM training, to building, evaluating, securing and operating real AI systems. Phase 14's capstone projects in the roadmap are where you prove it to yourself: build them in order, measure them with evals, and ship them with the practices from this phase. <em>"All we have to decide is what to do with the time that is given us."</em> (Gandalf). Go build something.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-13.js"></script>
+</body>
+</html>

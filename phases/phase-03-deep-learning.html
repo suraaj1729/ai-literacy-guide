@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 3 · Deep Learning Fundamentals — The One Guide</title>
+<meta name="description" content="Neurons, backpropagation, optimizers, CNNs, RNNs, LSTMs, autoencoders, VAEs, GANs and diffusion models, with a live in-browser neural network playground.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="3">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 03 · Book II · The Mines of Moria</span>
+      <h1>Deep Learning <span class="accent">Fundamentals</span></h1>
+      <p class="lede">Logistic regression is a single artificial neuron. Stack thousands of them into layers, train them all at once with <strong>backpropagation</strong>, and you get models that see (CNNs), read sequences (RNNs, LSTMs) and create (autoencoders, GANs, diffusion). This phase digs down to the foundations every transformer is built on, with a real neural network training live in your browser.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>14</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🔥 Framework: <b>PyTorch</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">03</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Explain what a neuron computes and why activation functions are essential</li>
+      <li>Trace forward propagation and backpropagation through a network</li>
+      <li>Compare SGD, Momentum, RMSProp and Adam</li>
+      <li>Diagnose vanishing/exploding gradients and apply dropout, BatchNorm and early stopping</li>
+      <li>Describe convolutions, pooling, ResNet skip connections and transfer learning</li>
+      <li>Explain RNNs, LSTM gates and why sequence models led to attention</li>
+      <li>Explain autoencoders, VAEs, GANs and diffusion models</li>
+      <li>Write a standard PyTorch training loop</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="ann">
+  <div class="section-head">
+    <span class="section-num">3.1</span>
+    <div><h2>Neural Network Basics</h2><p>From one artificial neuron to deep networks that learn their own features.</p></div>
+  </div>
+
+  <p class="lead-p">Classical ML needs <em>you</em> to engineer good features. Deep learning's breakthrough is that the network <strong>learns the features itself</strong>, layer by layer, from raw data. Early layers learn simple patterns, later layers combine them into increasingly abstract concepts. That ability to learn representations is why deep learning conquered images, speech and language.</p>
+
+  <h3 id="neuron">The artificial neuron</h3>
+  <p>Loosely inspired by biology (inputs arrive at dendrites, and the cell "fires" if stimulation passes a threshold), an artificial neuron does two things: a <strong>weighted sum</strong> of its inputs plus a bias, followed by a non-linear <strong>activation function</strong>.</p>
+  <div class="eq"><span class="eq-label">A single neuron</span>
+    $$z = \sum_{i=1}^{n} w_i x_i + b = \mathbf{w}^\top\mathbf{x} + b, \qquad a = \phi(z)$$
+    <dl class="eq-legend">
+      <dt>\( x_i \)</dt><dd>inputs (raw features, or outputs of the previous layer)</dd>
+      <dt>\( w_i, b \)</dt><dd>learnable weights and bias</dd>
+      <dt>\( z \)</dt><dd>the pre-activation (the "logit")</dd>
+      <dt>\( \phi \)</dt><dd>the activation function (ReLU, sigmoid, tanh…)</dd>
+      <dt>\( a \)</dt><dd>the neuron's output, its <em>activation</em></dd>
+    </dl>
+    <p class="eq-plain">Weigh the evidence, add a bias, then pass the result through a non-linear "squash". With a sigmoid, this is exactly logistic regression.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🔘</span><h4>Anatomy of a Neuron</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-neuron"></div>
+  </div>
+  <div class="worked"><div class="w-head">Computing one neuron's output</div><div class="w-body">
+    <p>Inputs \( \mathbf{x} = [2.0,\ -1.0,\ 0.5] \), weights \( \mathbf{w} = [0.4,\ 0.3,\ -0.6] \), bias \( b = 0.1 \).</p>
+    <ol class="w-steps">
+      <li><strong>Weighted sum:</strong> \( z = 0.4(2.0) + 0.3(-1.0) + (-0.6)(0.5) + 0.1 = 0.8 - 0.3 - 0.3 + 0.1 = 0.3 \).</li>
+      <li><strong>ReLU:</strong> \( a = \max(0, 0.3) = 0.3 \).</li>
+      <li><strong>Sigmoid instead:</strong> \( a = 1/(1 + e^{-0.3}) \approx 0.574 \).</li>
+      <li><strong>If the bias were −0.5</strong>, \( z = -0.3 \): ReLU outputs exactly 0 (the neuron is "off"), while sigmoid outputs 0.426.</li>
+    </ol>
+    <div class="answer">A neuron is a dot product, a shift and a squash. The bias sets how easily it "fires": a large negative bias means the inputs must be strongly aligned with the weights before the neuron activates. Geometrically, the weights define a direction in input space and the neuron responds to how far the input lies along it.</div>
+  </div></div>
+
+  <p>Historically, the <strong>perceptron</strong> (Rosenblatt, 1958) used a hard step function as activation. In 1969 Minsky and Papert showed that a single perceptron can't learn XOR, since no straight line separates it. That contributed to the first "AI winter". The fix, multiple layers trained with backpropagation, took until the 1980s to catch on and until the 2010s (GPUs and big data) to dominate.</p>
+
+  <h3 id="activations">Activation functions: why non-linearity matters</h3>
+  <p>Without an activation function, a neuron is just a linear function, and <strong>stacking linear functions gives another linear function</strong>: \( W_2(W_1\mathbf{x}) = (W_2W_1)\mathbf{x} \). A 100-layer network without non-linearities is mathematically equivalent to one layer. Activation functions are what let networks bend, fold and carve space into complex shapes.</p>
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Activation Function Gallery</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-acts"></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Activation</th><th>Formula</th><th>Range</th><th>Used in</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Sigmoid</strong></td><td>\( \frac{1}{1+e^{-z}} \)</td><td>(0, 1)</td><td>Binary outputs, gates inside LSTMs</td></tr>
+      <tr><td><strong>Tanh</strong></td><td>\( \frac{e^z - e^{-z}}{e^z + e^{-z}} \)</td><td>(−1, 1)</td><td>RNN hidden states</td></tr>
+      <tr><td><strong>ReLU</strong></td><td>\( \max(0, z) \)</td><td>[0, ∞)</td><td>Default for hidden layers since ~2012 (CNNs)</td></tr>
+      <tr><td><strong>Leaky ReLU</strong></td><td>\( \max(0.01z, z) \)</td><td>(−∞, ∞)</td><td>Avoids "dead" ReLU neurons</td></tr>
+      <tr><td><strong>GELU</strong></td><td>\( z\,\Phi(z) \)</td><td>≈ (−0.17, ∞)</td><td><strong>Transformers</strong> (BERT, GPT); SwiGLU in Llama</td></tr>
+      <tr><td><strong>Softmax</strong></td><td>\( \frac{e^{z_i}}{\sum_j e^{z_j}} \)</td><td>(0, 1), sums to 1</td><td>Multi-class output layer, attention weights</td></tr>
+    </tbody>
+  </table></div>
+
+  <h4>Derivatives matter as much as shapes</h4>
+  <p>Backpropagation multiplies by each activation's <em>derivative</em>, so the derivative decides how well gradients flow:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Activation</th><th>Derivative</th><th>Consequence</th></tr></thead>
+    <tbody>
+      <tr><td>Sigmoid</td><td>\( \sigma(z)(1 - \sigma(z)) \), at most 0.25</td><td>Gradients shrink at every layer; near-zero when the neuron saturates (|z| large)</td></tr>
+      <tr><td>Tanh</td><td>\( 1 - \tanh^2(z) \), at most 1</td><td>Better than sigmoid (zero-centered, larger slope) but still saturates</td></tr>
+      <tr><td>ReLU</td><td>1 if \( z &gt; 0 \), else 0</td><td>Gradients pass through unchanged when active; cheap to compute. But a neuron whose input is always negative gets zero gradient forever: a "dead ReLU"</td></tr>
+      <tr><td>Leaky ReLU / GELU</td><td>small but non-zero for \( z &lt; 0 \)</td><td>No dead neurons; GELU's smooth curve tends to train slightly better in transformers</td></tr>
+    </tbody>
+  </table></div>
+  <p>Modern LLMs often use <strong>gated</strong> variants in their feed-forward layers, such as SwiGLU: two linear projections of the input, one passed through a smooth activation (Swish) and multiplied element-wise by the other. The gate lets the network control, per feature, how much information passes through.</p>
+
+  <h4>Choosing the output layer</h4>
+  <p>Hidden layers use ReLU-family activations; the <em>output</em> layer's activation and loss are dictated by the task:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Task</th><th>Output units</th><th>Output activation</th><th>Loss</th><th>PyTorch</th></tr></thead>
+    <tbody>
+      <tr><td>Regression</td><td>1 per target</td><td>none (linear)</td><td>MSE or Huber</td><td><code>nn.MSELoss</code></td></tr>
+      <tr><td>Binary classification</td><td>1</td><td>sigmoid</td><td>binary cross-entropy</td><td><code>nn.BCEWithLogitsLoss</code></td></tr>
+      <tr><td>Multi-class (one label)</td><td>K</td><td>softmax</td><td>categorical cross-entropy</td><td><code>nn.CrossEntropyLoss</code></td></tr>
+      <tr><td>Multi-label (several labels)</td><td>K</td><td>sigmoid per unit</td><td>BCE per unit</td><td><code>nn.BCEWithLogitsLoss</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>Note that PyTorch's loss functions take raw <strong>logits</strong> and apply the sigmoid or softmax internally, in a numerically stable way (the log-sum-exp trick from Phase 0). Don't add your own softmax before <code>CrossEntropyLoss</code>; it's a common bug that silently degrades training.</p>
+
+  <h3 id="layers">Layers &amp; forward propagation</h3>
+  <p>Neurons are organized into <strong>layers</strong>. In a fully connected (<em>dense</em>) layer, every neuron receives every output of the previous layer. A network is made of an <strong>input layer</strong> (the features), one or more <strong>hidden layers</strong>, and an <strong>output layer</strong> (the prediction). "Deep" just means many hidden layers. Computing a layer for a whole batch at once is a single matrix multiplication, which is why GPUs matter:</p>
+  <div class="eq"><span class="eq-label">Forward propagation, layer by layer</span>
+    $$\mathbf{a}^{[0]} = \mathbf{x}, \qquad \mathbf{z}^{[l]} = W^{[l]}\mathbf{a}^{[l-1]} + \mathbf{b}^{[l]}, \qquad \mathbf{a}^{[l]} = \phi\big(\mathbf{z}^{[l]}\big)$$
+    <dl class="eq-legend">
+      <dt>\( W^{[l]} \)</dt><dd>layer \( l \)'s weight matrix, of shape (neurons in layer \( l \)) × (neurons in layer \( l-1 \))</dd>
+      <dt>\( \mathbf{a}^{[l]} \)</dt><dd>the activations (outputs) of layer \( l \), which become the next layer's input</dd>
+    </dl>
+    <p class="eq-plain">Data flows forward: multiply by a matrix, add a bias, apply the non-linearity, repeat. The last layer produces the prediction, and the loss compares it with the truth.</p>
+  </div>
+  <div class="worked"><div class="w-head">Solving XOR with two hidden neurons</div><div class="w-body">
+    <p>XOR outputs 1 when exactly one input is 1. No single line separates it, but a hidden layer of two ReLU neurons can. Use these hand-picked weights:</p>
+    <ul>
+      <li>Hidden neuron 1: \( h_1 = \text{ReLU}(x_1 + x_2) \), which counts how many inputs are on.</li>
+      <li>Hidden neuron 2: \( h_2 = \text{ReLU}(x_1 + x_2 - 1) \), which fires only when <em>both</em> are on.</li>
+      <li>Output: \( y = h_1 - 2h_2 \).</li>
+    </ul>
+    <div class="table-wrap"><table>
+      <thead><tr><th>\(x_1, x_2\)</th><th>\(h_1\)</th><th>\(h_2\)</th><th>\(y = h_1 - 2h_2\)</th></tr></thead>
+      <tbody>
+        <tr><td>0, 0</td><td>0</td><td>0</td><td>0</td></tr>
+        <tr><td>0, 1</td><td>1</td><td>0</td><td>1</td></tr>
+        <tr><td>1, 0</td><td>1</td><td>0</td><td>1</td></tr>
+        <tr><td>1, 1</td><td>2</td><td>1</td><td>0</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">The hidden layer transformed the inputs into a new representation, \( (h_1, h_2) \), in which the problem <em>is</em> linearly solvable. That's the essence of deep learning: each layer re-represents the data so that the next layer's job becomes easier. Training finds such weights automatically instead of by hand.</div>
+  </div></div>
+
+  <h4>Counting parameters</h4>
+  <p>A dense layer from \( n_{\text{in}} \) to \( n_{\text{out}} \) neurons has \( n_{\text{in}} \times n_{\text{out}} \) weights plus \( n_{\text{out}} \) biases. The PyTorch network later in this section (20 → 64 → 64 → 3) has \( (20 \cdot 64 + 64) + (64 \cdot 64 + 64) + (64 \cdot 3 + 3) = 1{,}344 + 4{,}160 + 195 = 5{,}699 \) parameters. Counting parameters tells you how much memory a model needs and roughly how much data it can absorb without overfitting; LLMs are described the same way ("7B" means about 7 billion parameters).</p>
+
+  <div class="callout key"><span class="callout-title">Universal approximation</span><p>A network with just one hidden layer and enough neurons can approximate <em>any</em> continuous function to arbitrary precision (the Universal Approximation Theorem). In practice <strong>deep</strong> networks are far more efficient than wide shallow ones. Each layer reuses the previous one's features, building a hierarchy: edges → shapes → objects, or characters → words → meaning.</p></div>
+
+  <h3 id="backprop">Backpropagation</h3>
+  <p>Training needs the gradient of the loss with respect to <em>every</em> weight, potentially billions of them. <strong>Backpropagation</strong> computes all of them in a single backward pass by applying the <strong>chain rule</strong> (Phase 0) from the output back to the input, reusing intermediate results along the way. Computing gradients costs only about twice as much as the forward pass itself.</p>
+  <div class="eq"><span class="eq-label">Chain rule through one neuron</span>
+    $$\frac{\partial L}{\partial w} = \underbrace{\frac{\partial L}{\partial a}}_{\text{from the layer above}} \cdot \underbrace{\frac{\partial a}{\partial z}}_{\phi'(z)} \cdot \underbrace{\frac{\partial z}{\partial w}}_{= x}$$
+    <p class="eq-plain">How much a weight affects the loss = (how much the neuron's output affects the loss) × (the slope of its activation) × (the input that weight multiplies). Each layer passes its "blame" backward to the layer below.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🔁</span><h4>Backpropagation, Step by Step</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-backprop"></div>
+  </div>
+  <h4>Backpropagation for a whole layer</h4>
+  <p>Define the <strong>error signal</strong> of layer \(l\) as \( \boldsymbol{\delta}^{[l]} = \partial L / \partial \mathbf{z}^{[l]} \): how much the loss changes with each neuron's pre-activation. Four equations then compute every gradient, starting at the output and moving backwards:</p>
+  <div class="eq"><span class="eq-label">The backpropagation equations</span>
+    $$\boldsymbol{\delta}^{[L]} = \frac{\partial L}{\partial \mathbf{a}^{[L]}} \odot \phi'\big(\mathbf{z}^{[L]}\big), \qquad \boldsymbol{\delta}^{[l]} = \Big(W^{[l+1]\top}\boldsymbol{\delta}^{[l+1]}\Big) \odot \phi'\big(\mathbf{z}^{[l]}\big)$$
+    $$\frac{\partial L}{\partial W^{[l]}} = \boldsymbol{\delta}^{[l]}\,\mathbf{a}^{[l-1]\top}, \qquad \frac{\partial L}{\partial \mathbf{b}^{[l]}} = \boldsymbol{\delta}^{[l]}$$
+    <dl class="eq-legend">
+      <dt>first line</dt><dd>the error at the output layer, then the error passed backwards: multiply by the transposed weights (sending blame along the same connections the signal came through), then by the local activation slope</dd>
+      <dt>second line</dt><dd>a weight's gradient is its neuron's error times the input that weight multiplied: the "error × input" pattern again</dd>
+    </dl>
+    <p class="eq-plain">For softmax with cross-entropy, or sigmoid with binary cross-entropy, the output error simplifies to \( \boldsymbol{\delta}^{[L]} = \hat{\mathbf{y}} - \mathbf{y} \): prediction minus truth.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A complete forward and backward pass with numbers</div><div class="w-body">
+    <p>A network with 2 inputs, 2 hidden ReLU neurons and 1 linear output, trained with \( L = \tfrac{1}{2}(\hat{y} - y)^2 \). Input \( \mathbf{x} = [1,\ 2] \), target \( y = 1 \).</p>
+    <p>Hidden weights \( W^{[1]} = \begin{bmatrix} 0.5 & -0.2 \\ 0.3 & 0.4 \end{bmatrix} \), biases \( \mathbf{b}^{[1]} = [0,\ 0] \). Output weights \( W^{[2]} = [1.0,\ -1.0] \), bias \( b^{[2]} = 0 \).</p>
+    <ol class="w-steps">
+      <li><strong>Hidden pre-activations:</strong> \( z_1 = 0.5(1) - 0.2(2) = 0.1 \); \( z_2 = 0.3(1) + 0.4(2) = 1.1 \). ReLU keeps both: \( \mathbf{a}^{[1]} = [0.1,\ 1.1] \).</li>
+      <li><strong>Output:</strong> \( \hat{y} = 1.0(0.1) - 1.0(1.1) = -1.0 \). Loss \( = \tfrac{1}{2}(-1 - 1)^2 = 2.0 \).</li>
+      <li><strong>Output error:</strong> \( \delta^{[2]} = \hat{y} - y = -2.0 \) (linear output, so the activation slope is 1).</li>
+      <li><strong>Output-layer gradients:</strong> \( \partial L / \partial W^{[2]} = \delta^{[2]}\,\mathbf{a}^{[1]} = [-0.2,\ -2.2] \); \( \partial L / \partial b^{[2]} = -2.0 \).</li>
+      <li><strong>Error sent back to the hidden layer:</strong> \( W^{[2]\top}\delta^{[2]} = [-2.0,\ 2.0] \). Both ReLUs were active (slope 1), so \( \boldsymbol{\delta}^{[1]} = [-2.0,\ 2.0] \).</li>
+      <li><strong>Hidden-layer gradients:</strong> \( \partial L / \partial W^{[1]} = \boldsymbol{\delta}^{[1]}\mathbf{x}^\top = \begin{bmatrix} -2 & -4 \\ 2 & 4 \end{bmatrix} \).</li>
+      <li><strong>Bias gradients</strong> are the errors themselves: \( \partial L/\partial \mathbf{b}^{[1]} = [-2.0,\ 2.0] \).</li>
+      <li><strong>Update</strong> every parameter with \( \eta = 0.05 \): \( W^{[2]} \to [1.01,\ -0.89] \), \( b^{[2]} \to 0.1 \), \( W^{[1]} \to \begin{bmatrix} 0.6 & 0.0 \\ 0.2 & 0.2 \end{bmatrix} \), \( \mathbf{b}^{[1]} \to [0.1,\ -0.1] \).</li>
+      <li><strong>Forward pass again:</strong> hidden activations \( [0.7,\ 0.5] \), output \( \hat{y} = 1.01(0.7) - 0.89(0.5) + 0.1 \approx 0.36 \), loss \( = \tfrac{1}{2}(0.36 - 1)^2 \approx 0.20 \).</li>
+    </ol>
+    <div class="answer">One step cut the loss from 2.0 to about 0.20. Read the signs: the prediction was too low, so every weight moved to raise it; hidden neuron 1 feeds the output positively, so its incoming weights grew, while neuron 2 feeds it negatively, so its incoming weights shrank. Backprop is nothing more than this bookkeeping, done for billions of weights at once.</div>
+  </div></div>
+
+  <div class="callout java"><span class="callout-title">You'll never write this by hand</span><p>Frameworks like PyTorch record every operation in a <strong>computational graph</strong> during the forward pass (<em>autograd</em>). Calling <code>loss.backward()</code> walks that graph in reverse and fills <code>.grad</code> on every parameter. It's a bit like how a profiler records a call stack and lets you trace back through it.</p></div>
+
+  <h3 id="playground">The neural network playground</h3>
+  <p>Time to train a real network. Below, a small multi-layer network runs forward and backward passes in your browser. The background shows its prediction at every point. Try the spiral with 0 hidden layers (it's just logistic regression, so it fails), then add layers and neurons, and watch it learn shapes no linear model could.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🧠</span><h4>Neural Network Playground: a live MLP trained by backprop</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-playground"></div>
+  </div>
+
+  <h3 id="optimizers">Optimizers: smarter ways down the mountain</h3>
+  <p>Plain SGD takes steps proportional to the current gradient. On real loss landscapes, with long narrow valleys, plateaus and saddle points, it crawls or zig-zags. Modern optimizers add memory and per-parameter step sizes:</p>
+  <div class="eq"><span class="eq-label">SGD with Momentum</span>
+    $$\mathbf{v} \leftarrow \beta\mathbf{v} + \nabla L, \qquad \theta \leftarrow \theta - \eta\,\mathbf{v}$$
+    <p class="eq-plain">Like a ball rolling downhill: it builds up velocity in consistent directions and damps out zig-zags. β ≈ 0.9.</p>
+  </div>
+  <div class="eq"><span class="eq-label">RMSProp</span>
+    $$\mathbf{s} \leftarrow \beta\mathbf{s} + (1-\beta)(\nabla L)^2, \qquad \theta \leftarrow \theta - \frac{\eta}{\sqrt{\mathbf{s}} + \epsilon}\nabla L$$
+    <p class="eq-plain">Divide each parameter's step by the recent size of its gradients. Steep directions get smaller steps, flat directions get bigger ones.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Adam = Momentum + RMSProp</span>
+    $$\mathbf{m} \leftarrow \beta_1\mathbf{m} + (1-\beta_1)\nabla L, \quad \mathbf{v} \leftarrow \beta_2\mathbf{v} + (1-\beta_2)(\nabla L)^2, \quad \theta \leftarrow \theta - \eta\frac{\hat{\mathbf{m}}}{\sqrt{\hat{\mathbf{v}}} + \epsilon}$$
+    <dl class="eq-legend"><dt>\( \hat{\mathbf{m}}, \hat{\mathbf{v}} \)</dt><dd>bias-corrected averages (they start at zero, so early values are scaled up)</dd><dt>defaults</dt><dd>\( \beta_1 = 0.9,\ \beta_2 = 0.999,\ \epsilon = 10^{-8} \)</dd></dl>
+    <p class="eq-plain">Momentum's direction plus RMSProp's adaptive step size. <strong>Adam (and AdamW, with decoupled weight decay) is the default optimizer for training transformers and LLMs.</strong></p>
+  </div>
+  <div class="worked"><div class="w-head">Adam's very first step</div><div class="w-body">
+    <p>One parameter, gradient \( g = 4.0 \) on step 1, with \( \beta_1 = 0.9,\ \beta_2 = 0.999,\ \eta = 0.001 \), and \( m = v = 0 \) initially.</p>
+    <ol class="w-steps">
+      <li><strong>Raw averages:</strong> \( m = 0.1 \times 4 = 0.4 \); \( v = 0.001 \times 16 = 0.016 \). Both are far too small, because they started at zero.</li>
+      <li><strong>Bias correction:</strong> \( \hat{m} = m / (1 - 0.9^1) = 4.0 \); \( \hat{v} = v / (1 - 0.999^1) = 16 \).</li>
+      <li><strong>Step:</strong> \( \eta\,\hat{m} / \sqrt{\hat{v}} = 0.001 \times 4 / 4 = 0.001 \).</li>
+      <li><strong>With gradient 400 instead of 4</strong>, the step is still \( 0.001 \times 400/400 = 0.001 \).</li>
+    </ol>
+    <div class="answer">Adam's step size is roughly η regardless of the gradient's scale: dividing by the root-mean-square gradient normalizes it away. That makes η meaningful in parameter units ("move each weight by about 0.001 per step") and makes Adam robust to badly scaled gradients, which is why it works out of the box on so many problems.</div>
+  </div></div>
+  <p><strong>AdamW</strong> fixes a subtle flaw: in plain Adam, L2 regularization added to the loss gets divided by \( \sqrt{\hat{v}} \) like any other gradient, so heavily updated weights are barely regularized. AdamW instead applies weight decay directly to the weights, \( \theta \leftarrow \theta - \eta\lambda\theta \), separately from the adaptive step. That's why it's called <em>decoupled</em> weight decay.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🏁</span><h4>Optimizer Race on a Tricky Landscape</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-optim"></div>
+  </div>
+  <h4>Epochs, batches &amp; learning-rate schedules</h4>
+  <p>Typical batch sizes range from 32 for small models to millions of tokens per batch for LLMs. The learning rate is the single most important hyperparameter, and it's rarely constant. A common schedule is <strong>warmup</strong> (ramp up from ~0 over the first steps, to avoid early instability) followed by <strong>cosine decay</strong> (gradually lower it so the model can settle into a good minimum). LLM training runs use exactly this.</p>
+
+  <h3 id="gradients">Vanishing &amp; exploding gradients</h3>
+  <p>Backprop multiplies many factors together, one or more per layer. If those factors are typically <strong>less than 1</strong>, the gradient shrinks exponentially as it travels backward and early layers stop learning (<strong>vanishing</strong>). If they're <strong>greater than 1</strong>, it grows exponentially and training blows up into NaNs (<strong>exploding</strong>). Sigmoid's derivative is at most 0.25, so 10 sigmoid layers can shrink a gradient by \( 0.25^{10} \approx 10^{-6} \).</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">⚡</span>ReLU-family activations</h5><p>The derivative is exactly 1 for positive inputs, so gradients don't shrink as they pass through.</p></div>
+    <div class="card"><h5><span class="ico">🎲</span>Careful initialization</h5><p><strong>Xavier/Glorot</strong> (for tanh) and <strong>He</strong> (for ReLU) scale the initial random weights so signal variance stays constant across layers.</p></div>
+    <div class="card"><h5><span class="ico">🛤️</span>Residual connections</h5><p>Skip connections (ResNet, Section 3.2) give gradients a "highway" straight back through the network. Every transformer uses them.</p></div>
+    <div class="card"><h5><span class="ico">✂️</span>Gradient clipping &amp; normalization</h5><p>Cap the gradient norm to stop explosions (standard in RNN and LLM training), and normalize activations (BatchNorm, LayerNorm).</p></div>
+  </div>
+
+  <h4>Initialization in detail</h4>
+  <p>Why not start all weights at zero? Because every neuron in a layer would compute the same output, receive the same gradient and stay identical forever: the network would have the capacity of a single neuron per layer. Random initialization <strong>breaks this symmetry</strong>. But the scale matters: a neuron sums \( n_{\text{in}} \) terms, so if each weight has variance \( \sigma^2 \), the output's variance is roughly \( n_{\text{in}}\sigma^2 \) times the input's. To keep signals from growing or shrinking from layer to layer, choose \( \sigma^2 \approx 1/n_{\text{in}} \):</p>
+  <div class="eq"><span class="eq-label">Standard initializations</span>
+    $$\text{Xavier/Glorot: } \operatorname{Var}(w) = \frac{2}{n_{\text{in}} + n_{\text{out}}} \qquad\qquad \text{He (Kaiming): } \operatorname{Var}(w) = \frac{2}{n_{\text{in}}}$$
+    <p class="eq-plain">He initialization doubles the variance because ReLU zeroes out about half its inputs, halving the signal's variance at each layer. PyTorch's layers use sensible defaults, so you rarely set this yourself, but it explains why a network with badly scaled custom weights may not train at all.</p>
+  </div>
+
+  <h4>Normalization layers</h4>
+  <div class="eq"><span class="eq-label">Batch normalization and layer normalization</span>
+    $$\hat{x} = \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}}, \qquad y = \gamma\,\hat{x} + \beta$$
+    <dl class="eq-legend">
+      <dt>BatchNorm</dt><dd>μ and σ² are computed for each feature <em>across the examples in the batch</em></dd>
+      <dt>LayerNorm</dt><dd>μ and σ² are computed for each example <em>across its features</em></dd>
+      <dt>\( \gamma, \beta \)</dt><dd>learned scale and shift, so the network can undo the normalization if that's useful</dd>
+    </dl>
+    <p class="eq-plain">Keep each layer's inputs in a stable, well-scaled range, which allows higher learning rates and faster, more reliable training.</p>
+  </div>
+  <p>BatchNorm depends on batch statistics, which creates two complications: it behaves differently in training (batch statistics) and inference (running averages collected during training, which is another reason <code>model.eval()</code> matters), and it works poorly with small batches or variable-length sequences. LayerNorm normalizes each example on its own, has neither problem, and is used in every transformer, usually in a slightly simpler form called RMSNorm (which skips subtracting the mean) in recent LLMs.</p>
+
+  <h4>Gradient clipping</h4>
+  <p>If the total gradient norm exceeds a threshold \( c \), rescale the whole gradient vector to length \( c \): \( \mathbf{g} \leftarrow \mathbf{g} \cdot \min\big(1,\ c / \lVert\mathbf{g}\rVert\big) \). The direction is preserved; only an occasional explosive step is tamed. A threshold of 1.0 is typical for transformers (<code>torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)</code>).</p>
+
+  <h3 id="dl-regularization">Regularization in deep learning</h3>
+  <p>Deep networks have enormous capacity and overfit easily. Alongside L2 weight decay (Phase 1), deep learning adds:</p>
+  <ul>
+    <li><strong>Dropout:</strong> during training, randomly switch off each neuron with probability \( p \) (e.g. 0.1–0.5). The network can't rely on any single neuron and must learn redundant, robust features. It's like training a huge ensemble of thinned networks. At inference dropout is turned off (and activations are scaled to compensate).</li>
+    <li><strong>Batch Normalization:</strong> normalize each layer's activations to mean 0 and variance 1 across the batch, then learn a scale and shift. Training is faster and more stable. <strong>Layer Normalization</strong> normalizes across features instead of the batch, and it's the version transformers use.</li>
+    <li><strong>Early stopping:</strong> monitor validation loss and stop when it stops improving, keeping the best checkpoint.</li>
+    <li><strong>Data augmentation:</strong> create new training examples by transforming existing ones (flip, crop, rotate or recolor images; paraphrase text). It's one of the most effective regularizers there is.</li>
+  </ul>
+  <div class="demo">
+    <div class="demo-head"><span>🎲</span><h4>Dropout in Action</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-dropout"></div>
+  </div>
+
+  <details class="deep"><summary>How dropout's scaling works ("inverted dropout")</summary><div class="deep-body">
+    <p>Suppose each neuron is kept with probability \( q = 1 - p \). During training, a neuron's expected output is \( q \cdot a \) instead of \( a \). If nothing were done, the next layer would see systematically larger inputs at inference time (when all neurons are on) than during training. Modern frameworks therefore divide the surviving activations by \( q \) <em>during training</em>: with \( p = 0.2 \), kept activations are multiplied by 1.25. The expected value then matches inference, where dropout simply does nothing.</p>
+  </div></details>
+  <p>Another simple regularizer for classifiers is <strong>label smoothing</strong>: instead of training toward a target of exactly 1 for the correct class and 0 elsewhere, use, say, 0.9 and spread 0.1 across the other classes. It discourages extreme overconfidence and often improves calibration (<code>nn.CrossEntropyLoss(label_smoothing=0.1)</code>).</p>
+
+  <h3 id="pytorch">The PyTorch training loop</h3>
+  <p><strong>PyTorch</strong> is the dominant deep learning framework in research and increasingly in industry; nearly every open LLM is built with it. Its training loop is explicit, and once you know it you can read almost any model's code:</p>
+  <pre data-lang="python" data-title="train.py"><code>import torch
+from torch import nn
+
+model = nn.Sequential(              # a 2-hidden-layer MLP
+    nn.Linear(20, 64), nn.ReLU(), nn.Dropout(0.2),
+    nn.Linear(64, 64), nn.ReLU(),
+    nn.Linear(64, 3))               # 3 classes -> logits
+
+loss_fn = nn.CrossEntropyLoss()     # softmax + cross-entropy in one
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0.01)
+
+for epoch in range(20):
+    model.train()                   # enables dropout
+    for X_batch, y_batch in train_loader:
+        logits = model(X_batch)                 # 1. forward pass
+        loss = loss_fn(logits, y_batch)         # 2. compute loss
+        optimizer.zero_grad()                   # 3. clear old gradients
+        loss.backward()                         # 4. backprop: fill .grad
+        optimizer.step()                        # 5. update weights
+
+    model.eval()                    # disables dropout
+    with torch.no_grad():           # no graph needed for evaluation
+        val_loss = sum(loss_fn(model(X), y) for X, y in val_loader)
+    print(f"epoch {epoch}: val_loss={val_loss:.3f}")</code></pre>
+  <h4>Feeding data: Dataset and DataLoader</h4>
+  <pre data-lang="python" data-title="data.py"><code>from torch.utils.data import Dataset, DataLoader
+
+class TicketDataset(Dataset):
+    def __init__(self, features, labels):
+        self.X = torch.tensor(features, dtype=torch.float32)
+        self.y = torch.tensor(labels, dtype=torch.long)
+    def __len__(self):                     # number of examples
+        return len(self.y)
+    def __getitem__(self, i):              # one (input, label) pair
+        return self.X[i], self.y[i]
+
+train_loader = DataLoader(TicketDataset(X_tr, y_tr), batch_size=64, shuffle=True)
+val_loader   = DataLoader(TicketDataset(X_va, y_va), batch_size=256)   # no shuffle needed
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model.to(device)                           # move parameters to the GPU
+# inside the loop: X_batch, y_batch = X_batch.to(device), y_batch.to(device)
+
+torch.save(model.state_dict(), "best.pt")  # checkpoint the weights (e.g. at the best val loss)</code></pre>
+  <p>The <code>Dataset</code> is the dunder-method protocol from Phase 0 (<code>__len__</code>, <code>__getitem__</code>); the <code>DataLoader</code> handles batching, shuffling and loading in parallel worker processes.</p>
+
+  <h4>Debugging a network that won't learn</h4>
+  <ol class="steps">
+    <li><strong>Overfit one batch first</strong>Train on a single batch of 8–32 examples. A correct model and loop should drive the training loss near zero within a few hundred steps. If it can't, there's a bug, not a modeling problem.</li>
+    <li><strong>Check the starting loss</strong>For K balanced classes, the initial cross-entropy should be about \( \ln K \) (2.30 for 10 classes). A much larger value suggests broken initialization or a missing normalization.</li>
+    <li><strong>Check shapes and labels</strong>Print tensor shapes at each step; check that labels are class indices (not one-hot) for <code>CrossEntropyLoss</code>, and that inputs and labels stay aligned after shuffling.</li>
+    <li><strong>Look for the classic bugs</strong>A forgotten <code>zero_grad()</code> (gradients accumulate across steps); a softmax before <code>CrossEntropyLoss</code>; forgetting <code>model.train()</code>/<code>model.eval()</code>; unnormalized inputs; a learning rate off by 10×.</li>
+    <li><strong>Tune the learning rate first</strong>Try values spaced by factors of 3–10 (1e-4, 3e-4, 1e-3, 3e-3) for a few hundred steps each; it matters more than any other hyperparameter.</li>
+  </ol>
+
+  <div class="callout tip"><span class="callout-title">Remember the five lines</span><p>Forward → loss → <code>zero_grad()</code> → <code>backward()</code> → <code>step()</code>. Every training script, including the ones for billion-parameter LLMs, is this loop plus engineering (data loading, mixed precision, multiple GPUs, checkpoints). Move tensors to the GPU with <code>.to("cuda")</code>.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 3.1</span>
+    <ol>
+      <li>How many parameters does a dense network 784 → 256 → 128 → 10 have?</li>
+      <li>In the worked backpropagation example, suppose hidden neuron 1's pre-activation had been −0.1 instead of 0.1. What would its error \( \delta_1^{[1]} \) and its weight gradients be, and why?</li>
+      <li>Your training loss is stuck at 2.30 for a 10-class problem. What does that number tell you?</li>
+      <li>With dropout probability 0.25, by what factor are kept activations scaled during training?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( (784 \cdot 256 + 256) + (256 \cdot 128 + 128) + (128 \cdot 10 + 10) = 200{,}960 + 32{,}896 + 1{,}290 = 235{,}146 \).</p>
+      <p><b>2.</b> ReLU would output 0 and its slope there is 0, so \( \delta_1^{[1]} = (-2.0) \times 0 = 0 \) and all of neuron 1's incoming weight gradients are 0. An inactive ReLU passes no gradient back; if it stays inactive for every input, it never learns again (a dead ReLU).</p>
+      <p><b>3.</b> \( \ln 10 \approx 2.30 \) is the loss of predicting all 10 classes uniformly. The model has learned nothing: suspect a bug (labels misaligned, learning rate far too low or too high, gradients not flowing).</p>
+      <p><b>4.</b> Kept with probability 0.75, so they're multiplied by \( 1/0.75 \approx 1.33 \).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Neural network basics">
+    <div class="q" data-answer="1">
+      <div class="q-text">What happens if you remove all activation functions from a 10-layer network?</div>
+      <div class="q-opts"><button class="q-opt">It trains faster but just as accurately</button><button class="q-opt">It collapses to an equivalent single linear layer</button><button class="q-opt">It can no longer be trained by backprop</button><button class="q-opt">Gradients explode</button></div>
+      <div class="q-explain"><b>It becomes linear.</b> A composition of linear maps is linear, so all that depth adds nothing. The non-linearities give the network its expressive power.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which optimizer is the standard default for training transformers?</div>
+      <div class="q-opts"><button class="q-opt">Plain SGD with a constant learning rate</button><button class="q-opt">Newton's method</button><button class="q-opt">Coordinate descent</button><button class="q-opt">Adam / AdamW, usually with warmup + decay</button></div>
+      <div class="q-explain"><b>AdamW.</b> It combines momentum and adaptive per-parameter step sizes with decoupled weight decay, plus a warmup and cosine-decay learning-rate schedule.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is dropout disabled at inference time?</div>
+      <div class="q-opts"><button class="q-opt">It's a training-time regularizer; at inference we want the full, deterministic network</button><button class="q-opt">Because it makes the model slower</button><button class="q-opt">Because the weights are frozen</button><button class="q-opt">It isn't, it stays on</button></div>
+      <div class="q-explain"><b>It's a training trick.</b> Randomly dropping neurons forces robustness during learning. At prediction time all neurons are used, with activations scaled appropriately. That's why <code>model.eval()</code> matters.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cnn">
+  <div class="section-head">
+    <span class="section-num">3.2</span>
+    <div><h2>Convolutional Neural Networks (CNNs)</h2><p>How networks learned to see: local patterns, shared weights and hierarchies.</p></div>
+  </div>
+
+  <p class="lead-p">Feed a 224×224 color image into a dense layer of 1,000 neurons and you need <strong>150 million weights</strong> for the first layer alone. Worse, the network would have to learn "cat ear" separately for every position in the image. CNNs fix both problems with two ideas: <strong>local connectivity</strong> (each neuron looks at a small patch) and <strong>weight sharing</strong> (the same small filter slides across the whole image).</p>
+
+  <h3 id="convolution">The convolution operation</h3>
+  <p>A <strong>filter</strong> (or <em>kernel</em>) is a small grid of weights, typically 3×3. It slides across the image. At each position it computes a dot product with the patch underneath, producing one number. All those numbers form a <strong>feature map</strong> that shows <em>where</em> in the image the filter's pattern appears.</p>
+  <div class="eq"><span class="eq-label">2-D convolution (as used in deep learning)</span>
+    $$S(i, j) = \sum_{m}\sum_{n} I(i + m,\, j + n)\; K(m, n) + b$$
+    <dl class="eq-legend">
+      <dt>\( I \)</dt><dd>the input image (or previous feature map)</dd>
+      <dt>\( K \)</dt><dd>the kernel: e.g. 3×3 = 9 learnable weights, shared across every position</dd>
+      <dt>\( S(i,j) \)</dt><dd>the output feature map: how strongly the pattern matches at position (i, j)</dd>
+    </dl>
+    <p class="eq-plain">Slide a small template over the image and at every position ask "how much does this patch look like my pattern?"</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🔍</span><h4>Convolution Visualizer: hover the output</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-conv"></div>
+  </div>
+  <p>In classical computer vision, people hand-designed filters like the edge detectors above. <strong>A CNN learns its filter values by backpropagation</strong>, discovering whichever patterns are useful for the task. A layer typically has 32–512 different filters, each producing its own feature map (<em>channel</em>).</p>
+
+  <div class="worked"><div class="w-head">Convolving a 4×4 image with a vertical-edge filter</div><div class="w-body">
+    <p>A tiny grayscale image with a bright left half and dark right half, and a 3×3 filter that responds to "bright on the left, dark on the right":</p>
+    $$I = \begin{bmatrix} 9 & 9 & 0 & 0 \\ 9 & 9 & 0 & 0 \\ 9 & 9 & 0 & 0 \\ 9 & 9 & 0 & 0 \end{bmatrix}, \qquad K = \begin{bmatrix} 1 & 0 & -1 \\ 1 & 0 & -1 \\ 1 & 0 & -1 \end{bmatrix}$$
+    <ol class="w-steps">
+      <li><strong>Output size</strong> (no padding, stride 1): \( 4 - 3 + 1 = 2 \), so a 2×2 feature map.</li>
+      <li><strong>Top-left position</strong> (rows 1–3, columns 1–3): left column sum \( 9+9+9 = 27 \) times 1; middle column times 0; right column \( 0+0+0 \) times −1. Result: 27.</li>
+      <li><strong>Top-right position</strong> (columns 2–4): left column \( 27 \times 1 \), right column \( 0 \times (-1) \). Result: 27.</li>
+      <li>The bottom row is identical, so \( S = \begin{bmatrix} 27 & 27 \\ 27 & 27 \end{bmatrix} \).</li>
+      <li><strong>On a uniform patch</strong> (all 9s), the filter outputs \( 27 - 27 = 0 \): no edge, no response.</li>
+    </ol>
+    <div class="answer">The filter responds strongly wherever brightness drops from left to right and stays silent on flat regions. Flip its signs and it detects the opposite edge. A CNN starts with random filters and backpropagation shapes them into detectors like this one, and then into far more complex ones in deeper layers.</div>
+  </div></div>
+
+  <h4>Convolution over channels</h4>
+  <p>Real inputs have several channels: 3 for an RGB image, or 64 feature maps coming out of the previous layer. A filter therefore spans <strong>all input channels</strong>: a "3×3" filter on a 64-channel input is really a \( 3 \times 3 \times 64 \) block of weights, and its dot product sums over all three dimensions to produce one number per position. A layer with \( C_{\text{out}} \) filters produces \( C_{\text{out}} \) output channels.</p>
+  <div class="eq"><span class="eq-label">Parameters of a convolutional layer</span>
+    $$\text{params} = (k \times k \times C_{\text{in}} + 1) \times C_{\text{out}}$$
+    <p class="eq-plain">Each of the C_out filters has k·k·C_in weights plus one bias. Crucially, this doesn't depend on the image size: the same filters are reused at every position.</p>
+  </div>
+  <p>Compare with the dense layer from the start of this section: a 3×3 convolution from 3 to 64 channels has \( (27 + 1) \times 64 = 1{,}792 \) parameters, whether the image is 32×32 or 1024×1024. Weight sharing also gives <strong>translation equivariance</strong>: shift the input and the feature map shifts the same way, so a pattern is detected wherever it appears. (Strictly, deep learning "convolution" is cross-correlation, since the kernel isn't flipped; because the weights are learned, the distinction doesn't matter.)</p>
+
+  <h4>Stride, padding &amp; output size</h4>
+  <ul>
+    <li><strong>Stride:</strong> how many pixels the filter jumps each step. Stride 2 halves the output size.</li>
+    <li><strong>Padding:</strong> adding a border of zeros so the filter can be centered on edge pixels. "Same" padding keeps the output the same size as the input.</li>
+  </ul>
+  <div class="eq"><span class="eq-label">Output size</span>
+    $$n_{\text{out}} = \left\lfloor \frac{n_{\text{in}} + 2p - k}{s} \right\rfloor + 1$$
+    <p class="eq-plain">Input size, plus padding on both sides, minus the kernel size, divided by the stride, plus one. You'll use this constantly when designing CNNs.</p>
+  </div>
+
+  <h3 id="pooling">Pooling</h3>
+  <p><strong>Pooling</strong> downsamples feature maps. <strong>Max pooling</strong> keeps the largest value in each window (typically 2×2 with stride 2, which halves width and height). It reduces computation, enlarges each neuron's <em>receptive field</em>, and adds a bit of <strong>translation invariance</strong>: if a feature shifts by a pixel, the max barely changes.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🗜️</span><h4>Max vs. Average Pooling</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-pool"></div>
+  </div>
+
+  <h3 id="cnn-arch">CNN architecture &amp; the feature hierarchy</h3>
+  <p>A classic CNN stacks <code>[conv → ReLU → (pool)]</code> blocks, gradually shrinking spatial size while increasing the number of channels, then ends with dense layers and a softmax. Visualizing trained CNNs reveals a beautiful hierarchy:</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">〰️</span>Early layers</h5><p>Edges, color blobs, simple gradients. These are similar in almost every CNN, whatever it was trained on.</p></div>
+    <div class="card"><h5><span class="ico">🔷</span>Middle layers</h5><p>Textures, corners, repeated patterns, simple parts like wheels or eyes.</p></div>
+    <div class="card"><h5><span class="ico">🐱</span>Deep layers</h5><p>Whole objects and concepts: faces, dog breeds, car fronts.</p></div>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Architecture</th><th>Year</th><th>Key contribution</th></tr></thead>
+    <tbody>
+      <tr><td><strong>LeNet-5</strong></td><td>1998</td><td>Yann LeCun's CNN for handwritten digits (bank checks). It established the conv-pool-dense pattern.</td></tr>
+      <tr><td><strong>AlexNet</strong></td><td>2012</td><td>Won ImageNet by a landslide using ReLU, dropout and GPUs. The "big bang" of modern deep learning.</td></tr>
+      <tr><td><strong>VGG</strong></td><td>2014</td><td>Simplicity: very deep stacks of only 3×3 convolutions.</td></tr>
+      <tr><td><strong>ResNet</strong></td><td>2015</td><td><strong>Skip connections</strong> made 50–150+ layer networks trainable.</td></tr>
+      <tr><td>EfficientNet, ViT</td><td>2019–20</td><td>Efficient scaling. <em>Vision Transformers</em> apply transformers to image patches (Phase 5).</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="worked"><div class="w-head">Tracing shapes and parameters through a small CNN</div><div class="w-body">
+    <p>A classifier for 32×32 RGB images and 10 classes. All convolutions are 3×3 with padding 1 (so they preserve size), each followed by ReLU.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Layer</th><th>Output shape (C × H × W)</th><th>Parameters</th></tr></thead>
+      <tbody>
+        <tr><td>Input</td><td>3 × 32 × 32</td><td>0</td></tr>
+        <tr><td>Conv 3→32</td><td>32 × 32 × 32</td><td>\( (27 + 1) \times 32 = 896 \)</td></tr>
+        <tr><td>MaxPool 2×2</td><td>32 × 16 × 16</td><td>0</td></tr>
+        <tr><td>Conv 32→64</td><td>64 × 16 × 16</td><td>\( (288 + 1) \times 64 = 18{,}496 \)</td></tr>
+        <tr><td>MaxPool 2×2</td><td>64 × 8 × 8</td><td>0</td></tr>
+        <tr><td>Flatten</td><td>4,096</td><td>0</td></tr>
+        <tr><td>Dense 4096→128</td><td>128</td><td>\( 4096 \times 128 + 128 = 524{,}416 \)</td></tr>
+        <tr><td>Dense 128→10</td><td>10 (logits)</td><td>1,290</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">Total ≈ 545,000 parameters, and 96% of them sit in the first dense layer. That's why modern CNNs replace "flatten + dense" with <strong>global average pooling</strong> (average each channel's whole feature map into one number, here giving 64 values), which removes most parameters and makes the network accept any input size.</div>
+  </div></div>
+
+  <h4>Receptive field: how much each neuron sees</h4>
+  <p>A neuron in the first 3×3 conv layer sees a 3×3 patch of pixels. A neuron in the second layer sees a 3×3 patch of first-layer outputs, each of which sees 3×3 pixels, so it covers 5×5 pixels. Each stacked 3×3 layer (stride 1) adds 2 pixels; each pooling or stride-2 layer doubles the growth rate of everything after it. Deep layers therefore "see" large parts of the image, which is how they can recognize whole objects. This is also why VGG used stacks of 3×3 filters: two 3×3 layers see as much as one 5×5 layer, with fewer parameters (\( 2 \times 9 = 18 \) versus 25 per channel pair) and an extra non-linearity in between. A <strong>1×1 convolution</strong>, which sees a single position, is used to mix information across channels and cheaply change the channel count.</p>
+
+  <h4>Beyond classification</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Task</th><th>Output</th><th>Typical architectures</th></tr></thead>
+    <tbody>
+      <tr><td>Image classification</td><td>One label per image</td><td>ResNet, EfficientNet, ViT</td></tr>
+      <tr><td>Object detection</td><td>Boxes + labels for every object</td><td>Faster R-CNN, YOLO family, DETR</td></tr>
+      <tr><td>Semantic segmentation</td><td>A label for every pixel</td><td>U-Net (encoder–decoder with skip connections; also the denoiser in diffusion models), DeepLab</td></tr>
+      <tr><td>Image embeddings</td><td>A vector per image for similarity search</td><td>CLIP image encoders (Phase 8's multimodal RAG)</td></tr>
+    </tbody>
+  </table></div>
+  <p>For training any vision model, <strong>data augmentation</strong> is standard: random crops, horizontal flips, small rotations, color jitter, and stronger techniques like mixing two images. Augmentations must preserve the label: flipping a cat is still a cat, but flipping a "6" makes a "9"-like digit, and flipping text makes it unreadable.</p>
+
+  <h4>ResNet &amp; skip connections</h4>
+  <p>Surprisingly, simply adding layers to a deep network often made it <em>worse</em>, even on training data, because gradients couldn't flow through so many layers. ResNet's fix is elegant: let each block learn only a <strong>residual</strong> (a correction) and add its input straight back:</p>
+  <div class="eq"><span class="eq-label">Residual block</span>
+    $$\mathbf{y} = F(\mathbf{x}) + \mathbf{x}$$
+    <p class="eq-plain">The block only needs to learn what to <em>change</em>. If a layer isn't helpful it can learn F ≈ 0 and pass the input through unchanged. Gradients flow back through the "+ x" shortcut undiminished.</p>
+  </div>
+  <div class="callout key"><span class="callout-title">You'll see this again in every transformer</span><p>Each transformer block wraps its attention and feed-forward sub-layers in exactly this residual pattern: <code>x = x + Attention(LayerNorm(x))</code>. Without residual connections, GPT-scale depth would be untrainable.</p></div>
+
+  <h3 id="transfer">Transfer learning</h3>
+  <p>Training a CNN from scratch needs millions of labeled images and lots of GPU time. Instead, take a model <strong>pre-trained</strong> on a huge dataset like ImageNet, whose early layers already detect edges, textures and shapes, and adapt it to your task:</p>
+  <ol class="steps">
+    <li><strong>Feature extraction</strong>Freeze the pre-trained layers and replace only the final classification layer. Train just that. It works with a few hundred images.</li>
+    <li><strong>Fine-tuning</strong>Then unfreeze some or all layers and continue training with a small learning rate, so the features adapt to your domain.</li>
+  </ol>
+  <pre data-lang="python" data-title="transfer.py"><code>import torch, torchvision
+from torch import nn
+
+model = torchvision.models.resnet50(weights="IMAGENET1K_V2")  # pre-trained
+for p in model.parameters():
+    p.requires_grad = False                                    # freeze everything
+model.fc = nn.Linear(model.fc.in_features, 5)                  # new head: 5 classes
+
+optimizer = torch.optim.AdamW(model.fc.parameters(), lr=1e-3)  # train only the head</code></pre>
+  <h4>Practical transfer learning</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Your situation</th><th>Strategy</th></tr></thead>
+    <tbody>
+      <tr><td>Little data, similar domain (product photos vs. ImageNet)</td><td>Freeze the backbone; train only a new head</td></tr>
+      <tr><td>Little data, different domain (X-rays, satellite images)</td><td>Train the head, then unfreeze the last few blocks with a small learning rate</td></tr>
+      <tr><td>Lots of data, similar domain</td><td>Fine-tune the whole network, starting from pre-trained weights</td></tr>
+      <tr><td>Lots of data, very different domain</td><td>Fine-tune everything; pre-trained weights still usually beat random initialization</td></tr>
+    </tbody>
+  </table></div>
+  <p>Three details make it work. Preprocess inputs exactly as the pre-trained model expects (same size, same normalization; torchvision's weight objects provide a <code>transforms()</code> method for this). Use <strong>lower learning rates for earlier layers</strong> than for the new head ("discriminative learning rates"), since early layers hold general features that should change little. And keep BatchNorm layers in evaluation mode while their weights are frozen, or their running statistics will drift on your small dataset.</p>
+
+  <div class="callout key"><span class="callout-title">The most important idea for LLM-era engineers</span><p>"Pre-train once on massive data, then adapt cheaply to many tasks" is <em>exactly</em> how LLMs work. GPT and Claude are pre-trained foundation models; prompting, RAG and fine-tuning (Phases 7–11) are all ways of transferring that knowledge to your problem.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 3.2</span>
+    <ol>
+      <li>A 64×64×3 input goes through a 5×5 convolution with 16 filters, stride 2, padding 2. What's the output shape, and how many parameters does the layer have?</li>
+      <li>What is the receptive field of a neuron after three stacked 3×3 convolutions with stride 1?</li>
+      <li>You have 800 labeled images of machine parts and a ResNet pre-trained on ImageNet. Describe a sensible training plan.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \lfloor(64 + 4 - 5)/2\rfloor + 1 = 31 + 1 = 32 \), so 32×32×16. Parameters: \( (5 \cdot 5 \cdot 3 + 1) \times 16 = 76 \times 16 = 1{,}216 \).</p>
+      <p><b>2.</b> 3 → 5 → 7: a 7×7 patch of the input.</p>
+      <p><b>3.</b> Resize and normalize images as the pre-trained model expects; use strong but label-preserving augmentation; replace the final layer with one sized for your classes; train only the head first; then unfreeze the last block or two with a lower learning rate; choose the stopping point with a validation split (stratified by class); evaluate once on a held-out test set.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · CNNs">
+    <div class="q" data-answer="2">
+      <div class="q-text">A 32×32 input, a 5×5 kernel, stride 1, no padding. What's the output size?</div>
+      <div class="q-opts"><button class="q-opt">32×32</button><button class="q-opt">30×30</button><button class="q-opt">28×28</button><button class="q-opt">16×16</button></div>
+      <div class="q-explain"><b>(32 + 0 − 5) / 1 + 1 = 28.</b> Without padding, a k×k kernel trims k − 1 pixels from each dimension.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What problem did ResNet's skip connections solve?</div>
+      <div class="q-opts"><button class="q-opt">Images were too large to fit in memory</button><button class="q-opt">Very deep networks were hard to train (degradation and vanishing gradients)</button><button class="q-opt">CNNs couldn't handle color</button><button class="q-opt">Overfitting on small datasets</button></div>
+      <div class="q-explain"><b>Trainability of very deep networks.</b> The identity shortcut gives gradients a direct path and lets blocks default to "do nothing", so extra depth can only help.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="rnn">
+  <div class="section-head">
+    <span class="section-num">3.3</span>
+    <div><h2>Recurrent Neural Networks (RNNs)</h2><p>Networks with memory, and the limitations that led straight to the transformer.</p></div>
+  </div>
+
+  <p class="lead-p">Text, speech, time series, logs and Kafka event streams are all <strong>sequences</strong>: order matters, and lengths vary. "Dog bites man" and "man bites dog" contain the same words with opposite meanings. A dense network or CNN takes a fixed-size input with no notion of order over time. <strong>Recurrent networks</strong> process sequences one element at a time while carrying a <strong>hidden state</strong>, a running memory of everything seen so far.</p>
+
+  <h3 id="rnn-basic">The vanilla RNN</h3>
+  <div class="eq"><span class="eq-label">RNN cell</span>
+    $$\mathbf{h}_t = \tanh\big(W_h\,\mathbf{h}_{t-1} + W_x\,\mathbf{x}_t + \mathbf{b}\big), \qquad \hat{\mathbf{y}}_t = W_y\,\mathbf{h}_t$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{x}_t \)</dt><dd>the input at time step \( t \) (e.g. the embedding of word \( t \))</dd>
+      <dt>\( \mathbf{h}_{t-1} \)</dt><dd>the previous hidden state, the "memory"</dd>
+      <dt>\( W_h, W_x \)</dt><dd>weights <strong>shared across all time steps</strong>, the same idea as CNN weight sharing but over time</dd>
+    </dl>
+    <p class="eq-plain">At each step, mix the new input with the old memory to produce updated memory. The same cell is applied to word 1, word 2, word 3…</p>
+  </div>
+  <p>Conceptually, we <strong>unroll</strong> the RNN through time: one copy of the cell per step, all sharing weights. Training applies backprop to this unrolled graph, which is called <strong>Backpropagation Through Time (BPTT)</strong>. The trouble: to learn how word 1 affects a prediction at word 50, the gradient must pass back through 50 multiplications by \( W_h \) and tanh derivatives.</p>
+  <div class="worked"><div class="w-head">Running an RNN over three time steps</div><div class="w-body">
+    <p>A one-unit RNN with \( W_h = 0.5 \), \( W_x = 1.0 \), \( b = 0 \), starting from \( h_0 = 0 \). Inputs \( x_1 = 1,\ x_2 = 0,\ x_3 = 0 \).</p>
+    <ol class="w-steps">
+      <li>\( h_1 = \tanh(0.5 \cdot 0 + 1.0 \cdot 1) = \tanh(1) \approx 0.762 \).</li>
+      <li>\( h_2 = \tanh(0.5 \cdot 0.762 + 0) = \tanh(0.381) \approx 0.364 \).</li>
+      <li>\( h_3 = \tanh(0.5 \cdot 0.364) = \tanh(0.182) \approx 0.180 \).</li>
+    </ol>
+    <div class="answer">The memory of the input at step 1 roughly halves at every step, because each step multiplies it by \( W_h = 0.5 \) (and tanh's slope, which is at most 1). After 10 steps, about 0.1% would remain. Gradients flowing <em>backwards</em> shrink by the same factors, which is the vanishing-gradient problem in miniature.</div>
+  </div></div>
+
+  <details class="deep"><summary>The vanishing gradient, written out</summary><div class="deep-body">
+    <p>How much does the hidden state at step \(t\) depend on the state at an earlier step \(k\)? By the chain rule through every intermediate step:</p>
+    $$\frac{\partial \mathbf{h}_t}{\partial \mathbf{h}_k} = \prod_{j=k+1}^{t} \frac{\partial \mathbf{h}_j}{\partial \mathbf{h}_{j-1}} = \prod_{j=k+1}^{t} \operatorname{diag}\big(\tanh'(\cdot)\big)\, W_h$$
+    <p>This is a product of \( t - k \) matrices. Roughly, if the largest "stretch factor" of \( W_h \) (its largest singular value) multiplied by the tanh slopes is below 1, the product shrinks exponentially with distance: gradients vanish and the network can't learn long-range dependencies. If it's above 1, the product grows exponentially: gradients explode. Gradient clipping handles explosions; vanishing requires a different architecture.</p>
+    <p>The LSTM's fix is visible in its cell-state update, \( \mathbf{c}_t = \mathbf{f}_t \odot \mathbf{c}_{t-1} + \mathbf{i}_t \odot \tilde{\mathbf{c}}_t \). Along the cell-state path, \( \partial \mathbf{c}_t / \partial \mathbf{c}_{t-1} = \mathbf{f}_t \) (element-wise): no weight matrix and no squashing, just the forget gate. When the network learns to keep \( \mathbf{f}_t \approx 1 \) for information worth remembering, the gradient passes back almost unchanged. It's the same idea as ResNet's skip connections: an additive path for gradients to flow along.</p>
+  </div></details>
+
+  <div class="demo">
+    <div class="demo-head"><span>📉</span><h4>Vanishing Gradients Through Time</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-vanish"></div>
+  </div>
+
+  <h3 id="lstm">LSTM: Long Short-Term Memory</h3>
+  <p>The <strong>LSTM</strong> (Hochreiter &amp; Schmidhuber, 1997) adds a separate <strong>cell state</strong> \( \mathbf{c}_t \), a "conveyor belt" running through time that's modified only by careful additive updates. Three learned <strong>gates</strong> (sigmoids outputting 0–1) control the information flow:</p>
+  <div class="eq"><span class="eq-label">LSTM equations</span>
+    $$\begin{aligned}
+    \mathbf{f}_t &= \sigma(W_f[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_f) && \text{forget gate: what to erase}\\
+    \mathbf{i}_t &= \sigma(W_i[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_i) && \text{input gate: what to write}\\
+    \tilde{\mathbf{c}}_t &= \tanh(W_c[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_c) && \text{candidate new content}\\
+    \mathbf{c}_t &= \mathbf{f}_t \odot \mathbf{c}_{t-1} + \mathbf{i}_t \odot \tilde{\mathbf{c}}_t && \text{update the cell state}\\
+    \mathbf{o}_t &= \sigma(W_o[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_o) && \text{output gate: what to reveal}\\
+    \mathbf{h}_t &= \mathbf{o}_t \odot \tanh(\mathbf{c}_t) && \text{new hidden state}
+    \end{aligned}$$
+    <p class="eq-plain">The cell state is updated by <em>addition</em> (keep some old, add some new) instead of being squashed through a matrix every step. When the forget gate stays near 1, information and gradients can survive hundreds of steps.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🎛️</span><h4>LSTM Cell Explorer: play with the gates</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-lstm"></div>
+  </div>
+  <p>The <strong>GRU</strong> (Gated Recurrent Unit, 2014) is a streamlined variant with two gates (update and reset) and no separate cell state. It has fewer parameters and often performs comparably. From about 2014 to 2017, LSTMs and GRUs powered Google Translate, Siri, speech recognition and text generation.</p>
+
+  <div class="eq"><span class="eq-label">GRU equations</span>
+    $$\begin{aligned}
+    \mathbf{z}_t &= \sigma(W_z[\mathbf{h}_{t-1}, \mathbf{x}_t]) && \text{update gate: how much to replace}\\
+    \mathbf{r}_t &= \sigma(W_r[\mathbf{h}_{t-1}, \mathbf{x}_t]) && \text{reset gate: how much past to use}\\
+    \tilde{\mathbf{h}}_t &= \tanh(W[\mathbf{r}_t \odot \mathbf{h}_{t-1}, \mathbf{x}_t]) && \text{candidate state}\\
+    \mathbf{h}_t &= (1 - \mathbf{z}_t) \odot \mathbf{h}_{t-1} + \mathbf{z}_t \odot \tilde{\mathbf{h}}_t && \text{blend old and new}
+    \end{aligned}$$
+    <p class="eq-plain">One state instead of two, and the update gate does the jobs of both the forget and input gates: whatever fraction of new content is written, the same fraction of old content is dropped. (Biases omitted for brevity.)</p>
+  </div>
+
+  <h4>Counting LSTM parameters</h4>
+  <p>Each of the LSTM's four transformations (three gates plus the candidate) maps the concatenation \( [\mathbf{h}_{t-1}, \mathbf{x}_t] \) of size \( H + D \) to size \( H \). So an LSTM layer has \( 4 \times \big(H(H + D) + H\big) \) parameters. With 128 input features and 256 hidden units: \( 4 \times (256 \times 384 + 256) = 394{,}240 \). A GRU has three such transformations, so about three quarters as many.</p>
+
+  <h4>Shapes of sequence problems</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Pattern</th><th>Input → output</th><th>Example</th></tr></thead>
+    <tbody>
+      <tr><td>Many-to-one</td><td>a sequence → one label</td><td>Sentiment of a review; is this log stream anomalous?</td></tr>
+      <tr><td>One-to-many</td><td>one input → a sequence</td><td>Image captioning</td></tr>
+      <tr><td>Many-to-many (aligned)</td><td>one output per input step</td><td>Tagging each word with its part of speech; per-timestep anomaly flags</td></tr>
+      <tr><td>Many-to-many (seq2seq)</td><td>a sequence → a different-length sequence</td><td>Translation, summarization</td></tr>
+    </tbody>
+  </table></div>
+  <p>Two common extensions: <strong>stacked</strong> RNNs feed one RNN's hidden states into another for more depth, and <strong>bidirectional</strong> RNNs run one RNN forwards and another backwards and concatenate their states, so each position sees both past and future context. Bidirectionality helps tagging and classification but can't be used for generation, where the future doesn't exist yet.</p>
+
+  <h3 id="seq2seq">Sequence-to-sequence &amp; the bottleneck</h3>
+  <p>For translation, the input and output have different lengths. <strong>Seq2seq</strong> (2014) uses two RNNs: an <strong>encoder</strong> reads the whole source sentence and compresses it into one final hidden state (the <em>context vector</em>), and a <strong>decoder</strong> generates the translation word by word from that vector.</p>
+  <div class="callout warn"><span class="callout-title">The bottleneck problem</span><p>The entire meaning of a 50-word sentence must be squeezed into one fixed-size vector before decoding starts, and quality collapses for long inputs. In 2015 Bahdanau et al. let the decoder <strong>look back at all encoder states</strong> and focus on the relevant ones at each step. That mechanism is called <strong>attention</strong>.</p></div>
+
+  <p>Training a seq2seq decoder uses <strong>teacher forcing</strong>: at each step, the decoder receives the <em>correct</em> previous word from the training data rather than its own previous prediction, which makes training fast and stable. At inference time it must consume its own predictions, so early mistakes can compound, a mismatch called <em>exposure bias</em>. The same train/generate asymmetry exists in today's LLMs.</p>
+
+  <h4>Attention, as it was first introduced</h4>
+  <p>Bahdanau-style attention lets the decoder, at each output step \(t\), build a fresh context vector as a weighted average of <em>all</em> encoder hidden states \( \mathbf{h}_1, \dots, \mathbf{h}_n \):</p>
+  <div class="eq"><span class="eq-label">Attention over encoder states</span>
+    $$e_{t,i} = \text{score}(\mathbf{s}_{t-1}, \mathbf{h}_i), \qquad \alpha_{t,i} = \frac{\exp(e_{t,i})}{\sum_{j=1}^{n}\exp(e_{t,j})}, \qquad \mathbf{c}_t = \sum_{i=1}^{n}\alpha_{t,i}\,\mathbf{h}_i$$
+    <dl class="eq-legend">
+      <dt>\( \mathbf{s}_{t-1} \)</dt><dd>the decoder's current state: "what I'm trying to produce next"</dd>
+      <dt>\( e_{t,i} \)</dt><dd>a relevance score between that state and encoder position \(i\) (a small neural network or simply a dot product)</dd>
+      <dt>\( \alpha_{t,i} \)</dt><dd>softmax-normalized attention weights that sum to 1</dd>
+      <dt>\( \mathbf{c}_t \)</dt><dd>the context vector: a blend of the source positions that matter most right now</dd>
+    </dl>
+    <p class="eq-plain">Score every source position for relevance, turn the scores into weights with softmax, and take the weighted average. When translating the word "chat", the weights concentrate on "cat".</p>
+  </div>
+  <p>Keep this equation in mind: score with a dot product, normalize with softmax, take a weighted sum. Phase 5's transformer is built almost entirely from this operation, applied in parallel to every position, with the recurrence removed.</p>
+
+  <h3 id="rnn-limits">Why RNNs gave way to transformers</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🐢</span>Sequential = slow</h5><p>Step t needs step t−1, so you can't parallelize across the sequence. GPUs sit mostly idle, and training on internet-scale text is impractical.</p></div>
+    <div class="card"><h5><span class="ico">🧠</span>Limited memory</h5><p>Even LSTMs struggle with dependencies thousands of tokens apart. Everything is funneled through one hidden state.</p></div>
+    <div class="card"><h5><span class="ico">⚡</span>Attention is enough</h5><p>The 2017 paper "Attention Is All You Need" dropped recurrence entirely: every token attends to every other token <em>in parallel</em>. That's the transformer (Phase 5).</p></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 3.3</span>
+    <ol>
+      <li>In the three-step RNN example, how would \( h_3 \) change if \( W_h = 0.9 \)? What does that suggest about the recurrent weight?</li>
+      <li>An LSTM's forget gate outputs 0.95 at every step. Roughly what fraction of a cell-state value survives 50 steps, ignoring new writes?</li>
+      <li>Attention scores for three source words are 2.0, 0.0 and 0.0. What are the attention weights?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( h_1 = 0.762 \); \( h_2 = \tanh(0.686) \approx 0.595 \); \( h_3 = \tanh(0.536) \approx 0.490 \). Memory fades much more slowly, because a larger recurrent weight preserves more of the state per step. But values above 1 risk exploding gradients, which is why gating is a more robust solution than tuning one weight.</p>
+      <p><b>2.</b> \( 0.95^{50} \approx 0.077 \): about 8%. With 0.99 it would be about 61%, which is why learning forget gates close to 1 matters for long memory.</p>
+      <p><b>3.</b> Softmax of [2, 0, 0]: \( e^2 = 7.39 \), so weights \( 7.39/9.39 \approx 0.79 \) and \( 1/9.39 \approx 0.11 \) each.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · RNNs">
+    <div class="q" data-answer="0">
+      <div class="q-text">Why do vanilla RNNs struggle with long-range dependencies?</div>
+      <div class="q-opts"><button class="q-opt">Gradients shrink exponentially as they're backpropagated through many time steps</button><button class="q-opt">They can't process text</button><button class="q-opt">They have too few parameters</button><button class="q-opt">They don't share weights across time</button></div>
+      <div class="q-explain"><b>Vanishing gradients through time.</b> Repeated multiplication by the recurrent weights and tanh derivatives (each &lt; 1) makes early inputs nearly invisible to the training signal.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">In an LSTM, what does a forget gate value of ≈1 mean?</div>
+      <div class="q-opts"><button class="q-opt">Erase the cell state</button><button class="q-opt">Output nothing</button><button class="q-opt">Keep the previous cell state almost entirely</button><button class="q-opt">Ignore the current input</button></div>
+      <div class="q-explain"><b>Keep the memory.</b> c<sub>t</sub> = f · c<sub>t−1</sub> + …, so f ≈ 1 carries the old content forward. That's how LSTMs preserve information (and gradients) over long spans.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="generative">
+  <div class="section-head">
+    <span class="section-num">3.4</span>
+    <div><h2>Unsupervised &amp; Generative Deep Learning</h2><p>Networks that compress, imagine and create: autoencoders, VAEs, GANs and diffusion.</p></div>
+  </div>
+
+  <p class="lead-p">Everything so far was <strong>discriminative</strong>: given x, predict y. <strong>Generative</strong> models learn the data distribution itself, \( P(\mathbf{x}) \), well enough to <em>create new samples</em>: faces that don't exist, music, molecules and, in the end, text. These are the names you were trying to remember: <strong>autoencoders, VAEs, GANs</strong> (plus RBMs and SOMs from history) and today's champion, <strong>diffusion</strong>.</p>
+
+  <h3 id="autoencoders">Autoencoders</h3>
+  <p>An <strong>autoencoder</strong> is trained to output its own input, through a narrow <strong>bottleneck</strong>. The <strong>encoder</strong> compresses the input into a small <strong>latent vector</strong> \( \mathbf{z} \), and the <strong>decoder</strong> reconstructs the input from \( \mathbf{z} \). To succeed, the network must learn the most essential structure of the data, with no labels needed.</p>
+  <div class="eq"><span class="eq-label">Autoencoder objective</span>
+    $$\mathbf{z} = \text{enc}(\mathbf{x}), \qquad \hat{\mathbf{x}} = \text{dec}(\mathbf{z}), \qquad \mathcal{L} = \lVert \mathbf{x} - \hat{\mathbf{x}} \rVert^2$$
+    <p class="eq-plain">Squeeze, then rebuild, and minimize the reconstruction error. A purely linear autoencoder learns the same subspace as PCA; non-linear ones learn curved, richer compressions.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🗜️</span><h4>The Bottleneck: compress &amp; reconstruct an image</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ae"></div>
+  </div>
+  <p>Uses: <strong>denoising</strong> (train on noisy inputs to reconstruct clean ones), <strong>anomaly detection</strong> (anomalies reconstruct badly, so a high error is an alarm), compression and feature learning.</p>
+
+  <h4>Variants, and what stops an autoencoder from cheating</h4>
+  <p>If the latent space were as large as the input, the network could learn the identity function and copy its input without learning anything useful. Something must force it to discover structure:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Variant</th><th>Constraint</th><th>Learns</th></tr></thead>
+    <tbody>
+      <tr><td>Undercomplete</td><td>Latent vector much smaller than the input</td><td>A compressed summary, like a non-linear PCA</td></tr>
+      <tr><td>Denoising</td><td>Input is corrupted (noise, masked pixels); target is the clean original</td><td>The data's structure, because it must fill in what's missing. Masked-word prediction in BERT is the same idea applied to text.</td></tr>
+      <tr><td>Sparse</td><td>Penalty that keeps most latent units near zero</td><td>Features where each unit represents something specific; used today to interpret the internals of LLMs</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">Using an autoencoder as an anomaly detector</div><div class="w-body">
+    <p>You monitor servers with 40 metrics sampled each minute, and train an autoencoder (40 → 16 → 4 → 16 → 40) only on periods known to be healthy.</p>
+    <ol class="w-steps">
+      <li>On a held-out set of healthy minutes, compute each minute's reconstruction error (MSE across the 40 metrics). Suppose the errors average 0.02 with the 99.5th percentile at 0.08.</li>
+      <li>Set the alert threshold at 0.08: by construction, about 0.5% of healthy minutes will trigger a false alarm.</li>
+      <li>In production, a minute with error 0.35 is flagged. Inspecting which of the 40 metrics contribute most to the error points at the unusual ones (say, disk latency and queue depth).</li>
+    </ol>
+    <div class="answer">The autoencoder learned the normal correlations between metrics (CPU rises with request rate, for example). Anomalies break those correlations, so they can't be reconstructed from the 4-number summary. The threshold is a precision–recall trade-off you choose deliberately, exactly as in Phase 1.</div>
+  </div></div>
+
+  <h3 id="vae">Variational Autoencoders (VAEs)</h3>
+  <p>A plain autoencoder's latent space is full of gaps: pick a random \( \mathbf{z} \) and the decoder produces garbage. A <strong>VAE</strong> makes the latent space <em>smooth and continuous</em>, so it can generate. The encoder outputs a <strong>distribution</strong> (a mean \( \boldsymbol{\mu} \) and a variance \( \boldsymbol{\sigma}^2 \)) instead of a point, and training pushes these distributions toward a standard normal.</p>
+  <div class="eq"><span class="eq-label">VAE loss</span>
+    $$\mathcal{L} = \underbrace{\lVert \mathbf{x} - \hat{\mathbf{x}} \rVert^2}_{\text{reconstruct well}} + \beta\,\underbrace{D_{KL}\big(\mathcal{N}(\boldsymbol{\mu}, \boldsymbol{\sigma}^2)\,\Vert\,\mathcal{N}(0, I)\big)}_{\text{keep the latent space tidy}}, \qquad \mathbf{z} = \boldsymbol{\mu} + \boldsymbol{\sigma}\odot\boldsymbol{\epsilon}$$
+    <dl class="eq-legend">
+      <dt>\( D_{KL} \)</dt><dd>KL divergence: how different two distributions are. It acts as a regularizer that packs codes into a smooth ball</dd>
+      <dt>\( \mathbf{z} = \boldsymbol{\mu} + \boldsymbol{\sigma}\odot\boldsymbol{\epsilon} \)</dt><dd>the <strong>reparameterization trick</strong>: sample noise ε ~ N(0, 1) separately, so gradients can flow through μ and σ</dd>
+    </dl>
+  </div>
+  <p>For a Gaussian encoder and a standard normal prior, the KL term has a simple closed form, summed over the latent dimensions:</p>
+  <div class="eq"><span class="eq-label">KL divergence of the VAE encoder from the prior</span>
+    $$D_{KL} = \frac{1}{2}\sum_{j=1}^{d}\left(\mu_j^2 + \sigma_j^2 - \ln\sigma_j^2 - 1\right)$$
+    <p class="eq-plain">It's zero exactly when μ = 0 and σ = 1 in every dimension. It penalizes codes that drift far from the origin (the μ² term) and codes that are too certain (σ much smaller than 1, through the −ln σ² term).</p>
+  </div>
+  <div class="worked"><div class="w-head">The KL penalty for one encoded example</div><div class="w-body">
+    <p>A 2-D latent space. The encoder maps an image to \( \boldsymbol{\mu} = [1.0,\ 0] \), \( \boldsymbol{\sigma} = [0.5,\ 1.0] \).</p>
+    <ol class="w-steps">
+      <li><strong>Dimension 1:</strong> \( 1.0 + 0.25 - \ln 0.25 - 1 = 1.0 + 0.25 + 1.386 - 1 = 1.636 \).</li>
+      <li><strong>Dimension 2:</strong> \( 0 + 1 - \ln 1 - 1 = 0 \): this dimension exactly matches the prior.</li>
+      <li><strong>Total:</strong> \( \tfrac{1}{2}(1.636 + 0) \approx 0.82 \).</li>
+    </ol>
+    <div class="answer">The penalty comes from dimension 1 being both off-center and over-confident. Training balances this against reconstruction: the encoder may move codes apart to distinguish images, but pays for each unit of distance and certainty. The result is a latent space with no empty gaps, which is what makes sampling possible.</div>
+  </div></div>
+  <details class="deep"><summary>Where the VAE loss comes from: the evidence lower bound</summary><div class="deep-body">
+    <p>A VAE is a probabilistic model: draw \( \mathbf{z} \) from \( \mathcal{N}(0, I) \), then generate \( \mathbf{x} \) from the decoder's distribution \( p_\theta(\mathbf{x} \mid \mathbf{z}) \). Training should maximize the likelihood \( p_\theta(\mathbf{x}) \) of the real data (Phase 0's maximum likelihood principle), but that requires integrating over every possible \( \mathbf{z} \), which is intractable.</p>
+    <p>The trick is to introduce the encoder \( q_\phi(\mathbf{z} \mid \mathbf{x}) \) as an approximation of which codes could have produced \( \mathbf{x} \). One can show that</p>
+    $$\log p_\theta(\mathbf{x}) \;\ge\; \mathbb{E}_{q_\phi(\mathbf{z}\mid\mathbf{x})}\big[\log p_\theta(\mathbf{x} \mid \mathbf{z})\big] - D_{KL}\big(q_\phi(\mathbf{z}\mid\mathbf{x})\,\Vert\,p(\mathbf{z})\big)$$
+    <p>The right-hand side is the <strong>evidence lower bound (ELBO)</strong>. Its first term is the expected reconstruction quality (it becomes the squared error if the decoder outputs a Gaussian), and the second is the KL penalty. Maximizing the ELBO pushes up a lower bound on the data's likelihood: the VAE loss is just the negative ELBO. Weighting the KL term with β ≠ 1 (a β-VAE) trades reconstruction sharpness for a more organized latent space.</p>
+  </div></details>
+  <p>The result is a latent space where nearby points decode to similar outputs and walking in a straight line morphs smoothly between them. Below is a toy decoder with a 2-D latent space: explore it.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🧭</span><h4>Walk the Latent Space</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-latent"></div>
+  </div>
+
+  <h3 id="gan">Generative Adversarial Networks (GANs)</h3>
+  <p>Ian Goodfellow's 2014 idea: pit two networks against each other. The <strong>generator</strong> G turns random noise into fake samples. The <strong>discriminator</strong> D tries to tell real from fake. G is trained to fool D, and D is trained not to be fooled. It's like a counterfeiter and a detective improving each other until the fakes are indistinguishable from real data.</p>
+  <div class="eq"><span class="eq-label">GAN minimax game</span>
+    $$\min_G \max_D \; \mathbb{E}_{\mathbf{x}\sim p_{\text{data}}}\big[\log D(\mathbf{x})\big] + \mathbb{E}_{\mathbf{z}\sim p_z}\big[\log\big(1 - D(G(\mathbf{z}))\big)\big]$$
+    <p class="eq-plain">D wants to output 1 for real and 0 for fake. G wants D to output 1 for its fakes. At equilibrium, G's samples match the real distribution and D can only guess (0.5 everywhere).</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>⚔️</span><h4>A Real GAN Training in 1-D</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-gan"></div>
+  </div>
+  <p>GANs produced the first photorealistic fake faces (StyleGAN, 2019), but they're notoriously hard to train: unstable dynamics, and <strong>mode collapse</strong>, where G produces only a few kinds of output that fool D. Diffusion models have largely replaced them for image generation.</p>
+
+  <h4>Training a GAN in practice</h4>
+  <p>Training alternates between the two networks on every iteration:</p>
+  <ol class="steps">
+    <li><strong>Update the discriminator</strong>Take a batch of real samples (label 1) and a batch of generated samples \( G(\mathbf{z}) \) (label 0). Take a gradient step to classify them better, using binary cross-entropy.</li>
+    <li><strong>Update the generator</strong>Generate a fresh batch, pass it through D, and take a gradient step on G's weights only, to make D call these fakes real. The gradient flows <em>through</em> the frozen discriminator into the generator: D tells G which direction would look more real.</li>
+  </ol>
+  <p>One practical change from the minimax equation matters a lot. Early in training, D easily rejects G's poor samples, so \( \log(1 - D(G(\mathbf{z}))) \) is flat and gives G almost no gradient. In practice G instead <em>maximizes</em> \( \log D(G(\mathbf{z})) \) (the "non-saturating" loss), which has the same goal but strong gradients exactly when G is doing badly.</p>
+  <details class="deep"><summary>What the ideal discriminator computes</summary><div class="deep-body">
+    <p>For a fixed generator whose samples have density \( p_g \), the discriminator that maximizes the objective at each point is</p>
+    $$D^{*}(\mathbf{x}) = \frac{p_{\text{data}}(\mathbf{x})}{p_{\text{data}}(\mathbf{x}) + p_g(\mathbf{x})}.$$
+    <p>Where real data is twice as dense as fake data, the best discriminator outputs 2/3. Substituting this optimum back into the objective shows that the generator is then minimizing (up to constants) the <em>Jensen–Shannon divergence</em> between the real and generated distributions, which is zero exactly when they're identical. At that point \( D^* = 1/2 \) everywhere, as stated above. When the two distributions barely overlap, this divergence gives little useful gradient, which is one root of GAN instability; the Wasserstein GAN replaced it with a distance that varies smoothly even then.</p>
+  </div></details>
+  <p>Generated images are usually evaluated with the <strong>Fréchet Inception Distance (FID)</strong>: pass real and generated images through a pre-trained image network, fit a Gaussian to each set of feature vectors, and measure the distance between the two Gaussians. Lower is better; it penalizes both poor quality and lack of diversity.</p>
+
+  <h3 id="historical">Historical models: RBMs &amp; SOMs</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🕸️</span>Restricted Boltzmann Machines</h5><p>A two-layer energy-based generative network (visible and hidden units). Hinton's 2006 "deep belief networks" stacked RBMs for layer-wise pre-training, which helped reignite deep learning. Now largely of historical interest.</p></div>
+    <div class="card"><h5><span class="ico">🗺️</span>Self-Organizing Maps</h5><p>Kohonen maps (1980s) arrange neurons on a 2-D grid and pull them toward the data, producing a topology-preserving map of high-dimensional data. Used for visualization and clustering before t-SNE and UMAP.</p></div>
+  </div>
+
+  <h3 id="diffusion">Diffusion models</h3>
+  <p>Diffusion models power Stable Diffusion, DALL·E, Midjourney, Imagen and video models like Sora. The idea is surprisingly simple:</p>
+  <ol class="steps">
+    <li><strong>Forward process (fixed, no learning)</strong>Take a real image and add a little Gaussian noise, step after step (say 1,000 steps), until it's pure static.</li>
+    <li><strong>Train a denoiser</strong>Teach a network (usually a U-Net or a transformer) to look at a noisy image at step t and <strong>predict the noise</strong> that was added.</li>
+    <li><strong>Reverse process (generation)</strong>Start from pure random noise and repeatedly subtract the predicted noise. Step by step, an image emerges that never existed before.</li>
+  </ol>
+  <div class="eq"><span class="eq-label">Forward noising (closed form) &amp; training objective</span>
+    $$\mathbf{x}_t = \sqrt{\bar{\alpha}_t}\,\mathbf{x}_0 + \sqrt{1 - \bar{\alpha}_t}\,\boldsymbol{\epsilon}, \qquad \mathcal{L} = \big\lVert \boldsymbol{\epsilon} - \boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t) \big\rVert^2$$
+    <dl class="eq-legend">
+      <dt>\( \bar{\alpha}_t \)</dt><dd>how much of the original signal remains at step t: 1 at the start, ≈0 at the end</dd>
+      <dt>\( \boldsymbol{\epsilon}_\theta \)</dt><dd>the neural network's prediction of the noise</dd>
+    </dl>
+    <p class="eq-plain">Mix the image with noise in a known ratio, and train the network to tell which part is noise. Generation runs that skill in reverse, from static to picture.</p>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>🌫️</span><h4>Diffusion: noise in, image out</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-diffusion"></div>
+  </div>
+  <div class="worked"><div class="w-head">How much signal survives the forward process?</div><div class="w-body">
+    <p>The schedule \( \bar{\alpha}_t \) decides how quickly images dissolve into noise. Using the closed form \( \mathbf{x}_t = \sqrt{\bar{\alpha}_t}\,\mathbf{x}_0 + \sqrt{1 - \bar{\alpha}_t}\,\boldsymbol{\epsilon} \), look at a few values:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>\( \bar{\alpha}_t \)</th><th>signal weight \( \sqrt{\bar{\alpha}_t} \)</th><th>noise weight \( \sqrt{1-\bar{\alpha}_t} \)</th><th>what the image looks like</th></tr></thead>
+      <tbody>
+        <tr><td>0.99</td><td>0.995</td><td>0.10</td><td>Nearly clean, faint grain</td></tr>
+        <tr><td>0.75</td><td>0.87</td><td>0.50</td><td>Clearly visible through heavy noise</td></tr>
+        <tr><td>0.25</td><td>0.50</td><td>0.87</td><td>Rough shapes and colors only</td></tr>
+        <tr><td>0.01</td><td>0.10</td><td>0.995</td><td>Essentially static</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">The squared weights always sum to 1 (\( \bar{\alpha}_t + 1 - \bar{\alpha}_t \)), so the overall pixel variance stays constant while the balance shifts from image to noise. Because any noise level can be produced in one step from \( \mathbf{x}_0 \), training samples a random \(t\) for each image and needs no slow step-by-step simulation.</div>
+  </div></div>
+
+  <h4>Generating: the reverse process</h4>
+  <p>Generation starts from pure noise \( \mathbf{x}_T \sim \mathcal{N}(0, I) \) and repeatedly applies a denoising step. In the original DDPM formulation, each step uses the predicted noise to estimate a slightly cleaner image, then adds back a small amount of fresh noise (which keeps the samples diverse):</p>
+  <div class="eq"><span class="eq-label">One DDPM sampling step</span>
+    $$\mathbf{x}_{t-1} = \frac{1}{\sqrt{\alpha_t}}\left(\mathbf{x}_t - \frac{1 - \alpha_t}{\sqrt{1 - \bar{\alpha}_t}}\,\boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t)\right) + \sigma_t\,\mathbf{z}, \qquad \mathbf{z} \sim \mathcal{N}(0, I)$$
+    <p class="eq-plain">Here α_t is the single-step signal factor (with ᾱ_t the product of all α's up to t). Remove the right fraction of the predicted noise, rescale, add a little new randomness. Repeat from t = T down to 1.</p>
+  </div>
+  <p>Running 1,000 network evaluations per image is slow. Faster samplers such as DDIM take large deterministic jumps and produce good images in 20–50 steps, and distillation techniques reduce this to a handful. A related family, <strong>flow matching</strong>, learns a velocity field that moves noise to data along straighter paths and is used in several recent image and video models.</p>
+
+  <h4>Steering with text: classifier-free guidance</h4>
+  <p>A text-conditioned denoiser is trained on (image, caption) pairs, but with the caption randomly dropped some of the time, so the same network learns both a conditional prediction \( \boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t, c) \) and an unconditional one \( \boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t, \varnothing) \). At sampling time the two are combined:</p>
+  <div class="eq"><span class="eq-label">Classifier-free guidance</span>
+    $$\tilde{\boldsymbol{\epsilon}} = \boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t, \varnothing) + w\,\big(\boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t, c) - \boldsymbol{\epsilon}_\theta(\mathbf{x}_t, t, \varnothing)\big)$$
+    <p class="eq-plain">Start from the unconditional prediction and push further in the direction that the prompt adds. A guidance scale w of about 5–10 gives images that follow the prompt closely; higher values look oversaturated and less diverse.</p>
+  </div>
+
+  <p><strong>Text-to-image</strong> works by <em>conditioning</em> the denoiser on a text embedding (from a model like CLIP or T5) through cross-attention, so it removes noise "in the direction of" your prompt. <strong>Latent diffusion</strong> (Stable Diffusion) runs the whole process in a VAE's compressed latent space instead of pixel space, which makes it far cheaper. Notice how the ideas of this phase combine: VAE + U-Net/CNN + attention + diffusion.</p>
+
+  <h4>The generative families compared</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Family</th><th>How it generates</th><th>Strengths</th><th>Weaknesses</th></tr></thead>
+    <tbody>
+      <tr><td>VAE</td><td>Decode a sample from a smooth latent space</td><td>Stable training, meaningful latent space, fast sampling</td><td>Blurry outputs when used alone</td></tr>
+      <tr><td>GAN</td><td>One generator pass from noise</td><td>Sharp images, very fast sampling</td><td>Unstable training, mode collapse, hard to condition richly</td></tr>
+      <tr><td>Diffusion</td><td>Many denoising steps from noise</td><td>Highest image quality and diversity, stable training, flexible conditioning</td><td>Slow sampling (mitigated by faster samplers)</td></tr>
+      <tr><td>Autoregressive</td><td>One token at a time, each conditioned on the previous ones</td><td>Exact likelihoods, scales extremely well, natural for text and code</td><td>Sequential generation; errors can compound</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout key"><span class="callout-title">Where do LLMs fit?</span><p>LLMs are also generative models, <strong>autoregressive</strong> ones: they generate one token at a time, each conditioned on all previous tokens, \( P(\mathbf{x}) = \prod_t P(x_t \mid x_{&lt;t}) \). They're built on transformers, not RNNs. Phases 4–6 cover tokens, attention and how these models are trained.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 3.4</span>
+    <ol>
+      <li>A VAE encoder outputs \( \mu = 0,\ \sigma = 0.1 \) in one latent dimension. Compute that dimension's KL penalty and explain why it's large.</li>
+      <li>At a point where real data has density 0.3 and the generator's samples have density 0.1, what does the ideal discriminator output?</li>
+      <li>With \( \bar{\alpha}_t = 0.5 \), what are the signal and noise weights in the forward process?</li>
+      <li>Which generative family would you choose to generate synthetic tabular test data quickly with a smooth latent space for interpolation, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \tfrac{1}{2}(0 + 0.01 - \ln 0.01 - 1) = \tfrac{1}{2}(0.01 + 4.605 - 1) \approx 1.81 \). The encoder is far more certain (σ = 0.1) than the prior (σ = 1); the KL term pushes it to keep uncertainty, which is what fills the latent space without gaps.</p>
+      <p><b>2.</b> \( 0.3 / (0.3 + 0.1) = 0.75 \).</p>
+      <p><b>3.</b> Both \( \sqrt{0.5} \approx 0.707 \): equal parts signal and noise.</p>
+      <p><b>4.</b> A VAE: stable to train, fast to sample (one decoder pass), and its latent space supports smooth interpolation. Its blurriness matters little for tabular data. (Diffusion-based tabular generators are an alternative when fidelity matters more than speed.)</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Generative models">
+    <div class="q" data-answer="3">
+      <div class="q-text">What does a diffusion model's neural network learn to predict during training?</div>
+      <div class="q-opts"><button class="q-opt">The class label of the image</button><button class="q-opt">The next pixel</button><button class="q-opt">Whether the image is real or fake</button><button class="q-opt">The noise that was added to a noisy image at step t</button></div>
+      <div class="q-explain"><b>The noise.</b> Given x<sub>t</sub> and t, it predicts ε. At generation time, subtracting predicted noise step by step turns static into an image.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What makes a VAE able to generate new samples when a plain autoencoder can't?</div>
+      <div class="q-opts"><button class="q-opt">A bigger bottleneck</button><button class="q-opt">A KL term that makes the latent space smooth and continuous, so any z near the origin decodes sensibly</button><button class="q-opt">A discriminator network</button><button class="q-opt">Training on labels</button></div>
+      <div class="q-explain"><b>A regularized, continuous latent space.</b> Encoding to distributions plus the KL penalty removes the "holes", so random latent samples and interpolations decode to realistic outputs.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">"Mode collapse" is a classic failure of which model family?</div>
+      <div class="q-opts"><button class="q-opt">GANs: the generator produces only a narrow variety of outputs</button><button class="q-opt">Autoencoders</button><button class="q-opt">Diffusion models</button><button class="q-opt">Decision trees</button></div>
+      <div class="q-explain"><b>GANs.</b> The generator finds a few outputs that fool the discriminator and stops exploring the rest of the data distribution. You can sometimes see it in the 1-D GAN demo.</div>
+    </div>
+  </div>
+</section>
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>How many parameters does an MLP with layer sizes 784 → 128 → 10 have (weights and biases)?</li>
+      <li><span class="lvl e">warm-up</span>The sigmoid's derivative is at most 0.25. What is the largest factor by which a gradient can be multiplied when it passes back through 10 sigmoid layers (ignoring weights)? What problem does this illustrate?</li>
+      <li><span class="lvl m">core</span>A single neuron computes \( \hat{y} = \sigma(wx + b) \) with \( w = 0.5 \), \( b = 0 \), input \( x = 1 \) and target \( y = 1 \), trained with binary cross-entropy. Using \( \partial L/\partial z = \hat{y} - y \), compute \( \partial L/\partial w \) and \( \partial L/\partial b \), and the new \( w \) after one step with learning rate 1.</li>
+      <li><span class="lvl m">core</span>A 32 × 32 RGB image passes through a 3 × 3 convolution with 16 output channels, padding 1. What is the output size with stride 1 and with stride 2? How many parameters does the layer have? (Output size \( = \lfloor (n + 2p - k)/s \rfloor + 1 \).)</li>
+      <li><span class="lvl m">core</span>With momentum \( v \leftarrow 0.9v + g \) and a constant gradient \( g = 1 \), compute \( v \) after three steps. What value does it approach, and what does that mean for the effective step size?</li>
+      <li><span class="lvl h">challenge</span>With inverted dropout at rate \( p = 0.5 \), each kept activation is multiplied by 2 during training. Show that the expected value of an activation is unchanged, and explain what would go wrong at inference time without the rescaling.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 784 \times 128 + 128 = 100{,}480 \) and \( 128 \times 10 + 10 = 1{,}290 \): 101,770 in total. Almost all of them sit in the first layer.</p>
+      <p><b>2.</b> \( 0.25^{10} \approx 9.5\times10^{-7} \). The gradient reaching the first layers is about a millionth of its original size, so those layers barely learn: the vanishing gradient problem. ReLU (derivative 1 for positive inputs), careful initialization, normalization and residual connections are the fixes.</p>
+      <p><b>3.</b> \( z = 0.5 \), \( \hat{y} = \sigma(0.5) \approx 0.622 \). \( \partial L/\partial z = 0.622 - 1 = -0.378 \); \( \partial L/\partial w = -0.378 \times x = -0.378 \); \( \partial L/\partial b = -0.378 \). New \( w = 0.5 + 0.378 = 0.878 \), pushing the prediction toward 1.</p>
+      <p><b>4.</b> Stride 1: \( (32 + 2 - 3)/1 + 1 = 32 \), so 32 × 32 × 16. Stride 2: \( \lfloor 31/2 \rfloor + 1 = 16 \), so 16 × 16 × 16. Parameters: \( 3 \times 3 \times 3 \times 16 + 16 = 448 \), independent of the image size, which is the point of weight sharing.</p>
+      <p><b>5.</b> 1, 1.9, 2.71. It approaches \( 1/(1 - 0.9) = 10 \): along a consistent direction, momentum makes the effective step about ten times the plain gradient step, while oscillating components cancel.</p>
+      <p><b>6.</b> Each activation \( a \) is kept with probability 0.5 and then doubled, so \( \mathbb{E}[\text{output}] = 0.5 \times 2a + 0.5 \times 0 = a \). At inference dropout is off and every unit is active; without the training-time rescaling, the next layer would suddenly receive inputs about twice as large as during training, shifting every downstream activation. Inverted dropout keeps the scale the same in both modes, so inference needs no change.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Deep Learning</span><span class="rl-meta">Goodfellow, Bengio &amp; Courville · MIT Press, 2016 (free online)</span><span class="rl-why">The standard reference. Chapters 6–9 cover feed-forward networks, regularization, optimization and CNNs.</span></li>
+    <li><span class="rl-title">Dive into Deep Learning</span><span class="rl-meta">Zhang, Lipton, Li &amp; Smola · d2l.ai (free)</span><span class="rl-why">An interactive textbook with runnable PyTorch code for every concept.</span></li>
+    <li><span class="rl-title">Neural Networks and Deep Learning</span><span class="rl-meta">Michael Nielsen · free online book</span><span class="rl-why">The gentlest complete derivation of backpropagation.</span></li>
+    <li><span class="rl-title">Neural Networks: Zero to Hero</span><span class="rl-meta">Andrej Karpathy · video series</span><span class="rl-why">Builds autograd (micrograd), MLPs and a GPT from scratch; the ideal hands-on bridge to Phase 5.</span></li>
+    <li><span class="rl-title">Denoising Diffusion Probabilistic Models</span><span class="rl-meta">Ho, Jain &amp; Abbeel · NeurIPS, 2020</span><span class="rl-why">The paper that made diffusion models practical.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The foundations of everything in Books III and IV.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Neuron">\( a = \phi(\mathbf{w}^\top\mathbf{x} + b) \). A weighted sum followed by a non-linear activation.</div>
+    <div class="flash" data-front="Why activations?">Without non-linearity, any stack of layers collapses into one linear layer.</div>
+    <div class="flash" data-front="ReLU vs GELU">ReLU = max(0, z), the CNN-era default. GELU is a smooth variant used in transformers.</div>
+    <div class="flash" data-front="Backpropagation">The chain rule applied from the loss back to every weight, reusing intermediate results. PyTorch: <code>loss.backward()</code>.</div>
+    <div class="flash" data-front="Adam / AdamW">Momentum + per-parameter adaptive steps (+ decoupled weight decay). The default for LLM training.</div>
+    <div class="flash" data-front="Vanishing gradient">Gradients shrink exponentially through many layers or time steps. Fixes: ReLU, good initialization, residuals, LSTMs, normalization.</div>
+    <div class="flash" data-front="Dropout">Randomly zero neurons during training to force robust features. Disabled at inference.</div>
+    <div class="flash" data-front="LayerNorm">Normalize each sample's activations across features. Stabilizes training; used in every transformer block.</div>
+    <div class="flash" data-front="Convolution">A small learnable filter slid across the input, with weights shared across positions. Detects local patterns anywhere.</div>
+    <div class="flash" data-front="Pooling">Downsample feature maps (e.g. max of each 2×2). Smaller, plus some translation invariance.</div>
+    <div class="flash" data-front="Residual connection">\( \mathbf{y} = F(\mathbf{x}) + \mathbf{x} \). A gradient highway that makes very deep networks trainable. In every transformer.</div>
+    <div class="flash" data-front="Transfer learning">Reuse a model pre-trained on huge data and adapt it with little data. The core idea behind foundation models.</div>
+    <div class="flash" data-front="RNN">\( \mathbf{h}_t = \tanh(W_h\mathbf{h}_{t-1} + W_x\mathbf{x}_t) \). Sequential memory; slow and forgetful.</div>
+    <div class="flash" data-front="LSTM gates">Forget, input, output gates control an additive cell state, so memory and gradients persist much longer.</div>
+    <div class="flash" data-front="Autoencoder / VAE">Compress through a bottleneck and reconstruct. A VAE adds a KL term for a smooth, samplable latent space.</div>
+    <div class="flash" data-front="GAN vs diffusion">GAN: generator vs discriminator game (unstable). Diffusion: learn to remove noise step by step (stable, state of the art).</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Work through the official PyTorch "60-minute blitz" and train an MLP on MNIST with the five-line loop.</li>
+      <li>Fine-tune a pre-trained ResNet-18 on a small custom image dataset (e.g. 3 classes, 100 images each) in Google Colab.</li>
+      <li>Train a small LSTM to generate character-level text (try Tolkien!), then notice how slowly it trains compared with what you'll see in Phase 5.</li>
+      <li>Play with TensorFlow Playground or the demo above and get the spiral to 100% with the fewest neurons you can.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 4, NLP Foundations</span><p>Neural networks need numbers, but language is made of symbols. Phase 4 bridges the gap: Bag of Words, TF-IDF, <strong>tokenization</strong> (how GPT splits text into subword tokens) and <strong>word embeddings</strong>, the idea that meaning can live in vectors. After that comes the transformer.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-03-a.js"></script>
+<script src="../assets/js/phases/phase-03-b.js"></script>
+</body>
+</html>

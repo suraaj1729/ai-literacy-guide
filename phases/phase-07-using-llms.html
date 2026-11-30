@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phase 7 · Working With LLMs — The One Guide</title>
+<meta name="description" content="Calling LLM APIs, messages and roles, tokens and pricing, streaming, structured outputs, prompt caching, prompt engineering, local models and Hugging Face, with Python and Java examples.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="7">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Phase 07 · Book IV · The Forge</span>
+      <h1>Working With <span class="accent">LLMs</span></h1>
+      <p class="lede">The theory is behind you; now we build. This phase is your practical toolkit for using LLMs from code: the <strong>anatomy of an API call</strong>, tokens and cost, <strong>streaming</strong>, <strong>structured outputs</strong>, caching and error handling; then <strong>prompt engineering</strong> as an engineering discipline; and finally how to run <strong>models on your own machine</strong> and navigate <strong>Hugging Face</strong>. Examples are in Python and Java.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>8</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">☕ Code: <b>Python + Java</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">07</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this phase you will be able to</h4>
+    <ul>
+      <li>Make LLM API calls from Python and Java and read the response</li>
+      <li>Manage multi-turn conversations with a stateless API</li>
+      <li>Estimate and reduce token costs (caching, batching, model choice)</li>
+      <li>Stream responses and get validated structured output</li>
+      <li>Handle rate limits and errors robustly</li>
+      <li>Write effective prompts and manage them like code</li>
+      <li>Run open models locally with Ollama, LM Studio or vLLM</li>
+      <li>Find, evaluate and use models from the Hugging Face Hub</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="apis">
+  <div class="section-head">
+    <span class="section-num">7.1</span>
+    <div><h2>Using LLM APIs</h2><p>An LLM call is an HTTPS request. Here's everything around it.</p></div>
+  </div>
+
+  <p class="lead-p">From your application's point of view, an LLM is a <strong>stateless HTTP service</strong>: you POST a JSON body describing the conversation, and get back JSON with the model's reply and token usage. Every provider (Anthropic, OpenAI, Google, and cloud platforms like AWS Bedrock, Azure and Vertex AI) follows a very similar shape. Learn it once and you can use any of them.</p>
+
+  <h3 id="anatomy">Anatomy of a request</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>model</code></td><td>Which model to use, e.g. <code>claude-opus-5-5</code>. Bigger models are smarter but slower and pricier; smaller ones are fast and cheap.</td></tr>
+      <tr><td><code>system</code></td><td>The system prompt: standing instructions, persona, rules and context that apply to the whole conversation.</td></tr>
+      <tr><td><code>messages</code></td><td>The conversation so far: a list of <code>{"role": "user" | "assistant", "content": …}</code> turns, ending with the user's latest message.</td></tr>
+      <tr><td><code>max_tokens</code></td><td>The hard cap on output length. If it's hit, the response is cut off and <code>stop_reason</code> says <code>max_tokens</code>.</td></tr>
+      <tr><td>generation controls</td><td>How the model reasons and samples. Older and open models expose <code>temperature</code>/<code>top_p</code> (Phase 5); current Claude models replace sampling knobs with an <strong>effort</strong> setting that trades thoroughness for speed and cost.</td></tr>
+      <tr><td><code>tools</code>, output format…</td><td>Optional: functions the model may call (Phase 9) and schemas constraining the output (below).</td></tr>
+    </tbody>
+  </table></div>
+  <div class="demo">
+    <div class="demo-head"><span>🛠️</span><h4>Request Builder: JSON, Python &amp; Java, side by side</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-request"></div>
+  </div>
+  <div class="callout warn"><span class="callout-title">Never hard-code API keys</span><p>Read keys from the environment (<code>ANTHROPIC_API_KEY</code>) or a secrets manager (Vault, AWS Secrets Manager, Kubernetes secrets), exactly as you would database credentials. The official SDKs pick up the environment variable automatically. Never ship a key in frontend or mobile code; always proxy through your backend.</p></div>
+
+  <h4>On the wire: one request and its response</h4>
+  <p>The SDKs are thin, convenient wrappers around a single HTTPS endpoint. Seeing the raw exchange once removes all mystery:</p>
+  <pre data-lang="bash" data-title="request.sh"><code>curl https://api.anthropic.com/v1/messages \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "anthropic-version: 2026-10-21" \
+  -d '{
+    "model": "claude-opus-5-5",
+    "max_tokens": 16000,
+    "system": "You are a concise assistant for a Java team.",
+    "messages": [
+      {"role": "user", "content": "In one sentence, what is a ConcurrentHashMap?"}
+    ]
+  }'</code></pre>
+  <pre data-lang="json" data-title="response.json (abridged, illustrative values)"><code>{
+  "id": "msg_01AbC...",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {"type": "text", "text": "A thread-safe hash map that allows concurrent reads and fine-grained concurrent updates without locking the whole map."}
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 31,
+    "output_tokens": 27,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0
+  }
+}</code></pre>
+  <p>Four things to notice. <strong>Authentication</strong> is a header; the <code>anthropic-version</code> header pins the API's behavior so your code doesn't change under you. <strong><code>content</code> is a list of typed blocks</strong>, not a string: a response can contain text, tool calls (Phase 9) and thinking blocks, so always select blocks by <code>type</code> rather than assuming <code>content[0]</code> is text. <strong><code>stop_reason</code></strong> tells you why generation ended. And <strong><code>usage</code></strong> reports exactly what you'll be billed for, which you should log for every call (Phase 13).</p>
+
+  <h4>Content blocks and conversation rules</h4>
+  <p>A message's <code>content</code> can be a plain string or a list of blocks, which is how you send several things at once: text plus images, PDFs, or (later) tool results. The rules for the <code>messages</code> array are simple: it starts with a <code>user</code> message, and turns alternate between user and assistant (consecutive same-role messages are merged). The top-level <code>system</code> field holds standing instructions; some current models also accept a <code>{"role": "system", ...}</code> entry <em>inside</em> <code>messages</code> for operator instructions that arrive mid-conversation, which keeps the cached prefix intact (see prompt caching below).</p>
+
+  <h4>Thinking and effort</h4>
+  <p>Current Claude models can reason internally before answering (Phase 6's reasoning models). On Claude Opus 5.5, thinking is always on and adapts to the difficulty of the request; you control <em>how much</em> effort it applies with <code>output_config.effort</code>, from <code>low</code> through <code>medium</code> (its default), <code>high</code> and <code>xhigh</code> to <code>max</code>. Higher effort means more thinking tokens, so a slower and more expensive but more thorough answer. Thinking tokens are billed as output tokens even though, by default, their text isn't returned; you can request a readable summary instead.</p>
+  <pre data-lang="python" data-title="effort.py"><code>import anthropic
+
+client = anthropic.Anthropic()
+response = client.messages.create(
+    model="claude-opus-5-5",
+    max_tokens=16000,
+    output_config={"effort": "high"},                       # low | medium | high | xhigh | max
+    thinking={"type": "adaptive", "display": "summarized"}, # optional: return a summary of the reasoning
+    messages=[{"role": "user", "content": "Design a retry policy for a payment service. Justify each choice."}],
+)
+for block in response.content:
+    if block.type == "thinking":
+        print("[reasoning summary]", block.thinking)
+    elif block.type == "text":
+        print(block.text)</code></pre>
+  <p>Choose effort per route, not globally: <code>low</code> for classification, extraction and chat; <code>medium</code> or <code>high</code> for most real work; <code>xhigh</code>/<code>max</code> only where evaluations show the extra cost buys real quality (Phase 12).</p>
+
+  <h3 id="stateless">The API is stateless: you manage the conversation</h3>
+  <p>The model has <strong>no memory between calls</strong>. To continue a chat, you resend the <em>entire</em> history every time: system prompt, every user message and every assistant reply. That has direct consequences: long chats get slower and more expensive per turn, and eventually hit the context window. Production apps therefore <strong>trim, summarize or retrieve</strong> history instead of sending it all.</p>
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Why Long Conversations Get Expensive</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-stateless"></div>
+  </div>
+  <div class="worked"><div class="w-head">How a 20-turn conversation adds up</div><div class="w-body">
+    <p>A support chat has a 1,000-token system prompt; each user message is about 100 tokens and each reply about 300. Price: $4 per million input tokens, $20 per million output tokens (Claude Opus 5.5 list prices at the time of writing).</p>
+    <ol class="w-steps">
+      <li><strong>Turn 1 input:</strong> 1,000 + 100 = 1,100 tokens.</li>
+      <li><strong>Turn k input:</strong> the system prompt, all \(k-1\) earlier exchanges (400 tokens each) and the new message: \( 1{,}100 + 400(k-1) \). Turn 20 sends 8,700 tokens to receive a 300-token reply.</li>
+      <li><strong>Total input over 20 turns:</strong> \( 20 \times 1{,}100 + 400 \times (0 + 1 + \dots + 19) = 22{,}000 + 76{,}000 = 98{,}000 \) tokens. Total output: 6,000.</li>
+      <li><strong>Cost:</strong> \( 98{,}000 \times \$4/10^6 + 6{,}000 \times \$20/10^6 \approx \$0.39 + \$0.12 = \$0.51 \).</li>
+    </ol>
+    <div class="answer">Input grows linearly per turn, so total input grows <em>quadratically</em> with conversation length. Here input is three quarters of the cost even though output tokens cost 5× more each. Prompt caching (below) makes the repeated history much cheaper, and trimming or summarizing old turns bounds it.</div>
+  </div></div>
+
+  <h4>Strategies for long conversations</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>How</th><th>Trade-off</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Send everything</strong></td><td>Full history every turn</td><td>Simplest and most faithful; cost and latency grow; eventually hits the context limit</td></tr>
+      <tr><td><strong>Sliding window</strong></td><td>Keep the system prompt plus the last N turns</td><td>Bounded cost; forgets early details (the user's name, the original goal)</td></tr>
+      <tr><td><strong>Summarize</strong></td><td>Periodically replace old turns with a model-written summary</td><td>Keeps the gist; loses specifics; costs an extra call</td></tr>
+      <tr><td><strong>Retrieve</strong></td><td>Store past turns or facts; retrieve only relevant ones per turn</td><td>Scales to very long histories; more infrastructure (Phase 8)</td></tr>
+      <tr><td><strong>Server-side compaction</strong></td><td>Some APIs can summarize earlier context automatically near the limit (a beta feature on the Claude API)</td><td>Little code; you must pass back the compaction blocks the API returns</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="python" data-title="conversation.py"><code>import anthropic
+
+class Conversation:
+    """Owns the history and rebuilds the full request every turn."""
+    def __init__(self, client: anthropic.Anthropic, system: str):
+        self.client, self.system, self.messages = client, system, []
+
+    def send(self, user_text: str) -> str:
+        self.messages.append({"role": "user", "content": user_text})
+        response = self.client.messages.create(
+            model="claude-opus-5-5", max_tokens=16000,
+            system=self.system, messages=self.messages)
+        reply = next((b.text for b in response.content if b.type == "text"), "")
+        self.messages.append({"role": "assistant", "content": reply})
+        return reply
+
+chat = Conversation(anthropic.Anthropic(), system="You are a helpful assistant.")
+chat.send("My name is Frodo.")
+print(chat.send("What's my name?"))      # works only because the history was resent</code></pre>
+
+  <div class="callout java"><span class="callout-title">Coming from Spring</span><p>Treat it like a stateless REST service behind a load balancer: session state lives in <em>your</em> system (Redis, a database, the user's session), keyed by conversation ID, and you rebuild the request each time. A <code>ConversationService</code> that loads history, appends the new message, calls the model and persists the reply is the standard pattern.</p></div>
+
+  <h3 id="tokens-cost">Tokens, pricing &amp; cost control</h3>
+  <p>You pay per token, with <strong>output tokens typically costing about 5× more than input tokens</strong>. Cost per request is simple arithmetic:</p>
+  <div class="eq"><span class="eq-label">Cost of one request</span>
+    $$\text{cost} = \frac{\text{input tokens} \times p_{\text{in}} + \text{output tokens} \times p_{\text{out}}}{10^6}$$
+    <p class="eq-plain">Prices are quoted per million tokens. Multiply by requests per day and you have your bill, before any discounts.</p>
+  </div>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">♻️</span>Prompt caching</h5><p>If many requests share a long, identical prefix (a big system prompt, a document, tool definitions), the provider can cache its processed state (the KV cache from Phase 5). Cached input tokens are billed at a small fraction of the normal rate and process faster. Keep stable content <em>first</em> and variable content last.</p></div>
+    <div class="card"><h5><span class="ico">📦</span>Batch processing</h5><p>For work that doesn't need an immediate answer (nightly classification, bulk summarization), batch APIs process requests asynchronously at roughly half price.</p></div>
+    <div class="card"><h5><span class="ico">🎚️</span>Right-size the model</h5><p>Use the most capable model where quality matters; use small, fast models for simple, high-volume steps (classification, routing, extraction). Measure before downgrading (Phase 12).</p></div>
+    <div class="card"><h5><span class="ico">✂️</span>Send less, ask for less</h5><p>Trim irrelevant context, retrieve only the relevant chunks (Phase 8), and ask for concise output, since output is the expensive part.</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>💸</span><h4>LLM Cost Calculator</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cost"></div>
+  </div>
+
+  <h4>Prompt caching in depth</h4>
+  <p>When the model processes a prompt, it computes keys and values for every token in every layer (Phase 5's KV cache). If the next request starts with exactly the same tokens, that work can be reused. Prompt caching exposes this: you mark the end of a stable prefix, and requests that share it skip reprocessing it.</p>
+  <ul>
+    <li><strong>It's an exact prefix match.</strong> The request is rendered in a fixed order (tools, then system prompt, then messages), and the cache matches from the very beginning up to a breakpoint. Change one character early in the prompt, such as a timestamp in the system prompt, and everything after it is a cache miss.</li>
+    <li><strong>Writes cost a little extra and reads cost much less.</strong> On the Claude API, writing to the cache costs 1.25× the normal input price (with a 5-minute lifetime, extended each time it's read; a 1-hour option costs 2×), and reading costs a small fraction of the input price: $0.20 per million tokens on Claude Opus 5.5 versus $4 for uncached input.</li>
+    <li><strong>There's a minimum size</strong> (a few hundred to a few thousand tokens, depending on the model); shorter prefixes simply aren't cached.</li>
+    <li><strong>Verify it works</strong> by logging <code>usage.cache_read_input_tokens</code>. If it stays at zero across similar requests, something in your prefix is changing.</li>
+  </ul>
+  <pre data-lang="python" data-title="caching.py"><code>import anthropic
+
+client = anthropic.Anthropic()
+POLICY_HANDBOOK = open("handbook.md").read()        # ~20,000 tokens, identical for every request
+
+def answer(question: str):
+    response = client.messages.create(
+        model="claude-opus-5-5",
+        max_tokens=16000,
+        system=[{"type": "text", "text": POLICY_HANDBOOK,
+                 "cache_control": {"type": "ephemeral"}}],   # cache everything up to here
+        messages=[{"role": "user", "content": question}],   # the part that varies goes last
+    )
+    u = response.usage
+    print(f"cache write={u.cache_creation_input_tokens} read={u.cache_read_input_tokens} uncached={u.input_tokens}")
+    return response</code></pre>
+  <div class="worked"><div class="w-head">What caching saves on a document Q&amp;A service</div><div class="w-body">
+    <p>1,000 questions per day against a 20,000-token handbook, each question 200 tokens and each answer 300 tokens, with requests frequent enough to keep the cache warm. Claude Opus 5.5 prices: input $4, cache write $5 (1.25×), cache read $0.20, output $20, all per million tokens.</p>
+    <ol class="w-steps">
+      <li><strong>Without caching:</strong> each request costs \( 20{,}200 \times \$4/10^6 + 300 \times \$20/10^6 \approx \$0.0868 \). Per day: <strong>$86.80</strong>.</li>
+      <li><strong>First request with caching:</strong> \( 20{,}000 \times \$5/10^6 \) (cache write) \( + 200 \times \$4/10^6 + \$0.006 \approx \$0.107 \).</li>
+      <li><strong>Every later request:</strong> \( 20{,}000 \times \$0.20/10^6 \) (cache read) \( + \$0.0008 + \$0.006 \approx \$0.0108 \).</li>
+      <li><strong>Per day:</strong> \( \$0.107 + 999 \times \$0.0108 \approx \$10.90 \).</li>
+    </ol>
+    <div class="answer">About 87% cheaper, and each response starts faster because the 20,000-token prefix isn't reprocessed. The remaining cost is dominated by output, which caching can't reduce. The single most important design rule: <strong>stable content first, variable content last</strong>.</div>
+  </div></div>
+
+  <h4>Counting tokens before you send</h4>
+  <p>To estimate cost or check that a request fits the context window, ask the API to count tokens for the exact request. Tokenizers differ between model families, so rule-of-thumb character ratios are only rough guides.</p>
+  <pre data-lang="python" data-title="count_tokens.py"><code>count = client.messages.count_tokens(
+    model="claude-opus-5-5",
+    system=POLICY_HANDBOOK,
+    messages=[{"role": "user", "content": "What is the travel expense limit?"}],
+)
+print(count.input_tokens)        # exact input tokens this request would use</code></pre>
+
+  <h4>The Batch API</h4>
+  <p>For work nobody is waiting on (nightly classification, backfills, evaluation runs), submit requests as a batch. Results arrive asynchronously, typically within hours and at most within 24 hours, at 50% of the normal price.</p>
+  <pre data-lang="python" data-title="batch.py"><code>import anthropic
+from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
+from anthropic.types.messages.batch_create_params import Request
+
+client = anthropic.Anthropic()
+batch = client.messages.batches.create(requests=[
+    Request(custom_id=f"ticket-{t.id}",
+            params=MessageCreateParamsNonStreaming(
+                model="claude-opus-5-5", max_tokens=1024,
+                messages=[{"role": "user", "content": f"Classify this ticket: {t.text}"}]))
+    for t in tickets
+])
+
+# later, once client.messages.batches.retrieve(batch.id).processing_status == "ended":
+for result in client.messages.batches.results(batch.id):
+    if result.result.type == "succeeded":          # results arrive in any order: key by custom_id
+        text = next(b.text for b in result.result.message.content if b.type == "text")
+        save(result.custom_id, text)</code></pre>
+
+  <h3 id="streaming">Streaming</h3>
+  <p>Generating a long answer can take many seconds. With <strong>streaming</strong>, the server sends tokens as they're generated over <strong>Server-Sent Events (SSE)</strong>, so the user sees text appear immediately, like in ChatGPT or Claude. Total time is about the same; <em>perceived</em> latency drops dramatically, because what users notice is the <strong>time to first token</strong>.</p>
+  <div class="demo">
+    <div class="demo-head"><span>🌊</span><h4>Blocking vs. Streaming</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-stream"></div>
+  </div>
+  <pre data-lang="python" data-title="stream.py"><code>import anthropic
+
+client = anthropic.Anthropic()   # reads ANTHROPIC_API_KEY from the environment
+
+with client.messages.stream(
+    model="claude-opus-5-5",
+    max_tokens=64000,
+    messages=[{"role": "user", "content": "Explain the KV cache in 3 paragraphs."}],
+) as stream:
+    for text in stream.text_stream:          # chunks arrive as they're generated
+        print(text, end="", flush=True)
+    final = stream.get_final_message()       # full message + usage at the end
+print("\n", final.usage)</code></pre>
+  <h4>What arrives on the stream</h4>
+  <p>Under the SDK's <code>text_stream</code> helper is a sequence of typed Server-Sent Events. Knowing them matters when you relay the stream through your own backend or handle tool calls and thinking blocks:</p>
+  <pre data-lang="bash" data-title="SSE events (abridged)"><code>event: message_start          # metadata: message id, model, input token usage
+event: content_block_start    # a new block begins (index 0: text, thinking or tool_use)
+event: content_block_delta    # a chunk: {"type": "text_delta", "text": "Hello"}  (repeated many times)
+event: content_block_stop     # block 0 finished
+event: message_delta          # final stop_reason and output token count
+event: message_stop           # done</code></pre>
+  <p>Three practical points. Long generations should always be streamed, because a non-streaming request that runs for many minutes risks HTTP timeouts in proxies and load balancers. Errors can occur <em>mid-stream</em> after a 200 response has started, so handle them inside the loop, not only around the initial call. And when you relay a stream to a browser, flush each chunk immediately and disable response buffering in any proxy in between (Nginx buffers by default), or users will see nothing until the end.</p>
+
+  <div class="callout java"><span class="callout-title">Streaming to your Angular frontend</span><p>A typical setup is Angular → Spring Boot endpoint that returns <code>SseEmitter</code> or a WebFlux <code>Flux&lt;ServerSentEvent&gt;</code> → LLM streaming API. Your backend relays chunks as they arrive, and the Angular side consumes them with <code>EventSource</code> (or <code>fetch</code> plus a stream reader), appending to the displayed message. Spring AI (Phase 9) gives you <code>ChatClient.stream()</code> out of the box.</p></div>
+
+  <h3 id="structured">Structured outputs</h3>
+  <p>Apps need <strong>data</strong>, not prose: a JSON object you can store in a database or pass to the next service. Simply asking "reply in JSON" works most of the time, but "most of the time" breaks production pipelines. Modern APIs let you supply a <strong>JSON Schema</strong> and <em>constrain</em> the model's output to match it. With Pydantic (Phase 0), the SDK parses and validates it for you:</p>
+  <pre data-lang="python" data-title="structured.py"><code>from pydantic import BaseModel
+import anthropic
+
+class SupportTicket(BaseModel):
+    category: str            # e.g. "billing", "bug", "feature_request"
+    priority: int            # 1 (low) .. 4 (urgent)
+    summary: str
+    customer_sentiment: str
+
+client = anthropic.Anthropic()
+response = client.messages.parse(
+    model="claude-opus-5-5",
+    max_tokens=16000,
+    messages=[{"role": "user", "content":
+        "Classify this ticket: 'I was charged twice this month and nobody answers my emails!!'"}],
+    output_format=SupportTicket,           # schema derived from the Pydantic model
+)
+ticket = response.parsed_output              # a validated SupportTicket instance
+print(ticket.category, ticket.priority)</code></pre>
+  <details class="deep"><summary>How "constrained decoding" guarantees valid JSON</summary><div class="deep-body">
+    <p>Recall from Phase 5 that at each step the model produces a probability for every token in its vocabulary, and one token is chosen. Structured-output modes compile your JSON Schema into a grammar and, at each step, <strong>mask out every token that would make the output invalid</strong>. If the output so far is <code>{"priority": </code> and the schema says <code>priority</code> is an integer, only tokens that can begin a number survive the mask; the model chooses among them as usual. The result is valid by construction: no missing braces, no extra fields, no strings where numbers belong.</p>
+    <p>Two consequences. Constrained decoding guarantees <em>syntax and types</em>, not <em>correctness</em>: a well-formed <code>{"priority": 4}</code> can still be the wrong priority, so semantic checks and evals remain necessary. And some advanced schema features may not be supported by a given provider's grammar engine, so keep schemas simple: flat objects, explicit required fields, enums for fixed choices.</p>
+  </div></details>
+  <p>If you're not using the Pydantic helper, you can pass a raw JSON Schema through <code>output_config</code>, and the first text block of the response is then guaranteed to be JSON matching it:</p>
+  <pre data-lang="python" data-title="raw_schema.py"><code>import json
+response = client.messages.create(
+    model="claude-opus-5-5", max_tokens=16000,
+    messages=[{"role": "user", "content": "Extract: Sam Gamgee (sam@shire.example) wants the Gardener plan."}],
+    output_config={"format": {"type": "json_schema", "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "email": {"type": "string"},
+                       "plan": {"type": "string", "enum": ["Gardener", "Ranger", "Wizard"]}},
+        "required": ["name", "email", "plan"],
+        "additionalProperties": False}}},
+)
+data = json.loads(next(b.text for b in response.content if b.type == "text"))</code></pre>
+
+  <div class="callout tip"><span class="callout-title">Always check why the model stopped</span><p>Every response carries a <code>stop_reason</code>: <code>end_turn</code> (finished normally), <code>max_tokens</code> (truncated: raise the limit or ask for less), <code>tool_use</code> (wants to call a tool, Phase 9), or <code>refusal</code> (declined for safety reasons). Production code should branch on it rather than assume success.</p></div>
+
+  <h4>Refusals and automatic fallbacks</h4>
+  <p>Models are trained to decline genuinely harmful requests, and providers also run safety classifiers. A declined request still returns HTTP 200, with <code>stop_reason == "refusal"</code> and, on current Claude models, a <code>stop_details</code> object describing the category. Occasionally a classifier declines a harmless request (a security tutorial can look like an attack). On the Claude API you can opt into <strong>server-side fallbacks</strong>, which re-run a declined request on an appropriate fallback model within the same call:</p>
+  <pre data-lang="python" data-title="fallbacks.py"><code>response = client.beta.messages.create(
+    model="claude-opus-5-5",
+    max_tokens=16000,
+    betas=["server-side-fallback-2026-07-01"],
+    fallbacks="default",                  # let the API choose a fallback by refusal category
+    messages=[{"role": "user", "content": "Explain how SQL injection works and how to prevent it."}],
+)
+if response.stop_reason == "refusal":     # the whole chain declined
+    category = response.stop_details.category if response.stop_details else None
+    log_refusal(category)                 # show a helpful message; don't retry blindly
+else:
+    print(response.model)                 # which model actually served the answer</code></pre>
+
+  <h3 id="vision-docs">Images and documents</h3>
+  <p>Current models accept images (PNG, JPEG, GIF, WebP) and PDFs as content blocks alongside text. That turns many tasks that used to need dedicated OCR or vision pipelines into a single API call: reading invoices, describing screenshots in bug reports, extracting tables from scanned forms, interpreting charts.</p>
+  <pre data-lang="python" data-title="vision.py"><code>import base64, anthropic
+
+client = anthropic.Anthropic()
+with open("invoice.png", "rb") as f:
+    image_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
+
+response = client.messages.create(
+    model="claude-opus-5-5",
+    max_tokens=16000,
+    messages=[{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_b64}},
+        {"type": "text", "text": "Extract the invoice number, date and total amount."},
+    ]}],
+)
+# PDFs work the same way with {"type": "document", "source": {"type": "base64",
+#   "media_type": "application/pdf", "data": ...}}, placed before the text block.</code></pre>
+  <p>Images and PDF pages are converted into tokens, so they cost money and context space roughly in proportion to their resolution and page count; resize large images to what the task needs. Put the image or document <em>before</em> the question, and combine visual input with structured outputs to get clean data out. For documents you'll query repeatedly, the provider's Files API avoids re-uploading the same file in every request.</p>
+
+  <h3 id="errors">Errors, rate limits &amp; retries</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Status</th><th>Meaning</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td><code>400</code></td><td>Invalid request (bad parameter, too many tokens)</td><td>Fix the request. Don't retry.</td></tr>
+      <tr><td><code>401 / 403</code></td><td>Authentication or permission problem</td><td>Check the key or permissions. Don't retry.</td></tr>
+      <tr><td><code>429</code></td><td>Rate limited (requests or tokens per minute)</td><td>Retry with exponential backoff + jitter; respect <code>retry-after</code></td></tr>
+      <tr><td><code>500 / 529</code></td><td>Server error or overloaded</td><td>Retry with backoff; consider a fallback model</td></tr>
+    </tbody>
+  </table></div>
+  <p>The official SDKs already retry transient failures (429, 5xx, connection errors) a couple of times with backoff. You configure the retry count and timeouts, and catch specific exception types for the rest. Exactly the patterns you know from resilient microservices (Resilience4j, circuit breakers) apply here too.</p>
+  <pre data-lang="python" data-title="errors.py"><code>import anthropic
+
+client = anthropic.Anthropic(max_retries=4, timeout=60.0)   # SDK retries 429/5xx with backoff
+try:
+    response = client.messages.create(
+        model="claude-opus-5-5", max_tokens=16000,
+        messages=[{"role": "user", "content": "Hello"}])
+except anthropic.RateLimitError:
+    ...   # still limited after retries: queue the job, shed load, alert
+except anthropic.APIStatusError as e:
+    ...   # other HTTP errors: inspect e.status_code
+except anthropic.APIConnectionError:
+    ...   # network problem</code></pre>
+
+  <h4>Exponential backoff with jitter</h4>
+  <p>When a call fails with a retryable error, wait before retrying, doubling the wait each attempt up to a cap: \( \text{delay}_n = \min(\text{cap},\ \text{base} \times 2^n) \). With a base of 1 second and a cap of 30, successive delays are 1, 2, 4, 8, 16 and 30 seconds. Then add <strong>jitter</strong>, a random component (for example a uniformly random delay between 0 and that value), so that thousands of clients rejected at the same moment don't all retry at the same moment and cause the next overload. Respect a <code>retry-after</code> header when the server sends one. Retries multiply worst-case latency (a 60-second timeout with 4 retries can take five minutes), so set timeouts and retry counts with the user's patience in mind, and fail over or degrade gracefully instead (Phase 13).</p>
+
+  <h4>Production checklist for every LLM call</h4>
+  <ol class="steps">
+    <li><strong>Log it</strong>Model, prompt version, token usage (including cache reads), latency, stop reason and the provider's request ID. You'll need them for debugging, cost attribution and support tickets.</li>
+    <li><strong>Check the stop reason</strong>Handle <code>max_tokens</code> (truncated), <code>refusal</code> and <code>tool_use</code> explicitly before using the content.</li>
+    <li><strong>Validate the output</strong>Parse and validate structured output; apply business rules; never execute or render model output without checks (Phase 12).</li>
+    <li><strong>Bound it</strong>Set <code>max_tokens</code>, timeouts and per-user rate limits so a single request or user can't run up unbounded cost.</li>
+    <li><strong>Protect secrets and data</strong>Keys from a secrets manager, PII redacted where required, and data-processing terms checked for what you send.</li>
+  </ol>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 7.1</span>
+    <ol>
+      <li>Your code reads <code>response.content[0].text</code> and occasionally crashes with an attribute error. Why, and what's the fix?</li>
+      <li>Your system prompt starts with "Today is {current date and time}" followed by 10,000 tokens of instructions. Cache reads are always zero. Why, and how do you fix it?</li>
+      <li>Using the caching example's prices, what would the daily cost be if the cache expired between every request (every request is a cache write)?</li>
+      <li>A batch of 10,000 classification requests would cost $40 interactively. Roughly what will it cost as a batch?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The first content block isn't always text: it can be a thinking block or a tool call. Select the block by type: <code>next(b.text for b in response.content if b.type == "text")</code>.</p>
+      <p><b>2.</b> The timestamp changes on every request, and caching is an exact prefix match, so the cached prefix never matches. Move the instructions first and the date to the end (or into the user message), and include only the precision you need (the date, not the seconds).</p>
+      <p><b>3.</b> Each request: \( 20{,}000 \times \$5/10^6 + \$0.0008 + \$0.006 \approx \$0.107 \); per day ≈ $106.80, more than not caching at all ($86.80). Caching only pays off when the prefix is reused within its lifetime.</p>
+      <p><b>4.</b> About $20, at 50% of the interactive price.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · LLM APIs">
+    <div class="q" data-answer="1">
+      <div class="q-text">In turn 10 of a chat, what do you send to the API?</div>
+      <div class="q-opts"><button class="q-opt">Just the new user message; the server remembers the rest</button><button class="q-opt">The system prompt plus the full history (or a trimmed/summarized version) plus the new message</button><button class="q-opt">A session ID that the model uses to look up history</button><button class="q-opt">Only the last assistant reply</button></div>
+      <div class="q-explain"><b>The API is stateless.</b> Your application owns the conversation state and resends it, which is why long chats cost more per turn.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Your users complain the chatbot "feels slow", though total generation time is fine. What helps most?</div>
+      <div class="q-opts"><button class="q-opt">Raising max_tokens</button><button class="q-opt">Using a larger model</button><button class="q-opt">Disabling retries</button><button class="q-opt">Streaming, which cuts time-to-first-token from seconds to well under a second</button></div>
+      <div class="q-explain"><b>Streaming.</b> Users perceive latency by when text starts appearing, not when it finishes.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which response field tells you the output was cut off by the length limit?</div>
+      <div class="q-opts"><button class="q-opt"><code>stop_reason == "max_tokens"</code></button><button class="q-opt">An HTTP 413 status</button><button class="q-opt"><code>usage.input_tokens == 0</code></button><button class="q-opt">The response is always complete</button></div>
+      <div class="q-explain"><b>Check <code>stop_reason</code>.</b> A truncated response returns HTTP 200, so you must check it explicitly, especially before parsing JSON.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="prompting">
+  <div class="section-head">
+    <span class="section-num">7.2</span>
+    <div><h2>Prompt Engineering</h2><p>Clear communication with a very capable, very literal colleague.</p></div>
+  </div>
+
+  <p class="lead-p">Prompt engineering isn't magic incantations. It's <strong>writing a good brief</strong>. Imagine handing the task to a brilliant new contractor who knows nothing about your company, your users or what "good" looks like. What would they need to know? Most prompt failures are failures to say what you actually want.</p>
+
+  <h3 id="principles">The core principles</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🎯</span>Be clear and specific</h5><p>"Summarize this" → "Summarize this incident report in 3 bullet points for an executive audience. Lead with customer impact; skip technical root-cause details."</p></div>
+    <div class="card"><h5><span class="ico">🧭</span>Give context and the "why"</h5><p>Explain who the output is for and why constraints exist: "Keep it under 50 words, because it's shown in a mobile push notification." Models generalize much better from reasons than from bare rules.</p></div>
+    <div class="card"><h5><span class="ico">🎭</span>Set a role (system prompt)</h5><p>"You are a senior Java reviewer at a bank; you care about thread safety and auditability." A role focuses tone, vocabulary and priorities.</p></div>
+    <div class="card"><h5><span class="ico">🧱</span>Separate instructions from data</h5><p>Wrap inputs in clear delimiters, for example XML-style tags: <code>&lt;document&gt;…&lt;/document&gt;</code>, <code>&lt;email&gt;…&lt;/email&gt;</code>. This avoids confusion and makes injected text easier to recognize as data.</p></div>
+    <div class="card"><h5><span class="ico">📐</span>Specify the output format</h5><p>Exact fields, length, tone, structure, or a JSON schema (structured outputs). Show the shape you want.</p></div>
+    <div class="card"><h5><span class="ico">🧪</span>Show examples (few-shot)</h5><p>2–5 diverse input→output examples teach format and judgment better than paragraphs of description. Make them varied, so the model doesn't copy one pattern blindly.</p></div>
+    <div class="card"><h5><span class="ico">🧠</span>Room to think</h5><p>For multi-step problems, ask for step-by-step reasoning (or use a model's built-in thinking mode, Phase 6) before the final answer.</p></div>
+    <div class="card"><h5><span class="ico">🚪</span>Allow "I don't know"</h5><p>"If the answer isn't in the provided documents, say so." This explicitly reduces hallucinations (Phase 6).</p></div>
+  </div>
+  <div class="demo">
+    <div class="demo-head"><span>✍️</span><h4>Prompt Workbench: improve a prompt step by step</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-prompt"></div>
+  </div>
+
+  <h4>Anatomy of a production prompt</h4>
+  <p>Here is a complete, realistic prompt for a ticket-triage feature, with each part labeled. It isn't a template to copy blindly, but it shows how the principles combine:</p>
+  <pre data-lang="bash" data-title="triage_prompt.txt (system prompt)"><code># ROLE AND CONTEXT
+You triage support tickets for Fellowship Bank's mobile app. Your output feeds an
+automated routing system, so consistency matters more than prose. The on-call team
+uses your priority to decide whether to wake someone up at night, so over-prioritizing
+is costly, and missing a real outage is worse.
+
+# TASK
+Read the ticket in &lt;ticket&gt; tags and assign a category and a priority.
+
+# DEFINITIONS
+Categories: billing, login, transfers, cards, app_bug, other.
+Priority:
+- 4 = many users affected, or money moved incorrectly
+- 3 = one user blocked from a core action (login, transfer, payment)
+- 2 = degraded experience with a workaround
+- 1 = question, cosmetic issue or feature request
+
+# RULES
+- Base the priority on the impact described, not on the customer's tone.
+  (Angry customers with cosmetic issues are common.)
+- If the ticket mentions money leaving an account unexpectedly, priority is at least 3.
+- If you can't tell the category, use "other" rather than guessing.
+
+# EXAMPLES
+&lt;example&gt;
+&lt;ticket&gt;App crashes when I open Cards tab since this morning. Same for my wife.&lt;/ticket&gt;
+&lt;answer&gt;{"category": "app_bug", "priority": 3, "reason": "Crash blocks a core screen; two users"}&lt;/answer&gt;
+&lt;/example&gt;
+&lt;example&gt;
+&lt;ticket&gt;YOUR APP IS USELESS!!! the dark mode colors are ugly&lt;/ticket&gt;
+&lt;answer&gt;{"category": "app_bug", "priority": 1, "reason": "Cosmetic; tone is not impact"}&lt;/answer&gt;
+&lt;/example&gt;
+
+# OUTPUT
+Return JSON with category, priority and a one-sentence reason.</code></pre>
+  <p>Notice what each part does. The context explains <em>why</em> accuracy matters and which errors are worse, so the model can make sensible trade-offs in cases the rules don't cover. Definitions remove ambiguity (what does "priority 3" mean?). Rules address the failure modes found during testing, each with its reason. Examples demonstrate the hardest judgment (tone versus impact) rather than easy cases. And the input sits inside tags, clearly separated from instructions. The user message then contains only the ticket: <code>&lt;ticket&gt;…&lt;/ticket&gt;</code>. Combined with structured outputs, the JSON format is guaranteed and the prompt can focus on judgment.</p>
+
+  <details class="deep"><summary>Why these techniques work, mechanically</summary><div class="deep-body">
+    <ul>
+      <li><strong>Clarity and context</strong> narrow the distribution of plausible continuations. A vague prompt is consistent with many kinds of answer, and the model picks a typical one; a specific prompt makes the answer you want the most likely continuation.</li>
+      <li><strong>Reasons generalize better than rules</strong> because the model has learned, from enormous amounts of text, how goals relate to actions. Given the goal, it can infer appropriate behavior in situations a rule list never anticipated.</li>
+      <li><strong>Examples work through in-context learning</strong> (Phase 5): attention lets the model match the pattern of the examples, including format, length and level of judgment. That's also why examples are copied too literally when they're all alike.</li>
+      <li><strong>Delimiters help attention keep track of what's what</strong>, and models are trained on conversations where tagged content is treated as data. They make injected instructions inside documents less likely to be followed, though not impossible (Phase 12).</li>
+      <li><strong>Room to think</strong> gives the model more sequential computation before it commits to an answer (Phase 6).</li>
+      <li><strong>Instruction-tuned models are trained to follow system prompts</strong>, which is why a well-written system prompt reliably shapes behavior across a conversation.</li>
+    </ul>
+  </div></details>
+
+  <h3 id="fewshot">Zero-shot, few-shot &amp; chain-of-thought</h3>
+  <div class="demo">
+    <div class="demo-head"><span>🎯</span><h4>Zero-Shot vs. Few-Shot on Tricky Inputs</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-fewshot"></div>
+  </div>
+  <h4>Choosing few-shot examples well</h4>
+  <ul>
+    <li><strong>Cover the hard cases.</strong> Examples are most valuable where the right answer is non-obvious: borderline categories, tricky formats, cases where a naive reading is wrong.</li>
+    <li><strong>Vary them.</strong> If every example has a two-sentence input and a "billing" label, the model learns that pattern too. Vary length, phrasing, category and outcome.</li>
+    <li><strong>Balance labels.</strong> If four of five examples are "positive", you nudge predictions toward "positive".</li>
+    <li><strong>Mind the order.</strong> The last examples tend to have more influence. Shuffle and re-test if results seem sensitive to ordering.</li>
+    <li><strong>Select dynamically for large tasks.</strong> Store hundreds of labeled examples and, for each new input, retrieve the few most similar by embedding (Phase 8) to include in the prompt. Each request then gets the most relevant demonstrations.</li>
+  </ul>
+
+  <h4>Chain-of-thought in the age of reasoning models</h4>
+  <p>Asking for step-by-step reasoning remains effective with models that don't reason internally, and for making reasoning visible so you can check it. With current reasoning-capable models, raising the <strong>effort</strong> setting usually achieves the same end without changing the prompt, and their internal reasoning tends to be better than a scripted "first do X, then Y" chain. Some guidelines that hold either way:</p>
+  <ul>
+    <li>Ask for reasoning <em>before</em> the answer, never after (the answer would already be committed).</li>
+    <li>When you need to parse the result, separate reasoning from the final answer, for example with <code>&lt;reasoning&gt;</code> and <code>&lt;answer&gt;</code> tags, or by using structured outputs with a final-answer field.</li>
+    <li>Prefer describing what good reasoning should consider ("check whether money moved before assigning priority") over dictating every step.</li>
+    <li>For simple lookups and formatting, extra reasoning only adds cost and latency.</li>
+  </ul>
+
+  <h4>Prompting with long documents</h4>
+  <p>When a prompt includes long material (contracts, logs, several retrieved documents), a few habits measurably improve results. <strong>Put the documents first and the question last</strong>, so the question and the answer can attend to all of the material (Phase 5). <strong>Wrap each document in tags with metadata</strong> (<code>&lt;document source="policy-v3.pdf" date="2026-02"&gt;</code>) so the model can tell them apart and cite them. For detailed questions, ask the model to first <strong>extract the relevant quotes</strong>, then answer based on those quotes: this focuses it on the right passages and makes answers easy to verify.</p>
+
+  <p><strong>Prompt chaining</strong> breaks a complex task into steps, each its own focused call: extract → validate → transform → write. Each step is simpler, testable and debuggable on its own. It's the same reason you split a giant method into small functions.</p>
+  <div class="worked"><div class="w-head">Chaining and routing a customer email</div><div class="w-body">
+    <p>Goal: answer inbound customer emails with a drafted reply for an agent to approve.</p>
+    <ol class="w-steps">
+      <li><strong>Classify</strong> (small, fast model; structured output): intent, language, urgency, whether it contains account-specific requests.</li>
+      <li><strong>Route</strong> in code: legal threats and fraud reports go straight to a human; simple FAQs go to a template answer; everything else continues.</li>
+      <li><strong>Gather</strong>: retrieve relevant help articles (Phase 8) and look up order status with a tool (Phase 9).</li>
+      <li><strong>Draft</strong> (most capable model): write the reply using only the gathered information.</li>
+      <li><strong>Check</strong> (a separate call or code): does the draft make promises not supported by policy? Does it include data from another customer? Flag for review if so.</li>
+    </ol>
+    <div class="answer">Each step has its own prompt, model choice and evaluation set, and failures can be traced to a step. Code, not the model, decides the control flow. This is a <em>workflow</em>; Phase 10 contrasts it with agents, where the model decides the steps itself.</div>
+  </div></div>
+
+  <h4>Iterating on prompts with evidence</h4>
+  <div class="worked"><div class="w-head">Three iterations of a classifier prompt (illustrative numbers)</div><div class="w-body">
+    <p>A 200-ticket labeled eval set, measured after each change (Phase 12 explains how to build one).</p>
+    <ol class="w-steps">
+      <li><strong>v1</strong>, "Classify this ticket into billing, login, …": 71% accuracy. Error analysis: most mistakes confuse "transfers" with "billing", and angry cosmetic complaints get high priority.</li>
+      <li><strong>v2</strong> adds definitions for each category and the rule "priority reflects impact, not tone", with its reason: 83%. Remaining errors cluster on tickets mentioning both a card and a transfer.</li>
+      <li><strong>v3</strong> adds two examples of mixed card-and-transfer tickets: 88%. A spot check shows no regressions in the categories that were already right.</li>
+    </ol>
+    <div class="answer">Each change targeted a measured failure, and each was checked against the whole set, not just the cases it was meant to fix. With 200 cases, differences smaller than about 5 points could be noise (Phase 12's confidence intervals), so treat small improvements with caution. This loop (measure, analyze errors, change one thing, re-measure) is the core of professional prompt engineering.</div>
+  </div></div>
+
+  <h3 id="prompt-ops">Prompts are code</h3>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🗃️</span>Version them</h5><p>Store prompts in the repository (or a prompt registry), review changes in PRs, and tag which prompt version produced which output.</p></div>
+    <div class="card"><h5><span class="ico">🧩</span>Template them</h5><p>Keep stable instructions separate from variables (<code>{customer_name}</code>, <code>{document}</code>). Put stable parts first, which also maximizes prompt-cache hits.</p></div>
+    <div class="card"><h5><span class="ico">✅</span>Test them</h5><p>Every prompt change can improve one case and break three others. Run an eval set (Phase 12) on each change, like a regression test suite.</p></div>
+  </div>
+  <div class="callout myth"><span class="callout-title">Prompting myths</span><p><b>"SHOUTING and threats work better."</b> Modern models follow calm, clear instructions very well; aggressive emphasis often causes over-application of the rule. <b>"Longer prompts are better."</b> Relevant context helps; noise and contradictory rules hurt. <b>"One magic prompt works on every model."</b> Models differ; re-test when you switch.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 7.2</span>
+    <ol>
+      <li>Rewrite "Summarize the attached meeting notes" into a prompt that follows the principles in this section.</li>
+      <li>All five of your few-shot examples are short English tickets labeled "login". What problems might this cause?</li>
+      <li>You put a 40-page contract first and the question "Does this allow early termination?" at the end, but answers still miss relevant clauses. What technique could help?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> One possibility: "You're preparing a summary for the engineering director, who missed this meeting and has five minutes to read it. From the notes in &lt;notes&gt;, list: decisions made, action items with owners and dates, and open questions. Use bullet points, at most 150 words. If an owner or date isn't stated, write 'unassigned' rather than guessing." It states the audience, purpose, structure, length, and how to handle missing information.</p>
+      <p><b>2.</b> The model may over-predict "login", treat longer or non-English tickets inconsistently, and imitate the examples' length and style. Use varied, balanced examples focused on hard cases.</p>
+      <p><b>3.</b> Ask the model to first extract every clause relevant to termination as verbatim quotes (in tags), then answer based only on those quotes. Alternatively, split the contract into sections and process them separately, or raise the effort level.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Prompting">
+    <div class="q" data-answer="2">
+      <div class="q-text">Your summarizer sometimes invents facts not in the source document. Which prompt change helps most directly?</div>
+      <div class="q-opts"><button class="q-opt">"Be very creative"</button><button class="q-opt">Asking for a longer summary</button><button class="q-opt">"Only use information from the &lt;document&gt;. If something isn't stated there, don't include it."</button><button class="q-opt">Adding more exclamation marks</button></div>
+      <div class="q-explain"><b>Ground it and permit omission.</b> Explicit grounding instructions plus clearly delimited sources reduce hallucination. Evals then confirm the fix.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why give the reason behind a constraint ("under 50 words, because it's a push notification")?</div>
+      <div class="q-opts"><button class="q-opt">The model generalizes better: it understands the goal and handles edge cases sensibly</button><button class="q-opt">It costs fewer tokens</button><button class="q-opt">The API requires it</button><button class="q-opt">It disables the system prompt</button></div>
+      <div class="q-explain"><b>Purpose beats rules.</b> Knowing <em>why</em>, the model makes better decisions in situations your rules didn't anticipate.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="local">
+  <div class="section-head">
+    <span class="section-num">7.3</span>
+    <div><h2>Running Models Locally</h2><p>Open-weight models on your laptop or your own servers.</p></div>
+  </div>
+
+  <p class="lead-p">Open-weight models (Llama, Mistral, Qwen, Gemma, DeepSeek; Phase 6) can run entirely on hardware you control. Thanks to quantization, useful 3–14B models run on a modern laptop, and larger ones on a single GPU server.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Tool</th><th>What it is</th><th>Best for</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Ollama</strong></td><td>CLI + background server; one command pulls and runs a quantized model</td><td>The easiest start on a laptop; local dev and prototypes</td></tr>
+      <tr><td><strong>LM Studio</strong></td><td>Desktop GUI for browsing, downloading and chatting with models</td><td>Exploring models without the command line</td></tr>
+      <tr><td><strong>llama.cpp</strong></td><td>Efficient C++ inference engine; GGUF quantized format</td><td>CPU/Apple-silicon inference; the engine behind many tools</td></tr>
+      <tr><td><strong>vLLM</strong> / TGI / SGLang</td><td>High-throughput GPU serving with batching and paged KV cache</td><td>Production self-hosting on GPU servers (Phase 13)</td></tr>
+    </tbody>
+  </table></div>
+  <pre data-lang="bash" data-title="terminal"><code># Install Ollama (ollama.com), then:
+ollama run llama3.2          # downloads a small model on first use, then opens a chat
+ollama list                  # models on disk
+
+# Ollama also serves an HTTP API on localhost:11434,
+# including an OpenAI-compatible endpoint at http://localhost:11434/v1
+curl http://localhost:11434/api/chat -d '{
+  "model": "llama3.2",
+  "messages": [{"role": "user", "content": "Why is the sky blue?"}],
+  "stream": false
+}'</code></pre>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">✅</span>Go local when…</h5><p>Data must not leave your network; you need offline use; you have high-volume simple tasks where per-token fees add up; you want to fine-tune (Phase 11); or you're experimenting freely.</p></div>
+    <div class="card"><h5><span class="ico">⚠️</span>Trade-offs</h5><p>Smaller open models are typically less capable than frontier API models on hard reasoning; you own the hardware, scaling, security patching and model updates; GPU servers aren't cheap at low utilization.</p></div>
+  </div>
+  <div class="worked"><div class="w-head">Will an 8B model run on my laptop, and how fast?</div><div class="w-body">
+    <p>A Llama-3-8B-class model, quantized to about 4.5 bits per weight on average (typical of the popular Q4_K_M format), with an 8,192-token context.</p>
+    <ol class="w-steps">
+      <li><strong>Weights:</strong> \( 8\times10^{9} \times 4.5/8 \) bytes ≈ <strong>4.5 GB</strong>.</li>
+      <li><strong>KV cache</strong> (Phase 5): this model family uses grouped-query attention with 32 layers and 8 key/value heads of dimension 128. At 16-bit, that's \( 2 \times 32 \times 8 \times 128 \times 2 = 131{,}072 \) bytes per token, so 8,192 tokens need about <strong>1 GB</strong>.</li>
+      <li><strong>Plus runtime overhead</strong> of a few hundred MB: about 6 GB in total. That fits on a 16 GB laptop alongside your IDE.</li>
+      <li><strong>Speed ceiling:</strong> generating each token reads all weights once, so tokens per second is at most memory bandwidth ÷ model size. A laptop with 100 GB/s of memory bandwidth: \( 100/4.5 \approx 22 \) tokens/s at best. A desktop GPU with about 1 TB/s: about 200 tokens/s at best.</li>
+    </ol>
+    <div class="answer">Memory capacity decides <em>whether</em> a model runs; memory bandwidth decides <em>how fast</em>. Real speeds land below the ceiling, and prompt processing (prefill) is compute-bound, so long prompts take noticeably longer before the first token on CPUs and laptops.</div>
+  </div></div>
+
+  <h4>Reading GGUF quantization names</h4>
+  <p>Files on the Hub for llama.cpp, Ollama and LM Studio carry names like <code>Q8_0</code>, <code>Q5_K_M</code> or <code>Q4_K_M</code>. The number is the approximate bits per weight; <code>K</code> means the "k-quant" scheme, which quantizes in blocks and spends more bits on the most sensitive weights; the suffix (<code>S</code>, <code>M</code>, <code>L</code>) indicates small, medium or large variants of that mix. A sound default is <strong>Q4_K_M</strong>; move up to Q5/Q6/Q8 when memory allows and quality matters; avoid going below 4 bits for small models, where quality drops quickly.</p>
+
+  <h4>Calling a local model from code</h4>
+  <p>Ollama, LM Studio, vLLM and llama.cpp's server all expose an <strong>OpenAI-compatible</strong> HTTP API, a de facto standard for open-model servers. Many client libraries and frameworks (LangChain, Spring AI, LangChain4j, Phase 9) can therefore point at a local model by changing a base URL. With Ollama's native API:</p>
+  <pre data-lang="python" data-title="local_ollama.py"><code>import requests
+
+reply = requests.post("http://localhost:11434/api/chat", json={
+    "model": "llama3.2",
+    "messages": [{"role": "system", "content": "Answer in one sentence."},
+                 {"role": "user", "content": "What is a Kafka consumer group?"}],
+    "stream": False,
+    "options": {"temperature": 0.2, "num_ctx": 8192},   # open models still expose sampling controls
+}, timeout=120).json()
+print(reply["message"]["content"])</code></pre>
+  <div class="callout warn"><span class="callout-title">Chat templates matter for local models</span><p>Each open model was trained with its own chat template (Phase 6). Ollama and Hugging Face apply the correct one automatically from the model's metadata, but if you build prompts by hand, or use a raw completion endpoint, a wrong template silently degrades quality. Use the chat endpoints, or <code>tokenizer.apply_chat_template</code> in Hugging Face code.</p></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>💻</span><h4>Will It Run on My Machine?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-hw"></div>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Local models">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does generation speed on local hardware depend so much on memory bandwidth?</div>
+      <div class="q-opts"><button class="q-opt">Because tokens are stored on disk</button><button class="q-opt">Because generating each token requires reading essentially all model weights from memory once</button><button class="q-opt">Because of network latency</button><button class="q-opt">It doesn't; only CPU clock speed matters</button></div>
+      <div class="q-explain"><b>Decoding is memory-bound.</b> A rough upper bound is tokens/s ≈ bandwidth ÷ model size in bytes. That's why quantization speeds things up as well as saving memory.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="huggingface">
+  <div class="section-head">
+    <span class="section-num">7.4</span>
+    <div><h2>The Hugging Face Ecosystem</h2><p>The GitHub of machine learning.</p></div>
+  </div>
+
+  <p class="lead-p"><strong>Hugging Face</strong> hosts hundreds of thousands of open models and datasets, plus the libraries most of the open ecosystem is built on. If you need a model for sentiment, translation, embeddings, speech or images, start here.</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🗄️</span>Model Hub</h5><p>Models with <strong>model cards</strong>: intended use, training data, benchmarks, limitations and <strong>license</strong>. Always check the license before commercial use.</p></div>
+    <div class="card"><h5><span class="ico">📊</span>Datasets</h5><p>Thousands of datasets loadable in one line with the <code>datasets</code> library, from classic benchmarks to instruction-tuning sets.</p></div>
+    <div class="card"><h5><span class="ico">🚀</span>Spaces</h5><p>Hosted demo apps (Gradio, Streamlit) where you can try a model in the browser before writing any code.</p></div>
+  </div>
+  <h3 id="hf-libs">The core libraries</h3>
+  <ul>
+    <li><strong><code>transformers</code></strong>: load and run thousands of model architectures with a uniform API. <code>pipeline()</code> wraps tokenizer + model + post-processing into one call.</li>
+    <li><strong><code>sentence-transformers</code></strong>: compute text embeddings for semantic search and RAG (Phase 8).</li>
+    <li><strong><code>datasets</code></strong>, <strong><code>tokenizers</code></strong>, <strong><code>peft</code></strong> and <strong><code>trl</code></strong> (fine-tuning, Phase 11), <strong><code>accelerate</code></strong> (multi-GPU).</li>
+  </ul>
+  <h4>What's inside a model repository</h4>
+  <p>Every model on the Hub is a git repository (large files stored with Git LFS). Knowing the standard files makes model code far less mysterious:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>File</th><th>Contents</th></tr></thead>
+    <tbody>
+      <tr><td><code>README.md</code></td><td>The model card: intended use, training data, evaluation, limitations, license</td></tr>
+      <tr><td><code>config.json</code></td><td>The architecture: number of layers, hidden size, heads, vocabulary size, position settings. You can derive the parameter count from it (Phase 5).</td></tr>
+      <tr><td><code>model.safetensors</code> (often sharded into several files)</td><td>The weights, in a safe format that can't execute code when loaded</td></tr>
+      <tr><td><code>tokenizer.json</code>, <code>tokenizer_config.json</code></td><td>The vocabulary and merge rules (Phase 4), special tokens and the chat template</td></tr>
+      <tr><td><code>generation_config.json</code></td><td>Default generation settings (stop tokens, sampling defaults)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Downloads are cached locally (by default under <code>~/.cache/huggingface</code>, configurable with <code>HF_HOME</code>), so the second load is instant. For reproducible deployments, pin a specific <strong>revision</strong> (a commit hash) rather than the moving <code>main</code> branch, just as you'd pin a dependency version. Some models are <em>gated</em>: you accept the license on the website and authenticate with an access token before downloading.</p>
+
+  <h4>What a pipeline does under the hood</h4>
+  <p><code>pipeline()</code> bundles three steps you can also run yourself: the tokenizer turns text into tensors, the model computes outputs, and post-processing turns raw outputs into labels or text. Doing it by hand shows what's going on:</p>
+  <pre data-lang="python" data-title="manual_pipeline.py"><code>import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+
+model_id = "distilbert-base-uncased-finetuned-sst-2-english"   # a small sentiment classifier
+tok = AutoTokenizer.from_pretrained(model_id)
+model = AutoModelForSequenceClassification.from_pretrained(model_id)
+
+batch = tok(["I love this phone", "The battery died in an hour"],
+            padding=True, truncation=True, return_tensors="pt")
+print(batch["input_ids"].shape)          # (2, sequence_length): token IDs, padded to equal length
+print(batch["attention_mask"])           # 1 = real token, 0 = padding (Phase 5's padding mask)
+
+with torch.no_grad():
+    logits = model(**batch).logits       # (2, 2): one score per class
+probs = logits.softmax(dim=-1)
+labels = [model.config.id2label[i] for i in probs.argmax(dim=-1).tolist()]
+print(labels, probs)                     # e.g. ['POSITIVE', 'NEGATIVE']</code></pre>
+  <p>The <code>AutoModelFor…</code> classes load the same pre-trained body with different <strong>task heads</strong> on top: <code>AutoModelForCausalLM</code> for text generation, <code>AutoModelForSequenceClassification</code> for labels per text, <code>AutoModelForTokenClassification</code> for labels per token (named entities), and so on. That's Phase 3's transfer learning, packaged.</p>
+
+  <pre data-lang="python" data-title="embeddings.py"><code>from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer("BAAI/bge-small-en-v1.5")       # a compact embedding model
+docs = ["How do I reset my password?", "Card payment declined abroad", "Change my PIN"]
+doc_vecs = model.encode(docs, normalize_embeddings=True)     # shape (3, 384)
+query_vec = model.encode("forgot login credentials", normalize_embeddings=True)
+scores = doc_vecs @ query_vec                                # cosine similarities (normalized vectors)
+print(docs[scores.argmax()])                                 # most similar document</code></pre>
+  <p>Those few lines are semantic search in miniature, the retrieval half of RAG in Phase 8.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🤗</span><h4>Pipeline Explorer: one line per task</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-hf"></div>
+  </div>
+  <pre data-lang="python" data-title="hf_basics.py"><code>from transformers import AutoTokenizer, AutoModelForCausalLM
+
+model_id = "Qwen/Qwen2.5-0.5B-Instruct"                 # a small open instruct model
+tok = AutoTokenizer.from_pretrained(model_id)
+model = AutoModelForCausalLM.from_pretrained(model_id)  # weights downloaded + cached locally
+
+messages = [{"role": "user", "content": "Give me one tip for writing clean Java."}]
+inputs = tok.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt")
+output = model.generate(inputs, max_new_tokens=80)      # the generation loop from Phase 5
+print(tok.decode(output[0][inputs.shape[-1]:], skip_special_tokens=True))</code></pre>
+  <div class="callout tip"><span class="callout-title">Choosing a model on the Hub</span><p>Filter by task and license, sort by downloads and recency, read the model card, and treat public leaderboards as a starting point rather than a verdict: benchmark results can be gamed or irrelevant to your domain. The decisive test is <em>your</em> eval set on <em>your</em> data (Phase 12). Prefer <code>safetensors</code> weights, a safe serialization format, over pickle-based files from unknown sources.</p></div>
+
+  <h4>Licenses you'll encounter</h4>
+  <div class="table-wrap"><table>
+    <thead><tr><th>License</th><th>In short</th></tr></thead>
+    <tbody>
+      <tr><td>Apache-2.0, MIT</td><td>Permissive: commercial use, modification and redistribution allowed, with attribution</td></tr>
+      <tr><td>Custom community licenses (e.g. Llama's, Gemma's)</td><td>Commercial use generally allowed, with conditions: acceptable-use policies, attribution, and in some cases limits for very large companies. Read them</td></tr>
+      <tr><td>Creative Commons Non-Commercial (CC-BY-NC)</td><td>Research and personal use only; not for products</td></tr>
+      <tr><td>Research-only or unspecified</td><td>Treat as unusable for commercial work until clarified</td></tr>
+    </tbody>
+  </table></div>
+  <p>Licenses can also attach to the <em>data</em> a model was trained on and to its outputs, and some licenses restrict using outputs to train other models. For anything commercial, involve whoever handles open-source compliance in your organization, as you would for any dependency.</p>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · 7.3–7.4</span>
+    <ol>
+      <li>How much memory do the weights of a 14B model need at 8 bits per weight, and what's the speed ceiling on a laptop with 120 GB/s of memory bandwidth?</li>
+      <li>From a model's <code>config.json</code> you read: hidden size 2048, 24 layers, vocabulary 32,000, intermediate (FFN) size 8192, untied embeddings. Estimate the parameter count, assuming a standard (non-gated) FFN.</li>
+      <li>Why should a production deployment pin a model revision?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> About 14 GB for weights (plus KV cache and overhead), and at most about \( 120/14 \approx 8.6 \) tokens per second.</p>
+      <p><b>2.</b> Attention \( 4 \times 2048^2 \approx 16.8 \)M per layer; FFN \( 2 \times 2048 \times 8192 \approx 33.6 \)M per layer; about 50.3M × 24 ≈ 1.21B. Embeddings and output: \( 2 \times 32{,}000 \times 2048 \approx 0.13 \)B. Total ≈ 1.34B.</p>
+      <p><b>3.</b> The repository's <code>main</code> branch can change: updated weights, tokenizer fixes or a new chat template could silently change behavior. Pinning a commit hash makes deployments reproducible, as with any dependency version.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Hugging Face">
+    <div class="q" data-answer="2">
+      <div class="q-text">Before deploying an open model from the Hub in a commercial product, what must you check first?</div>
+      <div class="q-opts"><button class="q-opt">Its number of likes</button><button class="q-opt">Whether it has a Space demo</button><button class="q-opt">Its license and intended-use terms in the model card</button><button class="q-opt">The uploader's avatar</button></div>
+      <div class="q-explain"><b>The license.</b> "Open weights" doesn't automatically mean "free for any commercial use". Licenses range from Apache-2.0 to custom terms with restrictions.</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole phase together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A request has 3,000 input and 500 output tokens on a model priced at $4 / $20 per million input/output tokens. What does it cost?</li>
+      <li><span class="lvl e">warm-up</span>Using the rule of thumb of about 0.75 English words per token, estimate the tokens in a 1,500-word document. Why can the estimate be badly off for code or for other languages?</li>
+      <li><span class="lvl m">core</span>Every request starts with the same 20,000-token system prompt, and you send 1,000 requests an hour, well within the cache lifetime. Input costs $4 per million tokens, cache writes $5 and cache reads $0.20. Compare the hourly cost of the system prompt with and without caching.</li>
+      <li><span class="lvl m">core</span>A client retries 429 responses with exponential backoff: 1 s, then doubling, up to 5 retries. What is the longest total wait? Why add random jitter?</li>
+      <li><span class="lvl m">core</span>You must summarize 10,000 documents overnight at $0.022 each. What does the Message Batches API (50% discount) save, and what do you give up?</li>
+      <li><span class="lvl h">challenge</span>Each request takes about 1 s to the first token and then streams 400 tokens at 60 tokens/s. To finish 10,000 requests in one hour, how many requests must be in flight at once, and what output-tokens-per-minute rate limit do you need?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 3{,}000 \times 4/10^6 + 500 \times 20/10^6 = 0.012 + 0.010 = \$0.022 \). Output tokens are 5 times as expensive, so 500 of them cost almost as much as 3,000 input tokens.</p>
+      <p><b>2.</b> About \( 1{,}500/0.75 = 2{,}000 \) tokens. Code is full of symbols, indentation and identifiers that split into many tokens, and many languages (especially those with non-Latin scripts) need more tokens per word. Count with the provider's token-counting endpoint when it matters.</p>
+      <p><b>3.</b> Without caching: \( 1{,}000 \times 20{,}000 \times \$4/10^6 = \$80 \) per hour. With caching: one write (\( 20{,}000 \times \$5/10^6 = \$0.10 \)) plus 999 reads (\( 999 \times 20{,}000 \times \$0.20/10^6 \approx \$4.00 \)), about $4.10. A 95% saving, plus a faster time to first token.</p>
+      <p><b>4.</b> \( 1 + 2 + 4 + 8 + 16 = 31 \) s. Without jitter, every client that was rate-limited at the same moment retries at the same moment, recreating the spike; random jitter spreads retries out. Also honor any <code>retry-after</code> header the API returns.</p>
+      <p><b>5.</b> \( 10{,}000 \times 0.022 = \$220 \), so $110 is saved. You give up immediacy: results arrive asynchronously, usually within hours, so batch processing suits offline work only.</p>
+      <p><b>6.</b> Each request takes \( 1 + 400/60 \approx 7.7 \) s. By Little's law, concurrency \( = \) throughput \( \times \) time \( = (10{,}000/3{,}600) \times 7.7 \approx 21.4 \), so about 22 requests in flight. Output rate \( = 10{,}000 \times 400/60 \approx 66{,}700 \) tokens per minute, plus headroom for bursts and retries.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Claude API documentation: prompt engineering, prompt caching, batches, structured outputs</span><span class="rl-meta">Anthropic · docs</span><span class="rl-why">The authoritative reference for every API feature in this phase; prices and limits change, so check here.</span></li>
+    <li><span class="rl-title">Language Models are Few-Shot Learners</span><span class="rl-meta">Brown et al. · OpenAI, 2020</span><span class="rl-why">The GPT-3 paper that introduced in-context learning.</span></li>
+    <li><span class="rl-title">Chain-of-Thought Prompting Elicits Reasoning in Large Language Models</span><span class="rl-meta">Wei et al. · Google, 2022</span><span class="rl-why">Why asking for intermediate steps helps, and when.</span></li>
+    <li><span class="rl-title">AI Engineering</span><span class="rl-meta">Chip Huyen · O'Reilly, 2025</span><span class="rl-why">A book-length treatment of building applications on foundation models: prompting, RAG, evaluation and deployment.</span></li>
+    <li><span class="rl-title">Hugging Face LLM Course</span><span class="rl-meta">huggingface.co/learn (free)</span><span class="rl-why">Transformers, tokenizers and the Hub, hands on.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Your daily toolkit as an LLM engineer.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Messages API">POST model + system + messages (+ tools) → content blocks + stop_reason + usage.</div>
+    <div class="flash" data-front="Stateless">The model remembers nothing between calls. You resend (or trim or summarize) the history.</div>
+    <div class="flash" data-front="Token pricing">Billed per million input and output tokens; output costs more. Cost = in×p_in + out×p_out.</div>
+    <div class="flash" data-front="Prompt caching">Reuse the processed state of an identical prompt prefix: cheaper and faster. Stable content first.</div>
+    <div class="flash" data-front="Batch API">Asynchronous bulk processing at a large discount for non-urgent work.</div>
+    <div class="flash" data-front="Streaming (SSE)">Tokens arrive as generated. Low time-to-first-token; same total time.</div>
+    <div class="flash" data-front="Structured outputs">Constrain output to a JSON schema; parse into typed objects (Pydantic, Java records).</div>
+    <div class="flash" data-front="stop_reason">end_turn · max_tokens (truncated) · tool_use · refusal. Always check it.</div>
+    <div class="flash" data-front="429 handling">Rate limited: exponential backoff + jitter, respect retry-after. SDKs retry automatically.</div>
+    <div class="flash" data-front="Good prompt">Clear task, context and why, role, delimited data, output format, examples, room to think, permission to say "I don't know".</div>
+    <div class="flash" data-front="Few-shot">2–5 diverse examples in the prompt teach format and judgment.</div>
+    <div class="flash" data-front="Ollama">One-command local LLMs; HTTP API on localhost:11434 (OpenAI-compatible too).</div>
+    <div class="flash" data-front="Local speed rule">tokens/s ≲ memory bandwidth ÷ model bytes. Quantization helps both memory and speed.</div>
+    <div class="flash" data-front="HF pipeline()">One-line inference for a task: tokenizer + model + post-processing.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Get an API key, then write a Python CLI chatbot that keeps history, streams output and prints token usage and estimated cost per turn.</li>
+      <li>Build a Spring Boot endpoint that classifies support tickets into a Java record using structured output, and add retry handling.</li>
+      <li>Rewrite one of your prompts with the workbench principles, and compare outputs on 10 inputs.</li>
+      <li>Install Ollama, run a small model, and call it from Python through its HTTP API.</li>
+      <li>Run three Hugging Face <code>pipeline()</code> tasks in a Colab notebook.</li>
+    </ol>
+  </div>
+  <div class="callout key"><span class="callout-title">Up next: Phase 8, Embeddings, Vector DBs &amp; RAG</span><p>LLMs don't know your private, recent or specialized data. Phase 8 teaches the most important pattern in applied LLM engineering: <strong>Retrieval-Augmented Generation</strong>, grounding the model in your documents at query time with embeddings and vector search.</p></div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/phase-07.js"></script>
+</body>
+</html>
