@@ -18,7 +18,7 @@
       <h1>AI Product &amp; <span class="accent">Strategy</span></h1>
       <p class="lede">Once you can build AI systems, the hardest questions stop being technical. <strong>Which problems are worth solving with AI? Should we build or buy? What will it really cost, and what is it worth? What happens when it's wrong, and who checks?</strong> This elective gives engineers the frameworks, arithmetic and vocabulary to answer those questions with product managers, finance, legal and leadership, and to avoid the most expensive mistakes in AI projects, which are rarely about models.</p>
       <div class="phase-meta">
-        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">⏱ <b>~2 hrs</b> reading</span>
         <span class="meta-chip">📚 <b>4</b> sections</span>
         <span class="meta-chip">🎮 <b>4</b> interactive tools</span>
         <span class="meta-chip">🧪 <b>4</b> quizzes</span>
@@ -190,6 +190,30 @@
   <h3 id="pilots">Pilots that produce decisions</h3>
   <p>Many AI pilots end in a demo everyone liked and nobody can evaluate. A pilot that produces a decision has: a <strong>baseline</strong> measured before it starts (handling time, error rate, cost per case); a <strong>success criterion</strong> agreed in advance, tied to the business case's critical assumptions; a <strong>comparison group</strong> (an A/B split or a holdout team, Phase 13) so that seasonal effects or enthusiasm aren't mistaken for impact; a <strong>fixed duration</strong>; and <strong>a decision meeting</strong> scheduled at the end: scale, iterate or stop. Stopping a pilot that didn't meet its criterion is a success of the process, not a failure.</p>
 
+  <h4>Is a pilot worth its cost? The value of information</h4>
+  <p>A pilot costs money and time, and its only output is information. Decision analysis gives a way to price that information: compare the expected value of deciding <em>now</em> with the expected value of deciding <em>after</em> learning the answer.</p>
+  <div class="worked"><div class="w-head">Pricing a pilot for the deflection assistant</div><div class="w-body">
+    <p>Before any pilot, the team believes there is a 50% chance the resolution rate will be high (25%: net $46,000 a month, as above) and a 50% chance it will be low (5%: gross $15,000, minus $1,500 tokens, $2,500 wrong-answer costs and $15,000 operations, so a net <em>loss</em> of $4,000 a month). Horizon: 12 months; build cost $120,000. A 6-week pilot costing $30,000 would reveal which case holds.</p>
+    <ol class="w-steps">
+      <li><strong>Value in each case over 12 months:</strong> high: \( 12 \times 46{,}000 - 120{,}000 = \$432{,}000 \); low: \( 12 \times (-4{,}000) - 120{,}000 = -\$168{,}000 \).</li>
+      <li><strong>Build now, without a pilot:</strong> \( 0.5 \times 432{,}000 + 0.5 \times (-168{,}000) = \$132{,}000 \) expected.</li>
+      <li><strong>Pilot first, then build only if the rate is high:</strong> \( 0.5 \times 432{,}000 + 0.5 \times 0 - 30{,}000 = \$186{,}000 \) expected.</li>
+      <li><strong>Value of the information:</strong> the pilot avoids the $168,000 loss half the time, worth \( 0.5 \times 168{,}000 = \$84{,}000 \), much more than its $30,000 cost.</li>
+    </ol>
+    <div class="answer">Pilots are worth most when the downside scenario is expensive and genuinely uncertain, and worth little when every plausible outcome leads to the same decision. If a pilot couldn't change your decision, don't run it; if it could, size its cost against the losses it would prevent.</div>
+  </div></div>
+
+  <h4>Unit economics of AI features</h4>
+  <p>For products sold per seat or per subscription, AI introduces something classic SaaS rarely had: a <strong>marginal cost that grows with usage</strong>. Every request costs tokens, and usage is highly skewed: a few power users can generate most of the cost.</p>
+  <div class="worked"><div class="w-head">When a $30 subscription meets a power user</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>A typical user</strong> makes 200 AI requests a month at about $0.01 each: $2, or 6.7% of a $30 monthly price. Healthy.</li>
+      <li><strong>A power user</strong> makes 2,000 requests: $20, or 67% of the price, before hosting, support and everything else.</li>
+      <li><strong>Levers:</strong> route simple requests to cheaper models and cache aggressively (Phase 13); set fair-use limits; offer usage-based tiers or credits for heavy use; and price new AI features from measured usage distributions, not averages.</li>
+    </ol>
+    <div class="answer">Model the cost per user as a distribution, not a mean, and watch the top percentiles. Gross margin can quietly erode as adoption grows, precisely because the feature is successful.</div>
+  </div></div>
+
   <div class="exercise"><span class="ex-title">Check your understanding · E3.2</span>
     <ol>
       <li>Automating a decision saves $8; an error costs $40. What accuracy is needed to break even? What is the expected value at 90% accuracy?</li>
@@ -251,6 +275,16 @@
     </ol>
     <div class="answer">The threshold is a business decision informed by measurement: error cost, review cost and review capacity. Confidence scores must be <em>calibrated</em> on held-out data (a stated 0.97 should be right about 97% of the time), and re-checked after every model or prompt change, because calibration drifts. The tool below shows the whole trade-off curve.</div>
   </div></div>
+
+  <details class="deep"><summary>Checking that confidence scores are calibrated</summary><div class="deep-body">
+    <p>Routing by threshold assumes that a confidence of 0.9 really means "right 90% of the time". Many models are <strong>miscalibrated</strong>, usually over-confident, and LLM self-reported confidence ("I'm 95% sure") is particularly unreliable. Check calibration on a labeled held-out set by grouping predictions into confidence bins and comparing each bin's average confidence with its actual accuracy, a <strong>reliability diagram</strong>. A single summary number is the <strong>expected calibration error</strong>:</p>
+    <div class="eq"><span class="eq-label">Expected calibration error</span>
+      $$\mathrm{ECE} = \sum_{b} \frac{n_b}{N}\,\big|\,\mathrm{acc}(b) - \mathrm{conf}(b)\,\big|$$
+      <p class="eq-plain">The average gap between how confident the model is and how often it is right, weighted by how many predictions fall in each bin.</p>
+    </div>
+    <p><strong>Example:</strong> 350 held-out cases. The bin around 0.9 has 200 cases with accuracy 0.84; the bin around 0.7 has 100 cases with accuracy 0.72; the bin around 0.5 has 50 cases with accuracy 0.48. ECE \( = \frac{200}{350}(0.06) + \frac{100}{350}(0.02) + \frac{50}{350}(0.02) \approx 0.043 \). The model is over-confident in its highest band, exactly the band you would automate.</p>
+    <p>Fixes include <strong>temperature scaling</strong> (dividing the logits by a learned constant before the softmax, Phase 0) and <strong>isotonic regression</strong> (learning a monotonic mapping from raw scores to observed accuracy). For LLM outputs, better confidence signals than self-reports are agreement across several sampled answers, token log-probabilities where available, and validation checks passing. Whatever the source, calibrate on held-out data and re-check after every model or prompt change.</p>
+  </div></details>
 
   <div class="demo">
     <div class="demo-head"><span>🚦</span><h4>Confidence Router: automation, errors and review workload</h4><span class="badge">Interactive</span></div>
@@ -331,6 +365,10 @@
   <h3 id="org">Organizing teams and measuring success</h3>
   <p>Successful organizations tend to converge on a similar structure. A small <strong>platform team</strong> provides shared capabilities: the AI gateway, approved models and providers, evaluation tooling, observability and guardrails (Phase 13). <strong>Product teams</strong> own individual AI features end to end, including their evaluation sets and outcomes. A <strong>governance group</strong> with legal, security, privacy and business representation reviews higher-risk systems against the tiering above. Engineers who understand both the technology and its economics, the subject of this whole guide, become the connective tissue between them.</p>
   <p>Measure AI initiatives by <strong>outcomes</strong>, not activity: not "number of AI features shipped" or "tokens used", but cases resolved, hours saved, revenue gained, error rates, customer satisfaction and, for internal tools, adoption and retention after the novelty wears off. Report costs alongside, including the human review and maintenance effort. An initiative that can't show a measured outcome after its pilot is a candidate for stopping, which frees people and budget for one that can.</p>
+
+  <h4>Adoption is the last mile</h4>
+  <p>Many AI tools that work technically fail organizationally: people don't use them, use them badly, or quietly route around them. Adoption is designed, not announced. Involve the people whose work changes from the first prototype; they know where the real friction is, and their trust decides whether the tool is used. Train for <em>judgment</em> as well as clicks: when to rely on the tool, when to double-check, how to report problems. Expect the workflow around the tool to change: if drafting takes half the time, review and quality-assurance steps may need redesigning, and roles may shift.</p>
+  <p>Measure adoption over months, not days. Early usage is inflated by novelty and enthusiasm (a <strong>novelty effect</strong>), and productivity often dips briefly while people learn new habits before rising. A two-week pilot measured in its first week will overstate engagement and understate steady-state productivity. Track retention (who still uses it after three months), the depth of use, and the outcome metrics above, ideally against a comparison group.</p>
 
   <div class="exercise"><span class="ex-title">Check your understanding · E3.4</span>
     <ol>
