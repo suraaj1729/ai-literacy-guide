@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A Token's Journey — The One Guide</title>
+<meta name="description" content="A scroll-driven visual explainer: follow one prompt through a transformer, from text to tokens, embeddings, attention, feed-forward layers, the layer stack, logits, softmax, sampling and the KV cache.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." class="scrolly-page" style="--phase-rgb: 61,214,208; --phase: rgb(61,214,208)">
+
+<header class="phase-hero sc-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Explainer · Companion to Phase 5</span>
+      <h1>A Token's <span class="accent">Journey</span></h1>
+      <p class="lede">Type five words into a language model and, a fraction of a second later, it picks the sixth. Scroll slowly: we'll follow the prompt <b>"One ring to rule them"</b> through every stage of a transformer, watching what happens to the numbers at each step, until the model chooses its next word.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~15 min</b></span>
+        <span class="meta-chip">🧭 <b>12</b> steps</span>
+        <span class="meta-chip">📘 Deep dive: <a href="phase-05-transformer.html"><b>Phase 5</b></a></span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="sc">
+  <div class="sc-stage" aria-hidden="true">
+    <div class="sc-stage-inner">
+      <div class="sc-rail" id="sc-rail"></div>
+      <svg id="sc-svg" data-kind="transformer" viewBox="0 0 640 560"></svg>
+      <div class="sc-caption" id="sc-cap"></div>
+    </div>
+  </div>
+  <div class="sc-steps">
+
+    <article class="sc-step" data-step="1"><span class="sc-n">01 · The prompt</span>
+      <h3>It starts as text</h3>
+      <p>A language model never sees letters or words directly. Everything it does is arithmetic on vectors, so the first job is to turn this string into numbers. Our prompt is a familiar line with an obvious continuation; by the end, you'll see the model arrive at it.</p>
+      <p>Keep one question in mind as you scroll: <em>where does the knowledge that "them" is followed by "all" actually come from?</em> The answer is spread across billions of learned numbers, and the steps below show how they're used.</p>
+    </article>
+
+    <article class="sc-step" data-step="2"><span class="sc-n">02 · Tokenization</span>
+      <h3>Text becomes token IDs</h3>
+      <p>A tokenizer splits the text into pieces from a fixed vocabulary, typically 50,000 to 200,000 entries learned with byte-pair encoding (<a href="phase-04-nlp.html#bpe">Phase 4</a>). Common words are single tokens; rare words are split into several. Each piece is replaced by its integer ID.</p>
+      <p>Our five words happen to be five tokens. The IDs shown are illustrative: every tokenizer has its own vocabulary. From now on, the model works only with these integers and the vectors they index.</p>
+    </article>
+
+    <article class="sc-step" data-step="3"><span class="sc-n">03 · Embedding</span>
+      <h3>Each ID looks up a vector</h3>
+      <p>The model has an <strong>embedding table</strong>: one row of \( d \) learned numbers per vocabulary entry. Token 2,847 simply selects row 2,847. Real models use \( d \) of 4,096 or more; we draw 8 cells per vector, colored from negative (cool) to positive (warm).</p>
+      <p>These vectors were learned during training so that tokens used in similar ways end up with similar vectors (<a href="phase-04-nlp.html#emb-geometry">Phase 4</a>). At this point each token knows only about itself: "them" has no idea it follows "rule".</p>
+    </article>
+
+    <article class="sc-step" data-step="4"><span class="sc-n">04 · Position</span>
+      <h3>Adding where each token sits</h3>
+      <p>Attention, coming next, treats its inputs as a set; without extra information, "ring rules one" and "one rules ring" would look the same. So the model injects <strong>position</strong>. Older models add a position vector to each embedding; most current models use rotary position embeddings (RoPE), which rotate the query and key vectors by an angle that depends on position (<a href="phase-05-transformer.html#positional">Phase 5</a>).</p>
+      <p>Either way, the vectors now carry two kinds of information: <em>what</em> the token is and <em>where</em> it is.</p>
+    </article>
+
+    <article class="sc-step" data-step="5"><span class="sc-n">05 · Attention, head A</span>
+      <h3>"them" looks back at the context</h3>
+      <p>Now the central operation. The last token, "them", forms a <strong>query</strong> vector ("what am I looking for?") and compares it with a <strong>key</strong> vector from every earlier token ("what do I offer?"). The scores pass through a softmax and become weights that sum to 1 (<a href="phase-05-transformer.html#sdpa">Phase 5</a>).</p>
+      <p>This head has learned something like "find the noun this pronoun refers to": it puts most of its weight on <b>ring</b>. Thicker arcs mean more attention. A causal mask stops any token from looking at tokens after it, which is what makes left-to-right generation possible.</p>
+    </article>
+
+    <article class="sc-step" data-step="6"><span class="sc-n">06 · Attention, head B</span>
+      <h3>Many heads, many questions</h3>
+      <p>A transformer layer runs many attention heads in parallel, each with its own learned projections, so each asks a different question. This one has learned to look mostly at the <b>previous word</b>, "rule", which helps with grammar and phrase structure.</p>
+      <p>Each head then takes a weighted average of the earlier tokens' <strong>value</strong> vectors, and the heads' outputs are concatenated and projected back to \( d \) dimensions. The result is added to "them"'s vector: it now contains information gathered from the words it attended to.</p>
+    </article>
+
+    <article class="sc-step" data-step="7"><span class="sc-n">07 · Feed-forward</span>
+      <h3>Each vector is transformed on its own</h3>
+      <p>Next comes the <strong>feed-forward network</strong>: a two-layer MLP applied to each position independently, usually expanding the vector about four times before projecting it back (<a href="phase-05-transformer.html#ffn">Phase 5</a>). It holds roughly two-thirds of the model's parameters, and research suggests much of a model's factual and associative knowledge is stored in these layers.</p>
+      <p>Around both sublayers are <strong>residual connections</strong> and normalization: each sublayer <em>adds</em> its output to the running vector instead of replacing it. Think of the vector as a shared notebook that every layer reads and writes to, the "residual stream".</p>
+    </article>
+
+    <article class="sc-step" data-step="8"><span class="sc-n">08 · Depth</span>
+      <h3>Repeated, dozens of times</h3>
+      <p>Attention plus feed-forward is one <strong>block</strong>. A model stacks many of them: 32 in a typical 7–8B model, 80 or more in larger ones. Each block refines every token's vector using what the previous blocks wrote.</p>
+      <p>Early layers tend to capture local syntax; middle layers combine meaning across the sentence; later layers shape the vector into a prediction of what comes next. By the top of the stack, the vector at the last position, "them", has become a compressed summary of <em>what token should follow this prompt</em>.</p>
+    </article>
+
+    <article class="sc-step" data-step="9"><span class="sc-n">09 · Scoring the vocabulary</span>
+      <h3>One score for every possible token</h3>
+      <p>The final vector is multiplied by an output matrix with one row per vocabulary token, producing a score, a <strong>logit</strong>, for every one of tens of thousands of tokens. A high logit means "this token fits here".</p>
+      <p>We show the top five. "all" leads with 9.1; "the" follows at 6.2. The model has learned, from countless examples in its training text, that this famous line continues with "all", and the knowledge has been carried here by the vector we followed.</p>
+    </article>
+
+    <article class="sc-step" data-step="10"><span class="sc-n">10 · Softmax</span>
+      <h3>Scores become probabilities</h3>
+      <p>Softmax exponentiates the logits and normalizes them so they sum to 1 (<a href="phase-00-foundations.html#softmax">Phase 0</a>). A three-point lead in logits becomes a large lead in probability: among these five candidates, "all" gets about 92%. (The real distribution spans the whole vocabulary; we renormalize over the top five for clarity.)</p>
+      <p>The <strong>temperature</strong> setting divides the logits before softmax. At temperature 2, "all" drops to about 66% and alternatives get more chance; at low temperature, the choice becomes nearly certain (<a href="phase-05-transformer.html#decoding">Phase 5</a>).</p>
+    </article>
+
+    <article class="sc-step" data-step="11"><span class="sc-n">11 · Sampling</span>
+      <h3>A token is chosen and appended</h3>
+      <p>The decoder picks a token from the distribution: the most likely one (greedy decoding), or a random draw restricted by settings such as top-p. Here it picks <b>all</b>, which is appended to the sequence. The model's output is exactly one token per step; a long answer is this loop run hundreds of times.</p>
+      <p>That's also why generation speed is measured in tokens per second, and why output tokens cost more than input tokens (<a href="phase-07-using-llms.html#tokens-cost">Phase 7</a>).</p>
+    </article>
+
+    <article class="sc-step" data-step="12"><span class="sc-n">12 · The next step</span>
+      <h3>Reuse what was computed: the KV cache</h3>
+      <p>To predict the token after "all", the model needs keys and values for every earlier token again, but those haven't changed. So it stores them in the <strong>KV cache</strong> and computes keys, queries and values only for the new token (<a href="phase-05-transformer.html#context-window">Phase 5</a>). The cache is why long conversations consume GPU memory, and managing it is the heart of efficient serving (<a href="phase-13-llmops.html#batching">Phase 13</a>).</p>
+      <p>And that's the whole journey: tokens, vectors, attention, feed-forward, repeated layers, logits, softmax, sample, append, repeat. Everything else, from chat assistants to agents, is built on this loop.</p>
+      <p><a class="btn primary" href="phase-05-transformer.html">Study it properly in Phase 5 →</a></p>
+    </article>
+  </div>
+</div>
+
+<main class="content" style="max-width: 820px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 48px) 60px;">
+  <div class="callout key"><span class="callout-title">What the illustration simplifies</span><p>Vectors are drawn with 8 cells instead of thousands; token IDs, attention weights and logits are illustrative values chosen to show the mechanism, not measurements from a specific model; real models have many heads per layer and dozens of layers; and the probabilities are renormalized over the top five candidates. The sequence of operations is exactly what a decoder-only transformer does.</p></div>
+</main>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/explainers.js"></script>
+</body>
+</html>
