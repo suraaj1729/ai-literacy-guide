@@ -81,6 +81,20 @@
     window.dispatchEvent(new CustomEvent("og:theme", { detail: next }));
   }
 
+  // Reading preferences (text size, measure, typeface, spacing, focus) — applied before first paint;
+  // the settings panel lives in reader.js.
+  var K_READING = "og.reading.v1";
+  function applyReading(r) {
+    r = r || {};
+    root.setAttribute("data-fs", r.fs || "m");
+    root.setAttribute("data-measure", r.measure || "normal");
+    root.setAttribute("data-face", r.face || "sans");
+    root.setAttribute("data-leading", r.leading || "normal");
+    root.classList.toggle("og-focus", !!r.focus);
+    root.classList.toggle("og-spot", !!r.focus && !!r.spot);
+  }
+  applyReading(store.get(K_READING, null));
+
   /* ------------------------------------------------------------------
      4. Helpers
      ------------------------------------------------------------------ */
@@ -165,6 +179,7 @@
     function paintThemeBtn() { themeBtn.innerHTML = root.getAttribute("data-theme") === "light" ? ICONS.moon : ICONS.sun; }
     paintThemeBtn();
     themeBtn.addEventListener("click", function () { toggleTheme(); paintThemeBtn(); });
+    window.addEventListener("og:theme", paintThemeBtn);
     actions.appendChild(themeBtn);
 
     header.appendChild(brand); header.appendChild(strip); header.appendChild(actions);
@@ -666,11 +681,30 @@
     // Deep-link: re-scroll to hash after layout shifts (math render etc.)
     if (location.hash) setTimeout(function () { var t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }, 120);
     window.dispatchEvent(new Event("og:ready"));
+    // Page transitions: a phase card's icon morphs into the phase page's emblem (see theme.css §31)
+    if (!$(".phase-emblem")) {
+      var clearVT = function () { $$("[data-vt]").forEach(function (n) { n.style.viewTransitionName = ""; n.removeAttribute("data-vt"); }); };
+      document.addEventListener("click", function (e) {
+        var a = e.target.closest && e.target.closest("a.pcard");
+        if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        clearVT();
+        var ico = a.querySelector(".pcard-ico");
+        if (ico) { ico.style.viewTransitionName = "og-emblem"; ico.setAttribute("data-vt", ""); }
+      });
+      window.addEventListener("pageshow", clearVT);
+    }
+    // Editorial reading layer: glossary previews, margin notes, reading settings, focus mode
+    if ($("main.content")) {
+      var rs = document.createElement("script");
+      rs.src = (ROOT === "." ? "" : ROOT + "/") + "assets/js/reader.js";
+      document.body.appendChild(rs);
+    }
   }
 
   window.OG = {
     PHASES: PHASES, BOOKS: BOOKS, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); },
-    keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ },
+    keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ, reading: K_READING },
+    applyReading: applyReading, ROOT: function () { return ROOT; }, PHASE: function () { return PHASE; },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
     $: $, $$: $$, el: el, esc: esc, cssVar: cssVar, rgbVar: rgbVar, clamp: clamp, fmt: fmt,
     toast: toast, tex: tex, renderMath: renderMath, canvas: canvas, pointer: pointer, palette: palette, arrow: arrow,
