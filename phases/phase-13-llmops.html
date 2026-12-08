@@ -581,11 +581,15 @@ def answer(question: str) -> str:
     raise ServiceUnavailable("All models are currently unavailable")</code></pre>
 
   <h4>Circuit breakers and rate limiters, in Java terms</h4>
-  <div class="text-figure">   CLOSED ──(failure rate ≥ 50% over last 20 calls)──► OPEN ──(after 30 s)──► HALF-OPEN
-     ▲                                                   │                      │
-     │                                                   │ fail fast / fallback │ allow 3 trial calls
-     └───────────────────(trial calls succeed)◄──────────┴──────────────────────┘
-                                              (a trial call fails → back to OPEN)</div>
+  <figure class="diagram" role="img" aria-label="Circuit breaker states: closed, open after repeated failures, half-open for trial calls, then closed again or open again"><svg viewBox="0 0 640 290"><defs><marker id="ah-p13" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker><marker id="aa-p13" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head-acc"/></marker></defs>
+<circle cx="100" cy="140" r="54" class="d-ok"/><text x="100" y="138" class="d-t d-c">CLOSED</text><text x="100" y="157" class="d-s d-c">calls pass</text>
+<circle cx="320" cy="140" r="54" class="d-bad"/><text x="320" y="138" class="d-t d-c">OPEN</text><text x="320" y="157" class="d-s d-c">fail fast</text>
+<circle cx="540" cy="140" r="54" class="d-warm"/><text x="540" y="138" class="d-t d-c">HALF-OPEN</text><text x="540" y="157" class="d-s d-c">3 trial calls</text>
+<path d="M150,118 Q210,78 268,118" class="d-arrow" marker-end="url(#ah-p13)"/><text x="210" y="74" class="d-l d-c">≥ 50% of last 20 fail</text>
+<path d="M370,118 Q430,78 488,118" class="d-arrow" marker-end="url(#ah-p13)"/><text x="430" y="74" class="d-l d-c">after 30 s</text>
+<path d="M490,164 Q430,204 372,164" class="d-arrow" marker-end="url(#ah-p13)"/><text x="430" y="214" class="d-m d-c">a trial call fails</text>
+<path d="M528,196 C480,284 160,284 112,196" class="d-flow" marker-end="url(#aa-p13)"/><text x="320" y="284" class="d-l d-c">trial calls succeed</text>
+<text x="320" y="36" class="d-s d-c">while OPEN: use a fallback model or return a clear error</text></svg></figure>
   <span class="fig-cap">Figure 13.1 · The three states of a circuit breaker.</span>
   <pre data-lang="java" data-title="LlmResilience.java (Resilience4j)"><code>CircuitBreakerConfig breakerConfig = CircuitBreakerConfig.custom()
         .failureRateThreshold(50)                        // open at 50% failures...

@@ -99,11 +99,22 @@
 
   <h3 id="vlm">Vision-language models: how an LLM "sees"</h3>
   <p>Modern multimodal LLMs connect a vision encoder to a language model. The details differ between model families, and frontier labs don't publish all of theirs, but the open designs (LLaVA, Qwen-VL, Llama-family vision models and others) share a common shape:</p>
-  <div class="text-figure"> image ──► vision encoder (ViT) ──► patch vectors ──► projector ──► "image tokens"
-                                                                          │
- text  ──► tokenizer ──► text tokens ───────────────────────────────────┤
-                                                                          ▼
-                                         one interleaved sequence ──► LLM ──► text out</div>
+  <figure class="diagram" role="img" aria-label="A vision-language model: a vision encoder and projector turn an image into tokens that are interleaved with text tokens for the LLM"><svg viewBox="0 0 640 236"><defs><marker id="ah-e1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker><marker id="aa-e1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head-acc"/></marker></defs>
+<rect x="20" y="24" width="76" height="40" rx="9" class="d-box"/><text x="58" y="49" class="d-t d-c">image</text>
+<path d="M96,44 H118" class="d-arrow" marker-end="url(#ah-e1a)"/>
+<rect x="122" y="24" width="160" height="40" rx="9" class="d-acc"/><text x="202" y="49" class="d-t d-c">vision encoder (ViT)</text>
+<path d="M282,44 H300" class="d-arrow" marker-end="url(#ah-e1a)"/><rect x="306" y="26" width="13" height="13" rx="2" class="d-acc"/><rect x="322" y="26" width="13" height="13" rx="2" class="d-acc"/><rect x="338" y="26" width="13" height="13" rx="2" class="d-acc"/><rect x="306" y="42" width="13" height="13" rx="2" class="d-acc"/><rect x="322" y="42" width="13" height="13" rx="2" class="d-acc"/><rect x="338" y="42" width="13" height="13" rx="2" class="d-acc"/><text x="330" y="78" class="d-m d-c">patch vectors</text>
+<path d="M356,44 H378" class="d-arrow" marker-end="url(#ah-e1a)"/>
+<rect x="382" y="24" width="110" height="40" rx="9" class="d-acc"/><text x="437" y="49" class="d-t d-c">projector</text>
+<rect x="20" y="92" width="76" height="40" rx="9" class="d-box"/><text x="58" y="117" class="d-t d-c">text</text>
+<path d="M96,112 H118" class="d-arrow" marker-end="url(#ah-e1a)"/>
+<rect x="122" y="92" width="160" height="40" rx="9" class="d-box"/><text x="202" y="117" class="d-t d-c">tokenizer</text>
+<path d="M282,112 H300" class="d-arrow" marker-end="url(#ah-e1a)"/><rect x="306" y="106" width="13" height="13" rx="2" class="d-box"/><rect x="322" y="106" width="13" height="13" rx="2" class="d-box"/><rect x="338" y="106" width="13" height="13" rx="2" class="d-box"/>
+<path d="M437,64 C437,140 300,140 300,170" class="d-flow" marker-end="url(#aa-e1a)"/><path d="M330,124 C330,150 230,150 230,170" class="d-arrow" marker-end="url(#ah-e1a)"/>
+<rect x="150" y="176" width="24" height="24" rx="5" class="d-box"/><rect x="180" y="176" width="24" height="24" rx="5" class="d-box"/><rect x="210" y="176" width="24" height="24" rx="5" class="d-box"/><rect x="240" y="176" width="24" height="24" rx="5" class="d-acc"/><rect x="270" y="176" width="24" height="24" rx="5" class="d-acc"/><rect x="300" y="176" width="24" height="24" rx="5" class="d-acc"/><rect x="330" y="176" width="24" height="24" rx="5" class="d-acc"/><rect x="360" y="176" width="24" height="24" rx="5" class="d-box"/><rect x="390" y="176" width="24" height="24" rx="5" class="d-box"/><rect x="420" y="176" width="24" height="24" rx="5" class="d-box"/><text x="300" y="222" class="d-m d-c">one interleaved sequence: text tokens and image tokens</text>
+<path d="M452,188 H492" class="d-flow" marker-end="url(#aa-e1a)"/>
+<rect x="496" y="168" width="70" height="40" rx="9" class="d-warm"/><text x="531" y="193" class="d-t d-c">LLM</text>
+<path d="M566,188 H590" class="d-arrow" marker-end="url(#ah-e1a)"/><text x="594" y="193" class="d-s">text</text></svg></figure>
   <span class="fig-cap">Figure E1.1 · The common architecture of open vision-language models.</span>
   <ul>
     <li><strong>The vision encoder</strong> (often CLIP-like) turns the image into a sequence of patch vectors.</li>
@@ -268,9 +279,8 @@ for chunk in result["chunks"]:
 
   <h3 id="voice-agents">Voice agents and the latency budget</h3>
   <p>A spoken conversation has much stricter timing than a chat window. In natural conversation, people usually start replying within a few hundred milliseconds of the other person finishing; a one-and-a-half-second silence already feels like hesitation. A classic voice-agent pipeline chains several systems, and every stage adds delay:</p>
-  <div class="text-figure"> caller audio ─► VAD / end-of-turn ─► speech-to-text ─► LLM (+ tools) ─► text-to-speech ─► caller
-                 "has the caller        streaming         first tokens        first audio
-                  finished speaking?"   transcript        of the reply        chunk</div>
+  <figure class="diagram" role="img" aria-label="A cascaded voice agent: end-of-turn detection, speech recognition, the LLM and speech synthesis, each adding latency"><svg viewBox="0 0 640 180"><defs><marker id="ah-e1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker><marker id="aa-e1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head-acc"/></marker></defs><text x="34" y="62" class="d-t d-c">🎙</text><text x="34" y="82" class="d-m d-c">caller</text><path d="M56,58 H68" class="d-flow" marker-end="url(#aa-e1b)"/><rect x="70" y="34" width="112" height="48" rx="10" class="d-acc"/><text x="126" y="63" class="d-t d-c">end of turn</text><text x="126" y="104" class="d-l d-c">~500 ms</text><path d="M184,58 H196" class="d-flow" marker-end="url(#aa-e1b)"/><rect x="198" y="34" width="112" height="48" rx="10" class="d-acc"/><text x="254" y="63" class="d-t d-c">speech-to-text</text><text x="254" y="104" class="d-l d-c">~300 ms</text><path d="M312,58 H324" class="d-flow" marker-end="url(#aa-e1b)"/><rect x="326" y="34" width="112" height="48" rx="10" class="d-warm"/><text x="382" y="63" class="d-t d-c">LLM (+ tools)</text><text x="382" y="104" class="d-l d-c">~700 ms</text><path d="M440,58 H452" class="d-flow" marker-end="url(#aa-e1b)"/><rect x="454" y="34" width="112" height="48" rx="10" class="d-acc"/><text x="510" y="63" class="d-t d-c">text-to-speech</text><text x="510" y="104" class="d-l d-c">~200 ms</text><path d="M568,58 H586" class="d-flow" marker-end="url(#aa-e1b)"/><text x="606" y="62" class="d-t d-c">🔊</text><text x="606" y="82" class="d-m d-c">caller</text><rect x="40.0" y="128" width="149.4" height="18" rx="4" class="d-acc"/><rect x="191.4" y="128" width="88.8" height="18" rx="4" class="d-box"/><rect x="282.2" y="128" width="209.9" height="18" rx="4" class="d-warm"/><rect x="494.1" y="128" width="58.5" height="18" rx="4" class="d-ok"/><rect x="554.6" y="128" width="43.4" height="18" rx="4" class="d-bad"/>
+<text x="114.7" y="141" class="d-m d-c">turn 500</text><text x="235.8" y="141" class="d-m d-c">STT 300</text><text x="387.2" y="141" class="d-m d-c">LLM 700</text><text x="523.4" y="141" class="d-m d-c">TTS</text><text x="576.3" y="141" class="d-m d-c">net</text><text x="40" y="168" class="d-s">time to first audio ≈ 1.85 s (with 150 ms of network): every stage must stream to get near 1 s</text></svg></figure>
   <span class="fig-cap">Figure E1.2 · A cascaded voice agent. Every arrow costs time.</span>
   <div class="worked"><div class="w-head">Budgeting the time to first audio</div><div class="w-body">
     <ol class="w-steps">

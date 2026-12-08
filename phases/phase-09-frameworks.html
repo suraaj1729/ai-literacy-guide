@@ -379,17 +379,12 @@ class SupportController {
           model: claude-opus-5-5</code></pre>
   <p><strong>Advisors</strong> are Spring AI's interceptors around a call, like servlet filters or Spring AOP advice. Built-in advisors add <strong>chat memory</strong> (conversation history), <strong>RAG</strong> (retrieve from a <code>VectorStore</code> and augment the prompt), safeguards and logging. Spring AI also has a <code>VectorStore</code> abstraction (pgvector, Elasticsearch, Redis, Qdrant…), an ETL pipeline for document ingestion, tool calling via <code>@Tool</code> methods, and MCP client/server support (Phase 10).</p>
   <h4>How advisors wrap a call</h4>
-  <div class="text-figure">chatClient.prompt().user("Where is the travel policy for contractors?").call()
-   │
-   ▼  MessageChatMemoryAdvisor   ── before: load this conversation's history and add it to the prompt
-   ▼  QuestionAnswerAdvisor      ── before: search the VectorStore, append the top chunks as context
-   ▼  (your custom advisor)      ── before: e.g. PII redaction, logging, policy checks
-   ▼  ChatModel → Anthropic API
-   ▲  (your custom advisor)      ── after: e.g. validate the answer, record metrics
-   ▲  QuestionAnswerAdvisor      ── after: attach the retrieved documents to the response metadata
-   ▲  MessageChatMemoryAdvisor   ── after: save the user message and the reply to memory
-   │
-   ▼  ChatResponse → .content() / .entity(MyRecord.class)</div>
+  <figure class="diagram" role="img" aria-label="Spring AI advisors wrap the model call like a filter chain: before-steps on the way in, after-steps on the way out"><svg viewBox="0 0 640 400"><defs><marker id="ah-p9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker><marker id="aa-p9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head-acc"/></marker></defs>
+<text x="40" y="26" class="d-m">chatClient.prompt().user(q).call()</text><text x="600" y="26" class="d-m" text-anchor="end">ChatResponse → .content() / .entity()</text>
+<rect x="40" y="56" width="560" height="64" rx="12" class="d-box"/><text x="320" y="80" class="d-t d-c">MessageChatMemoryAdvisor</text><text x="108" y="104" class="d-s">before: load the conversation history</text><text x="532" y="104" class="d-s" text-anchor="end">after: save the turn to memory</text><rect x="40" y="134" width="560" height="64" rx="12" class="d-box"/><text x="320" y="158" class="d-t d-c">QuestionAnswerAdvisor</text><text x="108" y="182" class="d-s">before: search the VectorStore, add chunks</text><text x="532" y="182" class="d-s" text-anchor="end">after: attach the documents</text><rect x="40" y="212" width="560" height="64" rx="12" class="d-box"/><text x="320" y="236" class="d-t d-c">Your custom advisor</text><text x="108" y="260" class="d-s">before: PII redaction, policy checks</text><text x="532" y="260" class="d-s" text-anchor="end">after: validate, record metrics</text>
+<rect x="200" y="300" width="240" height="56" rx="12" class="d-acc"/><text x="320" y="324" class="d-t d-c">ChatModel</text><text x="320" y="343" class="d-s d-c">→ Anthropic API</text>
+<path d="M88,36 V328 H196" class="d-flow" marker-end="url(#aa-p9)"/><path d="M444,328 H552 V40" class="d-flow" marker-end="url(#aa-p9)"/>
+<text x="76" y="384" class="d-l">request ↓ (in order)</text><text x="564" y="384" class="d-l" text-anchor="end">response ↑ (reverse order)</text></svg></figure>
   <span class="fig-cap">Figure 9.1 · The advisor chain: a filter chain around every model call, in order.</span>
   <pre data-lang="java" data-title="RagChatService.java (Spring AI 1.x)"><code>@Service
 class RagChatService {
