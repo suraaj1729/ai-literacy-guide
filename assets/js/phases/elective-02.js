@@ -168,7 +168,7 @@
      ====================================================================== */
   function forecast() {
     var SEAS = [10, 12, 8, 5, 15, -25, -25], N = 140, TR = 112, H = N - TR;
-    var rnd = MK.rng(5), Y = [];
+    var rnd = MK.rng(10), Y = [];
     for (var t = 0; t < N; t++) { var v = 100 + 0.3 * t + SEAS[t % 7] + 6 * MK.randn(rnd); if (t === 124) v -= 45; Y.push(Math.round(v * 10) / 10); }
     var root = MK.mount("demo-forecast",
       `<p class="demo-desc">Sixteen weeks of daily orders with an upward trend, a weekly pattern (quiet weekends) and noise. Models are fitted on the first 16 weeks minus the last 4; the last 4 weeks are the test horizon. The day-124 dip is a holiday no model knows about. <i class="muted">(Synthetic data; all computations are real.)</i></p>
@@ -229,7 +229,7 @@
         snaive: "Seasonal naive repeats last week: it captures the weekly shape for free but misses the trend. It is the baseline that MASE is measured against.",
         ma: "A flat 7-day average gets the level right on average but flattens the weekday/weekend pattern.",
         ses: "SES produces a flat forecast: whatever α, it has no notion of trend or weekly seasonality. Try α near 1, where it becomes the naive forecast.",
-        hw: "Holt–Winters tracks level, trend and the weekly pattern. With heavy smoothing (α around 0.1) it edges out seasonal naive (MASE just below 1); with α of 0.3 or more it chases the noise and loses. On a short horizon with a clean weekly cycle, seasonal naive is a genuinely hard baseline, which is exactly why every forecast must be compared with it. No model anticipates the day-124 holiday: known events must be supplied as features or adjustments."
+        hw: "Holt–Winters tracks level, trend and the weekly pattern. With heavy smoothing (α around 0.1) it reaches a MASE of about 0.75, clearly ahead of seasonal naive (about 1.26), which repeats last week and so falls further behind the trend with every week of the horizon. Raise α and it starts chasing the noise of the last few days: the error climbs steadily and passes 1 at α ≈ 0.8. Seasonal naive is still the bar every forecast must be compared with; here the trend lets a model clear it. No model anticipates the day-124 holiday: known events must be supplied as features or adjustments."
       };
       root.querySelector("#fc-note").textContent = notes[S.m];
       api.redraw();

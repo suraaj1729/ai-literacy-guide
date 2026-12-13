@@ -384,8 +384,8 @@
       var s = root.querySelector("#rs-s"); s.textContent = MK.pct(R.succ, 1);
       root.querySelector("#rs-l").textContent = R.p95.toFixed(1) + " s"; root.querySelector("#rs-p").textContent = R.outage.toLocaleString(); root.querySelector("#rs-fb").textContent = MK.pct(R.fb, 1);
       var n;
-      if (!S.r && !S.f && !S.b) n = "No protection: users see every failure. About 300 requests fail during the outage.";
-      else if (S.r && !S.f && !S.b) n = "Retries rescue the rate-limit spike (transient errors) but barely help a hard outage, and they <b>multiply the load</b> on the failing provider (see the amber line) while adding latency: a retry storm.";
+      if (!S.r && !S.f && !S.b) n = "No protection: users see every failure: about 270 of the 300 requests during the outage, and about half of those during the rate-limit spike.";
+      else if (S.r && !S.f && !S.b) n = "Retries rescue almost all of the rate-limit spike (transient errors) but only some of the hard outage, where most retries fail too, and they <b>multiply the load</b> on the failing provider (see the amber line) while adding latency: a retry storm.";
       else if (S.b && !S.f) n = "The breaker stops hammering the failing provider and fails fast, so users get quick errors instead of slow ones. Without a fallback, fast failure is still failure.";
       else if (S.f && !S.b) n = "The fallback rescues almost every request" + (S.r ? ", but each one first burns retries against the dead primary: high latency and load." : ". Without retries, a single transient error goes straight to the fallback.");
       else n = "Retries handle transient errors, the breaker stops sending traffic to the dead primary and routes straight to the fallback, and latency stays reasonable. This is the standard production combination.";

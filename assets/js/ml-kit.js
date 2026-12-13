@@ -48,9 +48,15 @@
   MK.pct = function (v, d) { return (v * 100).toFixed(d == null ? 1 : d) + "%"; };
 
   /* ---------------- seeded randomness ---------------- */
+  /* mulberry32: a 32-bit state mapped exactly onto [0, 1). (An earlier version
+     used xorshift32 with `% 1e9`, which made values below 0.295 about 17% too likely.) */
   MK.rng = function (seed) {
-    var s = (seed >>> 0) || 1;
-    return function () { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return (s % 1e9) / 1e9; };
+    var t = seed >>> 0;
+    return function () {
+      t = (t + 0x6D2B79F5) >>> 0; var x = t;
+      x = Math.imul(x ^ (x >>> 15), x | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    };
   };
   MK.randn = function (r) { var u = 1 - r(), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
   MK.shuffle = function (arr, r) { for (var i = arr.length - 1; i > 0; i--) { var j = Math.floor(r() * (i + 1)), t = arr[i]; arr[i] = arr[j]; arr[j] = t; } return arr; };

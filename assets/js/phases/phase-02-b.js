@@ -262,11 +262,11 @@
       `<p class="demo-desc">Filled dots are <b>core points</b> (at least minPts neighbors within ε), rings are <b>border points</b> and grey ✕ marks are <b>noise</b>. The faint circles show ε around each core point. Tune ε: too small and everything becomes noise; too large and the crescents merge into one cluster.</p>
       <div class="chips" id="db-ds"></div>
       <div class="demo-split" style="margin-top:12px"><div class="demo-stage"><canvas id="db-cv"></canvas></div>
-      <div class="demo-controls">${MK.slider("db-e", "ε (radius)", 0.03, 0.4, 0.005, 0.12, f3)}${MK.slider("db-m", "minPts", 2, 15, 1, 5)}
+      <div class="demo-controls">${MK.slider("db-e", "ε (radius)", 0.03, 0.4, 0.005, 0.15, f3)}${MK.slider("db-m", "minPts", 2, 15, 1, 5)}
         <div class="chips"><button class="chip is-on" id="db-c" type="button">show ε circles</button></div>
         <div class="readout" style="margin-top:0"><div><span>clusters</span><b id="db-k" class="hl"></b></div><div><span>noise points</span><b id="db-n"></b></div><div><span>core points</span><b id="db-cp"></b></div></div></div></div>`);
     if (!root) return;
-    var S = { ds: "moons", eps: 0.12, mp: 5, circ: true }, pts, lab, core;
+    var S = { ds: "moons", eps: 0.15, mp: 5, circ: true }, pts, lab, core;
     function load() {
       var r = MK.rng(14);
       pts = S.ds === "moons" ? MK.data.moons(220, 0.06, 7) : S.ds === "rings" ? MK.data.circles(240, 0.04, 3) : MK.data.blobs(220, 3, 0.15, 5);

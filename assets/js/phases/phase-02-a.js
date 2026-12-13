@@ -380,7 +380,7 @@
      ====================================================================== */
   function tree() {
     var root = MK.mount("demo-tree",
-      `<p class="demo-desc">A CART tree learns axis-aligned splits. Each colored rectangle is a leaf. Increase <b>max depth</b> and watch training accuracy climb toward 100% while test accuracy (on fresh data from the same distribution) peaks and then drops. That's overfitting in a tree. The learned rules are printed on the right.</p>
+      `<p class="demo-desc">A CART tree learns axis-aligned splits. Each colored rectangle is a leaf. Increase <b>max depth</b> and watch training accuracy climb to 100%. Test accuracy (on fresh data from the same distribution) rises while the splits capture the real shape of the classes, then stops improving: on the moons it levels off around 97% from depth 5, while the extra leaves only carve out regions around individual training points. That gap between perfect training accuracy and test accuracy is overfitting in a tree. The learned rules are printed on the right.</p>
       <div class="mk-row"><div class="chips" id="tr-ds"></div><div class="chips" id="tr-crit"></div></div>
       <div class="demo-split" style="margin-top:12px"><div class="demo-stage"><canvas id="tr-cv"></canvas></div>
       <div class="demo-controls">${MK.slider("tr-d", "max_depth", 1, 10, 1, 3)}${MK.slider("tr-l", "min_samples_leaf", 1, 15, 1, 1)}
