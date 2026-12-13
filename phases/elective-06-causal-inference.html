@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 6 · Causal Inference — The One Guide</title>
+<meta name="description" content="Potential outcomes, Simpson's paradox, causal graphs and the back-door criterion, A/B tests done right (power, peeking, sample ratio mismatch, CUPED), propensity scores, doubly robust estimation, difference-in-differences, instruments, regression discontinuity and uplift modelling.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="20">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 6 · Book VI · The Grey Havens</span>
+      <h1>Causal <span class="accent">Inference</span></h1>
+      <p class="lede">Every model in this guide so far answers the question <em>what will happen?</em> The questions businesses actually pay for are different: <em>what will happen if we do this?</em> Did the new onboarding flow reduce churn, or did it just launch in a good month? Should we send the discount to customers who are likely to buy, or to customers the discount will change? This elective teaches <strong>how to estimate the effect of an action</strong>: from potential outcomes and causal graphs, through A/B tests that do not lie, to the methods you need when an experiment is impossible.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~2.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 0, 1, 2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E6</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Define causal effects with potential outcomes, and split a naive comparison into the effect plus selection bias</li>
+      <li>Draw a causal graph, recognize forks, chains and colliders, and choose a valid adjustment set with the back-door criterion</li>
+      <li>Size an A/B test, analyze it, and avoid the classic failures: peeking, sample ratio mismatch, interference and novelty effects</li>
+      <li>Reduce experiment variance with CUPED, in Python or Java</li>
+      <li>Estimate effects from observational data with propensity scores, inverse weighting and doubly robust estimators, and check overlap</li>
+      <li>Use difference-in-differences, regression discontinuity and instrumental variables, target interventions with uplift models, and test how fragile a conclusion is</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="counterfactuals">
+  <div class="section-head">
+    <span class="section-num">E6.1</span>
+    <div><h2>Correlation, Causation and Counterfactuals</h2><p>What a causal effect is, why naive comparisons get it wrong, and what it takes to get it right.</p></div>
+  </div>
+
+  <p class="lead-p">A churn model finds that customers who contacted support in the last month are twice as likely to leave. That is a useful <em>prediction</em>: flag those customers. It is a terrible basis for a <em>decision</em> such as "make support harder to reach". Customers contact support because something is already wrong. Prediction asks what we will see; causal inference asks what would change if we acted.</p>
+
+  <h3 id="why-causal">Three kinds of question</h3>
+  <p>Judea Pearl describes a "ladder of causation" with three rungs, each needing more than the one below:</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">👀</span>Association</h5><p><em>Seeing.</em> Customers who use feature X churn less. What does observing X tell me? All of supervised ML lives here.</p></div>
+    <div class="card"><h5><span class="ico">🔧</span>Intervention</h5><p><em>Doing.</em> If we push every customer to use X, will churn fall? Needs a causal model or an experiment.</p></div>
+    <div class="card"><h5><span class="ico">💭</span>Counterfactual</h5><p><em>Imagining.</em> This customer left. Would she have stayed if we had called her? Needs a model of individual mechanisms.</p></div>
+  </div>
+
+  <h3 id="potential-outcomes">Potential outcomes</h3>
+  <p>The Neyman–Rubin <strong>potential outcomes</strong> framework makes the intervention question precise. For each unit \( i \) (a customer, a patient, a store) and a binary treatment \( T \), imagine two outcomes: \( Y_i(1) \) if treated and \( Y_i(0) \) if not.</p>
+  <div class="eq"><span class="eq-label">Individual and average treatment effects</span>
+    $$\tau_i = Y_i(1) - Y_i(0), \qquad \text{ATE} = \mathbb{E}\big[Y(1) - Y(0)\big], \qquad \text{ATT} = \mathbb{E}\big[Y(1) - Y(0) \mid T = 1\big]$$
+    <dl class="eq-legend">
+      <dt>ATE</dt><dd>average treatment effect over everyone</dd>
+      <dt>ATT</dt><dd>average effect on those who were actually treated</dd>
+    </dl>
+    <p class="eq-plain">We only ever observe one of the two outcomes per unit: \( Y_i = T_i\, Y_i(1) + (1 - T_i)\, Y_i(0) \). The other one is a <strong>counterfactual</strong>. Holland (1986) called this the <em>fundamental problem of causal inference</em>: individual effects are never observed, so every method in this elective is a way of estimating averages from comparable groups.</p>
+  </div>
+  <p>The naive comparison, the treated group's mean minus the untreated group's mean, decomposes exactly:</p>
+  <div class="eq"><span class="eq-label">The naive difference = effect + selection bias</span>
+    $$\underbrace{\mathbb{E}[Y \mid T{=}1] - \mathbb{E}[Y \mid T{=}0]}_{\text{what you see}} = \underbrace{\mathbb{E}[Y(1) - Y(0) \mid T{=}1]}_{\text{ATT}} + \underbrace{\mathbb{E}[Y(0) \mid T{=}1] - \mathbb{E}[Y(0) \mid T{=}0]}_{\text{selection bias}}$$
+    <p class="eq-plain">Selection bias is the difference the two groups would have shown <em>even without treatment</em>. Whenever the people who get treated differ from those who do not, it is unlikely to be zero.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Seeing both potential outcomes</div><div class="w-body">
+    <p>A god's-eye view of six customers and a premium support plan. The outcome is a satisfaction score. Account managers offered the plan to their biggest, happiest accounts (customers 1, 3, 5).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Customer</th><th>\( Y(0) \)</th><th>\( Y(1) \)</th><th>\( \tau_i \)</th><th>Treated?</th><th>Observed \( Y \)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>5</td><td>7</td><td>2</td><td>yes</td><td>7</td></tr>
+        <tr><td>2</td><td>3</td><td>4</td><td>1</td><td>no</td><td>3</td></tr>
+        <tr><td>3</td><td>8</td><td>9</td><td>1</td><td>yes</td><td>9</td></tr>
+        <tr><td>4</td><td>2</td><td>5</td><td>3</td><td>no</td><td>2</td></tr>
+        <tr><td>5</td><td>6</td><td>6</td><td>0</td><td>yes</td><td>6</td></tr>
+        <tr><td>6</td><td>1</td><td>3</td><td>2</td><td>no</td><td>1</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><strong>True ATE:</strong> \( (2 + 1 + 1 + 3 + 0 + 2)/6 = 1.5 \).</li>
+      <li><strong>True ATT</strong> (customers 1, 3, 5): \( (2 + 1 + 0)/3 = 1 \).</li>
+      <li><strong>Naive difference:</strong> \( (7 + 9 + 6)/3 - (3 + 2 + 1)/3 = 7.33 - 2 = 5.33 \).</li>
+      <li><strong>Selection bias:</strong> \( \mathbb{E}[Y(0) \mid T{=}1] - \mathbb{E}[Y(0) \mid T{=}0] = (5 + 8 + 6)/3 - 2 = 4.33 \). Check: \( 1 + 4.33 = 5.33 \).</li>
+    </ol>
+    <div class="answer">The naive comparison claims the plan raises satisfaction by 5.3 points. The plan's real effect on the customers who got it is 1 point; the other 4.3 points are the plan's customers being happier to begin with. In real data you never see the \( Y(0) \) column for the treated rows, so you cannot compute the bias. You have to design it away.</div>
+  </div></div>
+
+  <h3 id="assumptions">What it takes: identification assumptions</h3>
+  <p>An effect is <strong>identified</strong> if it can be computed from the distribution of observed data. For observational data, the standard assumptions are:</p>
+  <ul>
+    <li><strong>Consistency and SUTVA:</strong> the treatment is well defined (one version of "premium support"), and one unit's treatment does not affect another's outcome (no interference).</li>
+    <li><strong>Exchangeability</strong> (also called ignorability, or no unmeasured confounding): given measured covariates \( X \), treatment is as good as random: \( Y(0), Y(1) \perp T \mid X \).</li>
+    <li><strong>Positivity</strong> (overlap): every kind of unit had some chance of each treatment: \( 0 &lt; P(T{=}1 \mid X) &lt; 1 \).</li>
+  </ul>
+  <p>Randomized experiments guarantee exchangeability and positivity by design. Everything else in this elective is about getting as close to that as possible without one, and being honest about the assumptions that remain.</p>
+
+  <h3 id="simpson">Simpson's paradox</h3>
+  <p>A comparison can reverse when you split the data. The best-known real example is a 1986 study of kidney stone treatments (Charig et al., <em>BMJ</em>): open surgery (A) and a less invasive method (B).</p>
+  <div class="worked"><div class="w-head">The kidney stone data</div><div class="w-body">
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>Treatment A</th><th>Treatment B</th></tr></thead>
+      <tbody>
+        <tr><td>Small stones</td><td>81 / 87 = <b>93.1%</b></td><td>234 / 270 = 86.7%</td></tr>
+        <tr><td>Large stones</td><td>192 / 263 = <b>73.0%</b></td><td>55 / 80 = 68.8%</td></tr>
+        <tr><td>All patients</td><td>273 / 350 = 78.0%</td><td>289 / 350 = <b>82.6%</b></td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><strong>Within each stratum</strong> A succeeds more often: +6.4 points for small stones, +4.2 for large.</li>
+      <li><strong>Overall</strong> B looks better by 4.6 points.</li>
+      <li><strong>Why:</strong> 75% of A's patients (263 of 350) had large stones, which are harder to treat whatever you do, against 23% of B's (80 of 350).</li>
+      <li><strong>Standardize:</strong> apply both treatments' stratum rates to the same mix (the pooled 51% small, 49% large): A \( \approx 0.51 \cdot 93.1 + 0.49 \cdot 73.0 = 83.3\% \), B \( \approx 0.51 \cdot 86.7 + 0.49 \cdot 68.8 = 77.9\% \).</li>
+    </ol>
+    <div class="answer">Stone size affects both which treatment a doctor chooses and how likely success is: it is a <strong>confounder</strong>, so the stratified comparison is the right one, and A is better. But "always stratify" is not the lesson. If the splitting variable were caused by the treatment, stratifying would be wrong. Which comparison is right depends on the causal structure, not on the numbers, and that is what the next section is about.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔀</span><h4>Simpson's Paradox Explorer: when the total disagrees with every part</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-simpson"></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Exercise E6.1</span>
+    <ol>
+      <li>In the six-customer table, suppose the plan had been given to customers 2, 4 and 6 instead. Compute the naive difference and the ATT. Which way does selection bias point now?</li>
+      <li>A retailer finds that customers who used a 20%-off coupon spent 35% more than those who did not. List two reasons this overstates the coupon's effect.</li>
+      <li>Which identification assumption fails when treating one user in a marketplace (giving a seller a ranking boost) changes outcomes for other sellers?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Treated observed: \( 4, 5, 3 \), mean 4; control observed \( 5, 8, 6 \), mean 6.33; naive \( = -2.33 \). ATT \( = (1 + 3 + 2)/3 = 2 \). Selection bias \( = (3 + 2 + 1)/3 - (5 + 8 + 6)/3 = 2 - 6.33 = -4.33 \): now it points the other way, hiding a positive effect behind a negative comparison.</p>
+      <p><b>2.</b> Customers who seek out and use coupons may have been planning a big purchase anyway (selection); coupons often require a minimum basket, so using one is partly a consequence of spending a lot (reverse causation). Customers who received coupons may also be the most engaged ones (targeting).</p>
+      <p><b>3.</b> SUTVA (no interference): one seller's treatment takes sales from others, so outcomes depend on other units' treatments.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Counterfactuals">
+    <div class="q" data-answer="2">
+      <div class="q-text">What is the "fundamental problem of causal inference"?</div>
+      <div class="q-opts"><button class="q-opt">Causal effects are always small</button><button class="q-opt">Correlation coefficients cannot be negative</button><button class="q-opt">For each unit we observe at most one potential outcome, so individual effects are never directly seen</button><button class="q-opt">Experiments are expensive</button></div>
+      <div class="q-explain"><b>One world per unit.</b> The other potential outcome is a counterfactual that must be estimated.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The naive treated-minus-untreated difference equals the ATT plus what?</div>
+      <div class="q-opts"><button class="q-opt">The difference in untreated outcomes between the two groups: selection bias</button><button class="q-opt">The variance of the outcome</button><button class="q-opt">The ATE</button><button class="q-opt">Nothing; they are equal</button></div>
+      <div class="q-explain"><b>Selection bias.</b> \( \mathbb{E}[Y(0) \mid T{=}1] - \mathbb{E}[Y(0) \mid T{=}0] \): how different the groups were before treatment.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In the kidney stone data, why is the stratified comparison the right one?</div>
+      <div class="q-opts"><button class="q-opt">Stratified comparisons are always right</button><button class="q-opt">Because the strata are larger</button><button class="q-opt">Because B was used more often</button><button class="q-opt">Stone size influences both the treatment choice and the outcome, so it confounds the crude comparison</button></div>
+      <div class="q-explain"><b>Stone size is a confounder.</b> If the split variable were caused by the treatment, stratifying would be wrong.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="graphs">
+  <div class="section-head">
+    <span class="section-num">E6.2</span>
+    <div><h2>Causal Graphs</h2><p>Drawing your assumptions, and reading off what to control for.</p></div>
+  </div>
+
+  <p class="lead-p">"Control for everything you have" is the most common mistake in applied data science. Some variables must be controlled for, some must not be, and some only change the precision. A <strong>causal graph</strong> makes the difference visible, and turns "what should I adjust for?" into a question with a definite answer.</p>
+
+  <h3 id="dags">Directed acyclic graphs</h3>
+  <p>A causal <strong>directed acyclic graph</strong> (DAG) has one node per variable and an arrow \( A \to B \) whenever \( A \) is a direct cause of \( B \). Missing arrows are the strong claims: they say there is no direct effect. Each node is generated by a <strong>structural equation</strong> from its parents plus independent noise, for example \( Y = f(T, C, U_Y) \). Together the graph and equations form a <strong>structural causal model</strong>.</p>
+  <div class="defn"><span class="defn-term">The do-operator</span><p>\( P(Y \mid do(T = t)) \) is the distribution of \( Y \) if we <em>set</em> \( T \) to \( t \) by intervention, which amounts to deleting every arrow into \( T \) and fixing its value. It differs from \( P(Y \mid T = t) \), which describes the units that <em>happened</em> to have \( T = t \). Causal inference from observational data is the art of rewriting the first in terms of the second.</p></div>
+
+  <h3 id="junctions">Three junctions: chains, forks and colliders</h3>
+  <p>Every path between two variables is built from three kinds of junction, and conditioning on the middle variable does opposite things depending on the kind:</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">➡️</span>Chain: \( A \to M \to B \)</h5><p>\( M \) is a <strong>mediator</strong>. The path carries association (and causation). Conditioning on \( M \) <em>blocks</em> it. Example: discount → items browsed → spend.</p></div>
+    <div class="card"><h5><span class="ico">🍴</span>Fork: \( A \leftarrow C \to B \)</h5><p>\( C \) is a <strong>confounder</strong>, a common cause. The path carries association without causation. Conditioning on \( C \) <em>blocks</em> it. Example: loyalty drives both discounts and spend.</p></div>
+    <div class="card"><h5><span class="ico">🔻</span>Collider: \( A \to K \leftarrow B \)</h5><p>\( K \) is a <strong>collider</strong>, a common effect. The path is <em>blocked</em> by default. Conditioning on \( K \) <em>opens</em> it, creating a spurious association.</p></div>
+  </div>
+  <p>Colliders are the counter-intuitive case. Among actors who become famous (the collider), talent and looks appear negatively correlated, because either one can get you there: a famous actor without great looks probably has great talent. Among hospital patients, two unrelated diseases appear related, because either one can put you in hospital (Berkson's paradox). Among startups that got funded, a strong team and a strong idea can look like substitutes. Whenever your data is filtered on an outcome (survivors, customers who responded, users who stayed), you may be conditioning on a collider.</p>
+
+  <h3 id="backdoor">The back-door criterion</h3>
+  <div class="defn"><span class="defn-term">Back-door criterion (Pearl)</span><p>A set of variables \( Z \) is a valid adjustment set for the effect of \( T \) on \( Y \) if (1) no variable in \( Z \) is a descendant of \( T \), and (2) \( Z \) blocks every <strong>back-door path</strong> from \( T \) to \( Y \), that is, every path that starts with an arrow <em>into</em> \( T \).</p></div>
+  <div class="eq"><span class="eq-label">Adjustment formula</span>
+    $$P\big(Y = y \mid do(T = t)\big) = \sum_z P(Y = y \mid T = t, Z = z)\, P(Z = z)$$
+    <p class="eq-plain">Compute the outcome rate within each stratum of \( Z \), then average using the <em>overall</em> distribution of \( Z \), not the distribution among the treated. This is exactly the standardization in the kidney stone example.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Adjusting for severity</div><div class="w-body">
+    <p>A drug \( T \), recovery \( Y \), and severity \( Z \) (40% of patients are severe). Recovery rates: mild and treated 0.9, mild and untreated 0.8, severe and treated 0.6, severe and untreated 0.5. Doctors give the drug to two thirds of severe patients but only to one in nine mild ones, so 80% of treated patients are severe and 80% of untreated patients are mild.</p>
+    <ol class="w-steps">
+      <li><strong>Naive:</strong> \( P(Y \mid T{=}1) = 0.2 \cdot 0.9 + 0.8 \cdot 0.6 = 0.66 \); \( P(Y \mid T{=}0) = 0.8 \cdot 0.8 + 0.2 \cdot 0.5 = 0.74 \). The drug seems to <em>lower</em> recovery by 8 points.</li>
+      <li><strong>Adjusted, treated:</strong> \( 0.6 \cdot 0.9 + 0.4 \cdot 0.6 = 0.78 \).</li>
+      <li><strong>Adjusted, untreated:</strong> \( 0.6 \cdot 0.8 + 0.4 \cdot 0.5 = 0.68 \).</li>
+    </ol>
+    <div class="answer">The drug raises recovery by 10 points. The naive comparison flipped the sign because severity, which lowers recovery, also made treatment more likely. The adjustment is valid only if severity is the <em>only</em> back-door path; an unmeasured common cause would leave bias behind.</div>
+  </div></div>
+
+  <h3 id="bad-controls">Good and bad controls</h3>
+  <p>For the <em>total</em> effect of \( T \) on \( Y \):</p>
+  <ul>
+    <li><strong>Confounders</strong> (common causes): control for them. Leaving one out leaves a back-door open.</li>
+    <li><strong>Pure predictors of the outcome</strong> (causes of \( Y \) unrelated to \( T \)): optional, and usually helpful. They do not change the estimate on average but reduce its variance.</li>
+    <li><strong>Mediators</strong>: do not control for them. You would remove part of the effect you are trying to measure.</li>
+    <li><strong>Colliders and other descendants of the treatment</strong>: do not control for them. Any variable measured after the treatment is suspect.</li>
+    <li><strong>Instruments</strong> (causes of \( T \) only): do not control for them. They add variance, and if a confounder is missed, they amplify its bias.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>🕸️</span><h4>What Should I Control For? Regression in a known causal world</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-dag"></div>
+  </div>
+  <p id="dag-notes">Start from "Control for nothing": loyalty's back-door path inflates the estimate well above 1.5. Add C and the bias disappears. Then try each extra control in turn. M pulls the estimate down to about the direct effect of 1.0, K biases it, and P leaves it unbiased while shrinking the spread between samples. Z leaves it unbiased but widens the spread; with C removed, adding Z makes the bias <em>larger</em> than with no controls at all.</p>
+
+  <div class="callout java"><span class="callout-title">Coming from data pipelines: event time matters</span><p>The rule "never control for something the treatment can affect" is a timestamp rule. A feature table that recomputes "number of support tickets" nightly mixes values from before and after a customer was treated. When you build a dataset for causal analysis, join covariates <em>as of</em> the treatment time, exactly as you would join a Kafka stream to a table at event time rather than processing time. Leakage in prediction and bad controls in causal inference are the same bug.</p></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E6.2</span>
+    <ol>
+      <li>Graph: \( X \to T \), \( X \to Y \), \( T \to Y \), \( T \to S \), \( Y \to S \), \( W \to Y \). List all valid adjustment sets drawn from \( \{X, S, W\} \) for the effect of \( T \) on \( Y \).</li>
+      <li>An analysis of a training program controls for "promoted within a year" when estimating the program's effect on salary. Draw the relevant part of the graph and explain the problem.</li>
+      <li>Why can't a causal graph be learned from the data alone, in general?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \{X\} \) and \( \{X, W\} \). \( X \) closes the only back-door path; \( W \) is an outcome predictor (optional, helps precision); \( S \) is a collider and a descendant of \( T \), so any set containing it is invalid.</p>
+      <p><b>2.</b> Program → promotion → salary (promotion is a mediator); promotion probably also depends on ability, which affects salary (so promotion is also a collider on the path program → promotion ← ability → salary). Controlling for it removes part of the program's effect and opens a spurious path. Estimate the total effect without it.</p>
+      <p><b>3.</b> Different graphs can imply exactly the same conditional independences (for example \( A \to B \to C \), \( A \leftarrow B \leftarrow C \) and \( A \leftarrow B \to C \)). Data can rule some graphs out, but the remaining choice needs domain knowledge, time order or experiments.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Causal graphs">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does conditioning on a collider do?</div>
+      <div class="q-opts"><button class="q-opt">Blocks the path through it</button><button class="q-opt">Opens a path that was blocked, creating a spurious association</button><button class="q-opt">Removes confounding</button><button class="q-opt">Nothing</button></div>
+      <div class="q-explain"><b>Opens it.</b> Colliders block paths by default; selecting or adjusting on them creates association between their causes.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">You want the total effect of a discount on spend. Which variable should you <em>not</em> control for?</div>
+      <div class="q-opts"><button class="q-opt">Customer loyalty measured before the discount, which affects both</button><button class="q-opt">Income, which affects spend only</button><button class="q-opt">Region, which affects both the discount policy and spend</button><button class="q-opt">Items browsed after receiving the discount</button></div>
+      <div class="q-explain"><b>A mediator.</b> Browsing is caused by the discount and carries part of its effect.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does the back-door criterion require of an adjustment set?</div>
+      <div class="q-opts"><button class="q-opt">It contains no descendants of the treatment and blocks every path into the treatment that leads to the outcome</button><button class="q-opt">It contains every measured variable</button><button class="q-opt">It contains all mediators</button><button class="q-opt">It makes the outcome independent of the treatment</button></div>
+      <div class="q-explain"><b>Block back-doors, avoid descendants.</b> Then the adjustment formula identifies the effect.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="experiments">
+  <div class="section-head">
+    <span class="section-num">E6.3</span>
+    <div><h2>Experiments Done Right</h2><p>Randomization, power, analysis, and the ways A/B tests quietly go wrong.</p></div>
+  </div>
+
+  <p class="lead-p">Randomization is the most powerful tool in causal inference: a coin flip decides who is treated, so nothing about a unit can influence its treatment, and every back-door path is cut at once. Large technology companies run tens of thousands of controlled experiments a year. Most of the craft is not the statistics textbook's t-test; it is avoiding the subtle ways an experiment stops being a fair coin flip.</p>
+
+  <h3 id="rct">Why randomization works</h3>
+  <p>If \( T \) is assigned at random, it is independent of the potential outcomes: \( \mathbb{E}[Y(0) \mid T{=}1] = \mathbb{E}[Y(0) \mid T{=}0] \). The selection bias term from Section E6.1 is zero, so the naive difference in means is an unbiased estimate of the ATE. Measured and <em>unmeasured</em> confounders are balanced on average, which no observational method can promise.</p>
+
+  <h3 id="power">Power and sample size</h3>
+  <p>Before running a test, decide the smallest effect worth detecting (the <strong>minimum detectable effect</strong>, MDE) and compute the sample size that detects it reliably. For a conversion rate:</p>
+  <div class="eq"><span class="eq-label">Users per arm, two-proportion test</span>
+    $$n = \frac{\big(z_{1-\alpha/2} + z_{1-\beta}\big)^2\, \big[p_1(1-p_1) + p_2(1-p_2)\big]}{(p_2 - p_1)^2}$$
+    <dl class="eq-legend">
+      <dt>\( \alpha \)</dt><dd>false-positive rate, usually 0.05 (so \( z_{0.975} = 1.96 \))</dd>
+      <dt>\( 1 - \beta \)</dt><dd>power: the chance of detecting a true effect of the given size, usually 0.8 (\( z_{0.8} = 0.84 \))</dd>
+      <dt>\( p_1, p_2 \)</dt><dd>baseline rate and the rate you want to be able to detect</dd>
+    </dl>
+    <p class="eq-plain">The sample size grows with the inverse <em>square</em> of the effect: detecting half the effect needs four times the users. That is why small improvements to mature products need huge experiments.</p>
+  </div>
+  <div class="worked"><div class="w-head">Sizing a checkout test</div><div class="w-body">
+    <p>Baseline conversion is 10%; the team wants to detect an increase to 11% (a 10% relative lift) with \( \alpha = 0.05 \) and 80% power.</p>
+    <ol class="w-steps">
+      <li><strong>z terms:</strong> \( (1.960 + 0.842)^2 = 7.849 \).</li>
+      <li><strong>Variance terms:</strong> \( 0.10 \cdot 0.90 + 0.11 \cdot 0.89 = 0.09 + 0.0979 = 0.1879 \).</li>
+      <li><strong>n:</strong> \( 7.849 \cdot 0.1879 / 0.01^2 \approx 14{,}749 \) users per arm, about 29,500 in total.</li>
+    </ol>
+    <div class="answer">With 3,000 eligible users a day, the test needs about 10 days. Round up to two full weeks so every weekday is represented twice: weekly cycles are a common hidden confounder of short tests.</div>
+  </div></div>
+
+  <h3 id="analysis">Analyzing the result</h3>
+  <p>After two weeks: control converted 1,000 of 10,000 users (10.0%), treatment 1,100 of 10,000 (11.0%). The two-proportion z-test gives \( z = 0.01 / \sqrt{0.105 \cdot 0.895 \cdot 2/10{,}000} \approx 2.31 \), \( p \approx 0.021 \); the 95% confidence interval for the lift is roughly 0.15 to 1.85 percentage points. Report the interval, not just the p-value: it says the true effect could be anywhere from negligible to almost double the estimate. (This experiment had fewer users than the plan called for, which is why the interval is so wide.)</p>
+
+  <h3 id="pitfalls">Pitfalls: peeking, SRM, interference and novelty</h3>
+  <p><strong>Peeking.</strong> A p-value is valid for one look at a pre-planned sample size. Checking a dashboard every day and stopping the first time \( p &lt; 0.05 \) gives the noise many chances to cross the line. The demo below shows how much this inflates the false-positive rate. The fixes are to fix the sample size and look once, or to use a <em>sequential</em> design that spends the 5% across planned looks (group-sequential boundaries such as Pocock or O'Brien–Fleming), or always-valid p-values that permit continuous monitoring.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>👀</span><h4>The Peeking Problem: how often does an A/A test "win"?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-peek"></div>
+  </div>
+  <p id="peek-notes">With 10 looks, the false-positive rate is about 19%, nearly four times the advertised 5% (the classical value, from Armitage, McPherson and Rowe in 1969, is 19.3%); with 50 looks it passes 30%. The Pocock boundary raises the threshold at every look, to about 2.57 for 10 looks, and restores 5%. Set the lift to 10% to see the cost: power falls from about 65% with one final look to about 52% with ten Pocock looks. O'Brien–Fleming boundaries are very strict early and close to 1.96 at the final look, so they lose much less power, which is why they are the more common choice.</p>
+
+  <p><strong>Sample ratio mismatch (SRM).</strong> If you planned a 50/50 split and got 50,000 control users and 48,800 treatment users, something is broken: \( \chi^2 = 600^2/49{,}400 \cdot 2 \approx 14.6 \) with one degree of freedom, \( p \approx 0.00013 \). Typical causes are a treatment that crashes or redirects before it logs the user, bot filtering that treats the two arms differently, or caching. An SRM means the arms are no longer comparable, so do not trust any metric until it is explained. Check it automatically on every experiment.</p>
+  <p><strong>Interference.</strong> In marketplaces, social networks and shared-inventory systems, treated users affect control users (a ranking boost for some sellers takes sales from others), which violates SUTVA and usually exaggerates the effect. Randomize clusters (cities, sellers' categories) or time slices (switchback experiments) instead of individuals.</p>
+  <p><strong>Novelty and primacy effects.</strong> A redesigned page can win for a week because it is new, or lose because users are used to the old one. Plot the effect by day since exposure, and run long enough for it to settle.</p>
+  <p><strong>Many metrics.</strong> With 20 independent metrics at \( \alpha = 0.05 \), you expect one "significant" result by chance. Name one primary metric in advance, and treat the rest as guardrails or exploration.</p>
+
+  <h3 id="cuped">CUPED: free variance reduction</h3>
+  <p>Much of the variance in a metric like revenue per user comes from users being different from each other, not from the treatment. <strong>CUPED</strong> (Deng et al., 2013, at Microsoft) subtracts the part of the metric that a pre-experiment covariate predicts, usually the same metric measured before the experiment started:</p>
+  <div class="eq"><span class="eq-label">CUPED adjustment</span>
+    $$Y^{\text{cuped}}_i = Y_i - \theta\big(X_i - \bar{X}\big), \qquad \theta = \frac{\mathrm{Cov}(Y, X)}{\mathrm{Var}(X)}, \qquad \mathrm{Var}\big(\bar{Y}^{\text{cuped}}\big) = (1 - \rho^2)\, \mathrm{Var}(\bar{Y})$$
+    <p class="eq-plain">Because \( X \) was measured before treatment, it is independent of the assignment, so the adjustment cannot bias the effect; it only removes noise. \( \rho \) is the correlation between \( X \) and \( Y \).</p>
+  </div>
+  <div class="worked"><div class="w-head">What CUPED is worth</div><div class="w-body">
+    <p>Last month's spend correlates with this month's at \( \rho = 0.6 \).</p>
+    <ol class="w-steps">
+      <li><strong>Variance factor:</strong> \( 1 - 0.6^2 = 0.64 \).</li>
+      <li><strong>Equivalent sample size:</strong> \( 1/0.64 = 1.56 \).</li>
+    </ol>
+    <div class="answer">The adjusted test has the precision of one with 56% more users, or reaches the same precision in about two thirds of the time. For a 14-day test, that is roughly 9 days.</div>
+  </div></div>
+
+  <p>The analysis code below covers sample size, the SRM check, the test with its confidence interval, and CUPED, in Python (SciPy) or Java (Apache Commons Math). Both versions print the same numbers as the worked examples above. In the CUPED simulation, where the pre-period spend explains about half of the variance, the 95% interval shrinks from about ±1.15 to about ±0.83.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="ab_analysis.py — sample size, SRM, z-test and CUPED (SciPy)"><code>import math
+
+import numpy as np
+from scipy import stats
+
+
+def sample_size_per_arm(p_base: float, p_target: float,
+                        alpha: float = 0.05, power: float = 0.80) -&gt; int:
+    """Users per arm for a two-sided two-proportion z-test."""
+    z = stats.norm.ppf(1 - alpha / 2) + stats.norm.ppf(power)
+    var = p_base * (1 - p_base) + p_target * (1 - p_target)
+    return math.ceil(z ** 2 * var / (p_target - p_base) ** 2)
+
+
+def srm_p_value(n_control: int, n_treatment: int, share_control: float = 0.5) -&gt; float:
+    """Chi-square test that the observed split matches the planned one."""
+    total = n_control + n_treatment
+    expected = [total * share_control, total * (1 - share_control)]
+    return stats.chisquare([n_control, n_treatment], f_exp=expected).pvalue
+
+
+def two_proportion_test(conv_c: int, n_c: int, conv_t: int, n_t: int):
+    """Difference in conversion rate, two-sided p-value and 95% CI."""
+    p_c, p_t = conv_c / n_c, conv_t / n_t
+    pooled = (conv_c + conv_t) / (n_c + n_t)
+    se_pooled = math.sqrt(pooled * (1 - pooled) * (1 / n_c + 1 / n_t))
+    z = (p_t - p_c) / se_pooled
+    se = math.sqrt(p_c * (1 - p_c) / n_c + p_t * (1 - p_t) / n_t)
+    half = stats.norm.ppf(0.975) * se
+    return p_t - p_c, 2 * stats.norm.sf(abs(z)), (p_t - p_c - half, p_t - p_c + half)
+
+
+def cuped(y: np.ndarray, x_pre: np.ndarray) -&gt; np.ndarray:
+    """Adjust a metric with its pre-experiment value (same users)."""
+    theta = np.cov(y, x_pre)[0, 1] / np.var(x_pre, ddof=1)
+    return y - theta * (x_pre - x_pre.mean())
+
+
+if __name__ == "__main__":
+    print("users per arm:", sample_size_per_arm(0.10, 0.11))
+    print("SRM p-value:", srm_p_value(50_000, 48_800))
+    diff, p, ci = two_proportion_test(1_000, 10_000, 1_100, 10_000)
+    print(f"lift {diff:+.4f}, p = {p:.4f}, 95% CI [{ci[0]:.4f}, {ci[1]:.4f}]")
+
+    # CUPED on simulated revenue: pre-period spend predicts in-experiment spend
+    rng = np.random.default_rng(0)
+    n = 20_000
+    pre = rng.gamma(2.0, 25.0, size=n)
+    treat = rng.integers(0, 2, size=n)
+    y = 0.8 * pre + rng.normal(0, 30, size=n) + 1.0 * treat   # true effect +1.0
+    adj = cuped(y, pre)
+    for name, m in [("raw", y), ("CUPED", adj)]:
+        d = m[treat == 1].mean() - m[treat == 0].mean()
+        se = math.sqrt(m[treat == 1].var(ddof=1) / (treat == 1).sum()
+                       + m[treat == 0].var(ddof=1) / (treat == 0).sum())
+        print(f"{name:5s}: effect {d:+.2f} +/- {1.96 * se:.2f}")</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="AbAnalysis.java (Apache Commons Math 3.6.1)"><code>import org.apache.commons.math3.distribution.ChiSquaredDistribution;
+import org.apache.commons.math3.distribution.NormalDistribution;
+import org.apache.commons.math3.stat.StatUtils;
+import org.apache.commons.math3.stat.correlation.Covariance;
+
+import java.util.Random;
+
+/** A/B test arithmetic with Apache Commons Math 3.6.1. */
+public final class AbAnalysis {
+
+    private static final NormalDistribution Z = new NormalDistribution();
+
+    /** Users per arm for a two-sided two-proportion z-test. */
+    static long sampleSizePerArm(double pBase, double pTarget, double alpha, double power) {
+        double z = Z.inverseCumulativeProbability(1 - alpha / 2)
+                + Z.inverseCumulativeProbability(power);
+        double var = pBase * (1 - pBase) + pTarget * (1 - pTarget);
+        return (long) Math.ceil(z * z * var / Math.pow(pTarget - pBase, 2));
+    }
+
+    /** Chi-square test that the observed split matches the planned one. */
+    static double srmPValue(long nControl, long nTreatment, double shareControl) {
+        double total = nControl + nTreatment;
+        double eC = total * shareControl, eT = total * (1 - shareControl);
+        double chi = Math.pow(nControl - eC, 2) / eC + Math.pow(nTreatment - eT, 2) / eT;
+        return 1 - new ChiSquaredDistribution(1).cumulativeProbability(chi);
+    }
+
+    record TestResult(double diff, double pValue, double ciLow, double ciHigh) {}
+
+    /** Difference in conversion rate, two-sided p-value and 95% CI. */
+    static TestResult twoProportionTest(long convC, long nC, long convT, long nT) {
+        double pC = (double) convC / nC, pT = (double) convT / nT;
+        double pooled = (double) (convC + convT) / (nC + nT);
+        double z = (pT - pC) / Math.sqrt(pooled * (1 - pooled) * (1.0 / nC + 1.0 / nT));
+        double p = 2 * (1 - Z.cumulativeProbability(Math.abs(z)));
+        double se = Math.sqrt(pC * (1 - pC) / nC + pT * (1 - pT) / nT);
+        double half = Z.inverseCumulativeProbability(0.975) * se;
+        return new TestResult(pT - pC, p, pT - pC - half, pT - pC + half);
+    }
+
+    /** Adjust a metric with its pre-experiment value (same users). */
+    static double[] cuped(double[] y, double[] xPre) {
+        double theta = new Covariance().covariance(y, xPre) / StatUtils.variance(xPre);
+        double meanPre = StatUtils.mean(xPre);
+        double[] adjusted = new double[y.length];
+        for (int i = 0; i &lt; y.length; i++) adjusted[i] = y[i] - theta * (xPre[i] - meanPre);
+        return adjusted;
+    }
+
+    public static void main(String[] args) {
+        System.out.println("users per arm: " + sampleSizePerArm(0.10, 0.11, 0.05, 0.80));
+        System.out.println("SRM p-value: " + srmPValue(50_000, 48_800, 0.5));
+        TestResult r = twoProportionTest(1_000, 10_000, 1_100, 10_000);
+        System.out.printf("lift %+.4f, p = %.4f, 95%% CI [%.4f, %.4f]%n",
+                r.diff(), r.pValue(), r.ciLow(), r.ciHigh());
+
+        // CUPED on simulated revenue: pre-period spend predicts in-experiment spend
+        var rng = new Random(0);
+        int n = 20_000;
+        double[] pre = new double[n], y = new double[n];
+        boolean[] treat = new boolean[n];
+        for (int i = 0; i &lt; n; i++) {
+            // Gamma(shape 2, scale 25): the sum of two exponentials with mean 25
+            pre[i] = 25.0 * (-Math.log(1 - rng.nextDouble()) - Math.log(1 - rng.nextDouble()));
+            treat[i] = rng.nextBoolean();
+            y[i] = 0.8 * pre[i] + 30 * rng.nextGaussian() + (treat[i] ? 1.0 : 0.0);
+        }
+        report("raw", y, treat);
+        report("CUPED", cuped(y, pre), treat);
+    }
+
+    private static void report(String name, double[] m, boolean[] treat) {
+        int nT = 0;
+        for (boolean t : treat) if (t) nT++;
+        double[] a = new double[nT], b = new double[m.length - nT];
+        for (int i = 0, j = 0, k = 0; i &lt; m.length; i++) {
+            if (treat[i]) a[j++] = m[i];
+            else b[k++] = m[i];
+        }
+        double d = StatUtils.mean(a) - StatUtils.mean(b);
+        double se = Math.sqrt(StatUtils.variance(a) / a.length + StatUtils.variance(b) / b.length);
+        System.out.printf("%-5s: effect %+.2f +/- %.2f%n", name, d, 1.96 * se);
+    }
+}</code></pre>
+    </div>
+  </div>
+
+  <div class="callout java"><span class="callout-title">Running experiments in a service</span><p>Assign users deterministically, for example by bucketing <code>hash(experimentId + ":" + userId) mod 1000</code>, so assignment is stable across requests and servers without shared state, and so different experiments get independent splits. Log an <em>exposure</em> event when the user actually sees the variant, not when they are assigned, and analyze only exposed users. Make the SRM check an alert on the exposure stream, not a step someone remembers to run at the end.</p></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E6.3</span>
+    <ol>
+      <li>Using the worked example's numbers, how many users per arm would detect a lift from 10% to 10.5%?</li>
+      <li>An experiment shows a 3% lift in revenue on day 3 with \( p = 0.03 \). The product manager wants to stop and ship. What do you say?</li>
+      <li>Planned 50/50; observed 10,120 control and 9,880 treatment. Is there an SRM at the 0.001 level?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Variance terms \( 0.09 + 0.105 \cdot 0.895 = 0.1840 \); \( n = 7.849 \cdot 0.1840 / 0.005^2 \approx 57{,}760 \), about four times as many, as the inverse-square rule predicts.</p>
+      <p><b>2.</b> The test was sized for a fixed horizon; a p-value checked on day 3 of a planned 14 is not a 5% false-positive test, and early days over-represent the most active users and novelty effects. Keep running to the planned size (or use a sequential design decided in advance).</p>
+      <p><b>3.</b> Expected 10,000 each: \( \chi^2 = 120^2/10{,}000 \cdot 2 = 2.88 \), \( p \approx 0.09 \). Not an SRM at 0.001 (or even 0.05); a split this uneven happens by chance.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Experiments">
+    <div class="q" data-answer="2">
+      <div class="q-text">You halve the minimum detectable effect. How does the required sample size change?</div>
+      <div class="q-opts"><button class="q-opt">It halves</button><button class="q-opt">It doubles</button><button class="q-opt">It roughly quadruples</button><button class="q-opt">It does not change</button></div>
+      <div class="q-explain"><b>Inverse square.</b> n is proportional to 1/δ².</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why does CUPED not bias the treatment effect?</div>
+      <div class="q-opts"><button class="q-opt">Its covariate was measured before treatment, so it is independent of the random assignment</button><button class="q-opt">Because θ is always small</button><button class="q-opt">Because it uses a t-test</button><button class="q-opt">It does bias it, slightly</button></div>
+      <div class="q-explain"><b>Pre-treatment covariate.</b> Its mean is the same in both arms in expectation, so subtracting it only removes noise.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A test planned 50/50 shows 52/48 with a very small SRM p-value. What should you do?</div>
+      <div class="q-opts"><button class="q-opt">Reweight the arms to 50/50 and report the result</button><button class="q-opt">Ignore it if the main metric is significant</button><button class="q-opt">Drop the extra control users at random</button><button class="q-opt">Treat the results as untrustworthy until you find out why users went missing</button></div>
+      <div class="q-explain"><b>Investigate first.</b> The missing users are probably not random, so the arms are no longer comparable.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="observational">
+  <div class="section-head">
+    <span class="section-num">E6.4</span>
+    <div><h2>Causal Inference without an Experiment</h2><p>Propensity scores, doubly robust estimation, natural experiments and uplift.</p></div>
+  </div>
+
+  <p class="lead-p">Sometimes you cannot randomize: the decision was made last year, the treatment is a price change regulators would not let you split-test, or randomizing would be unethical. Observational methods can still estimate effects, under assumptions you must state and stress-test.</p>
+
+  <h3 id="propensity">Propensity scores</h3>
+  <div class="defn"><span class="defn-term">Propensity score</span><p>\( e(x) = P(T = 1 \mid X = x) \), the probability of treatment given covariates. Rosenbaum and Rubin (1983) showed that if adjusting for \( X \) removes confounding, then so does adjusting for the single number \( e(X) \): units with the same propensity are comparable, whatever their individual covariates.</p></div>
+  <p>Propensity scores are used for <strong>matching</strong> (pair each treated unit with an untreated one of similar \( e(x) \)), <strong>stratification</strong>, and <strong>inverse propensity weighting</strong> (IPW), which reweights the sample so that treatment looks random:</p>
+  <div class="eq"><span class="eq-label">Inverse propensity weighting</span>
+    $$\widehat{\text{ATE}}_{\text{IPW}} = \frac{1}{n}\sum_{i=1}^{n}\left[\frac{T_i\, Y_i}{e(X_i)} - \frac{(1 - T_i)\, Y_i}{1 - e(X_i)}\right]$$
+    <p class="eq-plain">A treated unit that was unlikely to be treated (\( e = 0.1 \)) stands in for ten similar units, most of which were not treated. In practice the normalized (Hájek) version, which divides each group's weighted sum by its sum of weights, is more stable. It is the same idea as the off-policy estimators of Elective 5.</p>
+  </div>
+  <div class="worked"><div class="w-head">IPW by hand</div><div class="w-body">
+    <p>Four units with estimated propensities: treated, \( Y = 10 \), \( e = 0.8 \); treated, \( Y = 6 \), \( e = 0.4 \); untreated, \( Y = 4 \), \( e = 0.8 \); untreated, \( Y = 3 \), \( e = 0.4 \).</p>
+    <ol class="w-steps">
+      <li><strong>Treated terms:</strong> \( 10/0.8 = 12.5 \) and \( 6/0.4 = 15 \).</li>
+      <li><strong>Untreated terms:</strong> \( 4/(1 - 0.8) = 20 \) and \( 3/(1 - 0.4) = 5 \).</li>
+      <li><strong>Estimate:</strong> \( (12.5 + 15 - 20 - 5)/4 = 0.625 \).</li>
+    </ol>
+    <div class="answer">The untreated unit with \( e = 0.8 \) gets weight 5: it is rare for a unit like it to go untreated, so it represents many. Four units are far too few for a real estimate; the point is the mechanics, and how one unit with an extreme propensity can dominate.</div>
+  </div></div>
+  <p><strong>Overlap</strong> (positivity) is checked, not assumed: plot the propensity distributions of the two groups. Where only treated units exist, there is no comparison, and IPW weights explode. Common remedies are trimming units with \( e(x) \) outside \([0.05, 0.95]\) or so (which changes the population the estimate describes), or estimating the effect only in the region of overlap.</p>
+
+  <h3 id="dr">Doubly robust estimation</h3>
+  <p>Regression adjustment needs a correct model of the <em>outcome</em>; IPW needs a correct model of the <em>treatment</em>. The <strong>augmented IPW</strong> (AIPW) estimator combines both and is consistent if <em>either</em> model is right:</p>
+  <div class="eq"><span class="eq-label">AIPW (doubly robust) estimator</span>
+    $$\widehat{\text{ATE}}_{\text{AIPW}} = \frac{1}{n}\sum_i \left[\hat\mu_1(X_i) - \hat\mu_0(X_i) + \frac{T_i\big(Y_i - \hat\mu_1(X_i)\big)}{\hat e(X_i)} - \frac{(1 - T_i)\big(Y_i - \hat\mu_0(X_i)\big)}{1 - \hat e(X_i)}\right]$$
+    <p class="eq-plain">Start from the outcome models' prediction of the effect, then correct it with the propensity-weighted residuals. If the outcome model is right, the residuals average to zero; if the propensity model is right, the weighting fixes the outcome model's errors. With flexible ML models for \( \hat\mu \) and \( \hat e \), fit them with <strong>cross-fitting</strong> (each unit scored by models trained on other folds): this is <em>double machine learning</em> (Chernozhukov et al., 2018), and it keeps valid confidence intervals.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⚖️</span><h4>Propensity Lab: naive vs regression vs IPW vs doubly robust</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ipw"></div>
+  </div>
+  <p id="ipw-notes">At the default settings the naive difference is about 3.6 against a true effect of 2. Regression is right on target, because spend really is linear in engagement; IPW is also unbiased but its spread between samples is nearly three times wider. Switch to the curved outcome: now linear regression is wrong (about 1.84), while IPW and AIPW, whose propensity model is still correct, stay near 2. Then raise γ towards 4 and watch the histograms separate: once the groups barely overlap, the largest weights climb towards 100, the effective sample size falls below 20% of the data, and every weighting estimator becomes unreliable. No estimator can compare people who have no comparable counterpart.</p>
+
+  <pre data-lang="python" data-title="aipw.py — cross-fitted doubly robust estimate (scikit-learn)"><code>import numpy as np
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import KFold
+
+# Simulated observational data: engaged users join more AND spend more anyway
+rng = np.random.default_rng(2)
+n = 5_000
+X = rng.normal(size=(n, 3))                      # engagement, tenure, region score
+p_join = 1 / (1 + np.exp(-(1.5 * X[:, 0] + 0.5 * X[:, 1])))
+T = rng.binomial(1, p_join)
+Y = 2.0 * T + 3.0 * X[:, 0] + X[:, 0] ** 2 + X[:, 1] + rng.normal(size=n)   # true effect 2.0
+
+print(f"naive difference: {Y[T == 1].mean() - Y[T == 0].mean():.2f}")
+
+# AIPW with 5-fold cross-fitting: nuisance models never score their own training rows
+psi = np.zeros(n)
+for train, test in KFold(5, shuffle=True, random_state=0).split(X):
+    e = LogisticRegression().fit(X[train], T[train])
+    m1 = GradientBoostingRegressor().fit(X[train][T[train] == 1], Y[train][T[train] == 1])
+    m0 = GradientBoostingRegressor().fit(X[train][T[train] == 0], Y[train][T[train] == 0])
+    ps = np.clip(e.predict_proba(X[test])[:, 1], 0.01, 0.99)    # trim extreme propensities
+    mu1, mu0 = m1.predict(X[test]), m0.predict(X[test])
+    t, y = T[test], Y[test]
+    psi[test] = mu1 - mu0 + t * (y - mu1) / ps - (1 - t) * (y - mu0) / (1 - ps)
+
+ate, se = psi.mean(), psi.std(ddof=1) / np.sqrt(n)
+print(f"AIPW estimate: {ate:.2f}  (95% CI {ate - 1.96 * se:.2f} to {ate + 1.96 * se:.2f})")</code></pre>
+  <p>With scikit-learn 1.6 this prints a naive difference of 5.49 and an AIPW estimate of 1.98 (95% interval 1.85 to 2.10) for a true effect of 2.0. Over eight different random seeds the estimate averaged 1.99, and one of the eight intervals missed 2.0, which is about what 95% intervals should do. For production work, <strong>DoWhy</strong> (graph-based identification plus refutation tests) and <strong>EconML</strong> (double ML, causal forests and other heterogeneous-effect estimators) package these methods.</p>
+
+  <h3 id="quasi">Natural experiments: DiD, RDD and instruments</h3>
+  <p>When confounders cannot all be measured, look for a source of variation in treatment that is <em>as good as random</em>.</p>
+  <p><strong>Difference-in-differences (DiD)</strong> compares the change over time in a treated group with the change in an untreated group. It removes any fixed difference between the groups and any shared trend, under the <em>parallel trends</em> assumption: without treatment, both groups would have moved together.</p>
+  <div class="worked"><div class="w-head">A regional pricing change</div><div class="w-body">
+    <p>New pricing launched in region A only. Weekly sales (thousands): region A 100 before, 120 after; region B 90 before, 100 after.</p>
+    <ol class="w-steps">
+      <li><strong>Change in A:</strong> \( 120 - 100 = 20 \). <strong>Change in B:</strong> \( 100 - 90 = 10 \).</li>
+      <li><strong>DiD:</strong> \( 20 - 10 = 10 \) thousand per week.</li>
+    </ol>
+    <div class="answer">A before–after comparison in A alone would have credited the pricing with all 20; half of that was a trend that B shows too. Check parallel trends by plotting several weeks before the launch: if the regions were already diverging, DiD is biased.</div>
+  </div></div>
+  <p><strong>Regression discontinuity (RDD)</strong> exploits a threshold rule: customers with a credit score of at least 650 get a pre-approved offer. People just above and just below 650 are nearly identical, so comparing their outcomes near the cut-off estimates the effect of the offer for customers at the threshold. Business rules with hard thresholds (free shipping over a basket value, loyalty tiers, eligibility cut-offs) are everywhere, and each one is a potential natural experiment.</p>
+  <p><strong>Instrumental variables (IV)</strong> use a variable \( Z \) that shifts the treatment but affects the outcome <em>only</em> through it (the <em>exclusion restriction</em>), and is unrelated to confounders. A randomized <em>encouragement</em> (an email inviting users to try a feature) is the classic case.</p>
+  <div class="worked"><div class="w-head">The Wald estimator</div><div class="w-body">
+    <p>Users were randomly sent (\( Z = 1 \)) or not sent (\( Z = 0 \)) an invitation to a premium feature. Adoption: 60% with the invitation, 20% without. Average monthly spend: 52 with the invitation, 48 without.</p>
+    <ol class="w-steps">
+      <li><strong>Effect of the invitation on spend</strong> (intention to treat): \( 52 - 48 = 4 \).</li>
+      <li><strong>Effect of the invitation on adoption:</strong> \( 0.6 - 0.2 = 0.4 \).</li>
+      <li><strong>IV estimate:</strong> \( 4 / 0.4 = 10 \) per month.</li>
+    </ol>
+    <div class="answer">The feature raises spend by about 10 per month <em>for compliers</em>, the users who adopt only because they were invited (the <strong>local average treatment effect</strong>). It says nothing directly about users who would always or never adopt. The estimate is only as good as the claim that the invitation affects spend in no other way.</div>
+  </div></div>
+  <p>When a single unit is treated (one country changes a law, one city gets a new service), the <strong>synthetic control</strong> method builds a weighted combination of untreated units that tracks the treated unit before the change, and uses it as the counterfactual afterwards.</p>
+
+  <h3 id="uplift">Heterogeneous effects and uplift modelling</h3>
+  <p>The ATE is one number; decisions are usually about <em>whom</em> to treat. The <strong>conditional average treatment effect</strong> \( \tau(x) = \mathbb{E}[Y(1) - Y(0) \mid X = x] \) varies across customers. Marketing teams split customers into four groups: <em>persuadables</em> (buy only if treated), <em>sure things</em> (buy anyway), <em>lost causes</em> (never buy), and <em>sleeping dogs</em> (less likely to buy if contacted). Only persuadables are worth a discount.</p>
+  <p>Simple CATE estimators: the <strong>T-learner</strong> fits separate outcome models on treated and untreated data and subtracts their predictions; the <strong>S-learner</strong> fits one model with the treatment as a feature; the <strong>X-learner</strong> and <strong>causal forests</strong> do better when groups are unbalanced or effects are small. Train them on randomized data whenever possible, and evaluate with uplift (Qini) curves on a held-out randomized sample, because individual effects have no ground-truth labels.</p>
+  <div class="worked"><div class="w-head">Targeting by response or by uplift</div><div class="w-body">
+    <p>A budget for 2,000 discount offers, and two segments of 2,000 customers. Loyal customers buy with probability 0.50 if offered and 0.48 if not. Browsers buy with probability 0.20 if offered and 0.08 if not.</p>
+    <ol class="w-steps">
+      <li><strong>A response model</strong> (who is most likely to buy when offered?) picks loyal customers: \( 2{,}000 \times (0.50 - 0.48) = 40 \) extra purchases.</li>
+      <li><strong>An uplift model</strong> (whose probability rises most?) picks browsers: \( 2{,}000 \times (0.20 - 0.08) = 240 \) extra purchases.</li>
+    </ol>
+    <div class="answer">Six times the incremental sales from the same budget, by predicting the <em>effect</em> rather than the outcome. The response model mostly paid a discount to people who were going to buy anyway.</div>
+  </div></div>
+
+  <h3 id="sensitivity">How wrong could we be? Sensitivity analysis</h3>
+  <p>Every observational estimate rests on "no unmeasured confounding", which cannot be tested. Sensitivity analysis asks how strong a hidden confounder would have to be to explain the result away. The <strong>E-value</strong> (VanderWeele and Ding, 2017) does this for a risk ratio \( RR \):</p>
+  <div class="eq"><span class="eq-label">E-value</span>
+    $$E = RR + \sqrt{RR\,(RR - 1)}$$
+    <p class="eq-plain">For an observed \( RR = 2 \), \( E = 2 + \sqrt{2} \approx 3.41 \): an unmeasured confounder would need to be associated with both treatment and outcome by a risk ratio of at least 3.4 each to fully explain away the effect. If plausible confounders are much weaker than that, the conclusion is robust.</p>
+  </div>
+  <p>Refutation checks are cheap and worth automating: re-run the analysis with a <em>placebo treatment</em> (a fake treatment date or randomly shuffled treatment, which should give zero), with an extra random covariate (the estimate should not move), and on subsets of the data (it should be stable).</p>
+
+  <div class="callout warn"><span class="callout-title">Prefer design to adjustment</span><p>The most convincing observational studies are those that find a natural experiment, a threshold or a staggered rollout, rather than those with the most sophisticated model. If you can run an experiment, run the experiment. If you are going to make a change anyway, roll it out in random order across regions or users, and you will have built your own.</p></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E6.4</span>
+    <ol>
+      <li>Propensities in the treated group range from 0.3 to 0.99; in the untreated group from 0.01 to 0.7. What does this tell you, and what would you do?</li>
+      <li>Store A got a new layout in March. Its sales were growing 2% a month before the change and 5% a month after; comparable stores grew 2% a month throughout. Estimate the effect and state the assumption.</li>
+      <li>Why is the IV estimate in the worked example larger than the intention-to-treat effect?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Overlap is poor at both ends: units with \( e &gt; 0.7 \) have no untreated counterparts and units with \( e &lt; 0.3 \) have no treated ones. IPW weights there would be extreme. Restrict the analysis to the overlap region (roughly 0.3 to 0.7) and say that the estimate applies to that population, or find better covariates or a different design.</p>
+      <p><b>2.</b> About 3 percentage points of monthly growth (5% − 2%), by difference-in-differences on growth rates, assuming store A would have kept growing like the comparison stores without the new layout (parallel trends), and that nothing else changed in A in March.</p>
+      <p><b>3.</b> The invitation changed adoption for only 40% of users; the intention-to-treat effect averages the feature's effect over everyone invited, most of whom it did not affect. Dividing by 0.4 rescales to the users whose treatment actually changed.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Observational methods">
+    <div class="q" data-answer="1">
+      <div class="q-text">What makes AIPW "doubly robust"?</div>
+      <div class="q-opts"><button class="q-opt">It runs the analysis twice</button><button class="q-opt">It is consistent if either the outcome model or the propensity model is correct</button><button class="q-opt">It needs no assumptions</button><button class="q-opt">It doubles the sample size</button></div>
+      <div class="q-explain"><b>Two chances to be right.</b> Either correct model makes the correction term work.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What is the key assumption of difference-in-differences?</div>
+      <div class="q-opts"><button class="q-opt">The groups have the same level of the outcome</button><button class="q-opt">Treatment is randomly assigned</button><button class="q-opt">There are no time trends</button><button class="q-opt">Without treatment, the groups' outcomes would have changed in parallel</button></div>
+      <div class="q-explain"><b>Parallel trends.</b> Levels can differ, and trends can exist; they must be shared.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why target discounts with an uplift model rather than a purchase-propensity model?</div>
+      <div class="q-opts"><button class="q-opt">Because the customers most likely to buy are often the ones a discount changes least</button><button class="q-opt">Uplift models are more accurate classifiers</button><button class="q-opt">Propensity models need more data</button><button class="q-opt">Uplift models do not need experiments</button></div>
+      <div class="q-explain"><b>Predict the effect, not the outcome.</b> Sure things buy anyway; persuadables are where the value is.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Four units with \( (Y(0), Y(1)) \): (10, 12) treated, (4, 9) untreated, (6, 6) treated, (3, 5) untreated. Compute the ATE, the ATT, the naive difference and the selection bias.</li>
+      <li><span class="lvl e">warm-up</span>How many users per arm are needed to detect a change in conversion from 5% to 5.5% with \( \alpha = 0.05 \) and 80% power?</li>
+      <li><span class="lvl m">core</span>A graph: \( A \to T \), \( A \to Y \), \( B \to A \), \( B \to Y \), \( T \to Y \), \( T \to D \). Which of \( \{A\} \), \( \{B\} \), \( \{A, B\} \), \( \{A, D\} \) are valid adjustment sets for the effect of \( T \) on \( Y \)?</li>
+      <li><span class="lvl m">core</span>A feature launched in region A only. Weekly orders: A 500 before, 560 after; B 400 before, 420 after. Estimate the effect with DiD, state the assumption, and say how you would check it.</li>
+      <li><span class="lvl m">core</span>A lottery offered places in a training program. Of those offered, 70% enrolled; of those not offered, 10% enrolled elsewhere in the same program. Average salary a year later: 61,000 for those offered, 58,000 for those not. Estimate the effect of the program, and say for whom.</li>
+      <li><span class="lvl h">challenge</span>Your company changed the free-shipping threshold from 50 to 35 in five countries last quarter, with no experiment. Leadership asks whether it increased profit. Design the analysis: estimand, data, design, assumptions, checks and how you would report uncertainty.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Effects: 2, 5, 0, 2; ATE \( = 9/4 = 2.25 \). ATT (units 1 and 3) \( = (2 + 0)/2 = 1 \). Naive \( = (12 + 6)/2 - (4 + 3)/2 = 9 - 3.5 = 5.5 \). Selection bias \( = (10 + 6)/2 - (4 + 3)/2 = 4.5 \); check \( 1 + 4.5 = 5.5 \).</p>
+      <p><b>2.</b> \( 7.849 \cdot (0.05 \cdot 0.95 + 0.055 \cdot 0.945) / 0.005^2 = 7.849 \cdot 0.099475 / 0.000025 \approx 31{,}231 \) per arm (round up to 31,232).</p>
+      <p><b>3.</b> Back-door paths: \( T \leftarrow A \to Y \) and \( T \leftarrow A \leftarrow B \to Y \). \( \{A\} \) blocks both: valid. \( \{B\} \) leaves \( T \leftarrow A \to Y \) open: invalid. \( \{A, B\} \): valid. \( \{A, D\} \): \( D \) is a descendant of \( T \): invalid.</p>
+      <p><b>4.</b> \( (560 - 500) - (420 - 400) = 60 - 20 = 40 \) orders a week. Assumption: without the feature, A's orders would have changed by the same amount as B's. Check: plot both regions for several months before launch and confirm parallel movement (or run the same DiD on a fake launch date earlier, which should give about zero). Consider also whether a level difference (500 vs 400) makes additive trends implausible; a DiD on log orders tests the proportional version.</p>
+      <p><b>5.</b> Intention to treat 3,000; first stage \( 0.7 - 0.1 = 0.6 \); IV estimate \( 3{,}000 / 0.6 = 5{,}000 \) a year, for compliers: people who enrol if and only if they win the lottery. It assumes the offer itself affects salary only through enrolment.</p>
+      <p><b>6.</b> One strong design. <em>Estimand:</em> the effect of the lower threshold on gross profit per visitor (after shipping cost) over the quarter, in the five countries. <em>Data:</em> daily orders, basket values, shipping costs and margins per country, for a year before and the quarter after, plus untreated countries. <em>Design:</em> difference-in-differences (or synthetic control) using untreated countries as comparisons, with pre-period fit checked; complement with a regression discontinuity on basket values near 35 and 50 to see the bunching of baskets just above the threshold (customers topping up). <em>Assumptions:</em> parallel trends (no other country-specific changes such as campaigns or currency shocks), no spillover between countries. <em>Checks:</em> placebo launch dates, leave-one-country-out estimates, event-study plot week by week. <em>Report:</em> the effect with a confidence interval (cluster by country, or use permutation inference across countries, because there are few clusters), separately for revenue, shipping cost and profit, and the assumptions in plain language. Recommend a randomized rollout for the next threshold change.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Causal Inference: What If</span><span class="rl-meta">Hernán &amp; Robins · CRC Press, 2020 (free online)</span><span class="rl-why">The clearest rigorous textbook on potential outcomes, graphs and observational methods.</span></li>
+    <li><span class="rl-title">The Book of Why</span><span class="rl-meta">Pearl &amp; Mackenzie · Basic Books, 2018</span><span class="rl-why">The ladder of causation and causal graphs for a general reader.</span></li>
+    <li><span class="rl-title">Causal Inference in Statistics: A Primer</span><span class="rl-meta">Pearl, Glymour &amp; Jewell · Wiley, 2016</span><span class="rl-why">A short, exercise-driven introduction to DAGs, d-separation and the back-door criterion.</span></li>
+    <li><span class="rl-title">Trustworthy Online Controlled Experiments</span><span class="rl-meta">Kohavi, Tang &amp; Xu · Cambridge University Press, 2020</span><span class="rl-why">The practitioner's book on A/B testing at scale: SRM, interference, metrics and culture.</span></li>
+    <li><span class="rl-title">Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data</span><span class="rl-meta">Deng, Xu, Kohavi &amp; Walker · WSDM, 2013</span><span class="rl-why">The CUPED paper.</span></li>
+    <li><span class="rl-title">Mostly Harmless Econometrics</span><span class="rl-meta">Angrist &amp; Pischke · Princeton University Press, 2009</span><span class="rl-why">Instruments, difference-in-differences and regression discontinuity, from the economists who popularized them.</span></li>
+    <li><span class="rl-title">Double/Debiased Machine Learning for Treatment and Structural Parameters</span><span class="rl-meta">Chernozhukov et al. · The Econometrics Journal, 2018</span><span class="rl-why">Cross-fitting and why ML nuisance models still give valid inference.</span></li>
+    <li><span class="rl-title">Causal Inference for the Brave and True</span><span class="rl-meta">Facure · online book (free)</span><span class="rl-why">Every method in this elective, worked through in Python notebooks.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>From "what will happen?" to "what will happen if we act?"</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Potential outcomes">Y(1) and Y(0) for each unit; only one is ever observed. Effects are estimated as averages over comparable groups.</div>
+    <div class="flash" data-front="Naive difference">ATT + selection bias, where selection bias = E[Y(0) | T=1] − E[Y(0) | T=0].</div>
+    <div class="flash" data-front="Identification assumptions">Consistency/SUTVA, exchangeability (no unmeasured confounding), positivity (overlap).</div>
+    <div class="flash" data-front="Simpson's paradox">A comparison reverses when split by a confounder. Which comparison is right depends on the causal graph.</div>
+    <div class="flash" data-front="Fork, chain, collider">Conditioning blocks forks (confounders) and chains (mediators) but opens colliders.</div>
+    <div class="flash" data-front="Back-door criterion">Adjust for a set that blocks every path into T and contains no descendants of T.</div>
+    <div class="flash" data-front="Bad controls">Mediators, colliders, anything measured after treatment, and instruments.</div>
+    <div class="flash" data-front="Sample size">n per arm = (z_{α/2} + z_β)² [p₁(1−p₁) + p₂(1−p₂)] / δ². Half the effect, four times the users.</div>
+    <div class="flash" data-front="Peeking">Stopping at the first p &lt; 0.05 inflates false positives (about 19% with 10 looks). Fix the horizon or use a sequential design.</div>
+    <div class="flash" data-front="SRM">Observed split differs from the planned one: a chi-square test. Distrust all metrics until explained.</div>
+    <div class="flash" data-front="CUPED">Y − θ(X − X̄) with a pre-experiment covariate X; variance × (1 − ρ²), no bias.</div>
+    <div class="flash" data-front="IPW / AIPW">Weight by 1/e(x) or 1/(1−e(x)); AIPW adds outcome models and is consistent if either model is right.</div>
+    <div class="flash" data-front="DiD">(Treated after − before) − (control after − before). Assumes parallel trends.</div>
+    <div class="flash" data-front="Instrumental variable">Effect of Z on Y divided by effect of Z on T: the effect for compliers (LATE). Needs the exclusion restriction.</div>
+    <div class="flash" data-front="Uplift">Target by predicted effect τ(x), not by predicted outcome. Evaluate on randomized holdouts.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Take a past "feature X users retain better" claim from your own product and draw the causal graph behind it. Which confounders and colliders appear?</li>
+      <li>Simulate 1,000 A/A tests with daily peeking in Python or Java and measure your own false-positive rate.</li>
+      <li>Apply CUPED to a real experiment's revenue metric using the pre-period value, and compare the confidence intervals.</li>
+      <li>Run the AIPW script with a deliberately wrong propensity model (drop a covariate) and a correct outcome model, then the other way round, and confirm that it stays close to 2.0 both times.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-06.js"></script>
+</body>
+</html>

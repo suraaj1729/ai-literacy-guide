@@ -33,6 +33,7 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | E3 | Elective: AI product and strategy |
 | E4 | Elective: computer vision in depth (CNNs, detection, segmentation, deployment) |
 | E5 | Elective: reinforcement learning (MDPs, Q-learning, policy gradients and PPO, bandits) |
+| E6 | Elective: causal inference (potential outcomes, causal graphs, A/B testing, observational methods, uplift) |
 
 ## Structure
 
