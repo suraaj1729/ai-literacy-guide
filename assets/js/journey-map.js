@@ -9,11 +9,11 @@
   "use strict";
   var NS = "http://www.w3.org/2000/svg", W = 1200, H = 720;
 
-  // Waypoint positions (viewBox units). 0–13: the main road; 14–16: the Grey Havens (electives).
+  // Waypoint positions (viewBox units). 0–13: the main road; 17: Mount Doom (Phase 14, capstones); 14–16: the Grey Havens (electives).
   var POS = {
     0: [125, 590], 1: [228, 522], 2: [335, 578], 3: [455, 478], 4: [548, 400], 5: [648, 282], 6: [765, 222],
     7: [885, 278], 8: [968, 356], 9: [888, 446], 10: [990, 522], 11: [1090, 458], 12: [1012, 636], 13: [1128, 612],
-    14: [118, 352], 15: [130, 262], 16: [228, 150]
+    14: [118, 352], 15: [130, 262], 16: [228, 150], 17: [1150, 524]
   };
   var REGIONS = [
     ["The Shire", "Book I · Foundations", 245, 668],
@@ -21,6 +21,7 @@
     ["Rivendell", "Book III · The Transformer", 705, 150],
     ["The Forge", "Book IV · LLM apps", 1062, 318],
     ["Minas Tirith", "Book V · Production", 1068, 696],
+    ["Mount Doom", "Phase 14 · Capstones", 1100, 398],
     ["The Grey Havens", "Book VI · Electives", 248, 318]
   ];
 
@@ -51,7 +52,7 @@
     if (last && PH[last.phase] && pct[last.phase] < 100) here = last.phase;
     var r = rng(1729);
 
-    var svg = mk("svg", { viewBox: "0 0 " + W + " " + H, class: "jm-svg", role: "img", "aria-label": "Illustrated map of the course: a road through fourteen phases and a harbor with three electives" });
+    var svg = mk("svg", { viewBox: "0 0 " + W + " " + H, class: "jm-svg", role: "img", "aria-label": "Illustrated map of the course: a road through fourteen phases to the capstones at Mount Doom, and a harbor with three electives" });
     var defs = mk("defs", {}, svg);
     var f = mk("filter", { id: "jm-paper", x: "0", y: "0", width: "100%", height: "100%" }, defs);
     mk("feTurbulence", { type: "fractalNoise", baseFrequency: "0.8", numOctaves: "3", seed: "7", result: "n" }, f);
@@ -87,6 +88,7 @@
       if (x > 360 && x < 840 && y < 96) return false;                       // title cartouche
       for (var q = 0; q < REGIONS.length; q++) { var R = REGIONS[q]; if (Math.abs(x - R[2]) < 112 && y > R[3] - 30 && y < R[3] + 24) return false; }
       if (x > 1060 && y < 160) return false;                                   // compass
+      if (x > 1104 && x < 1200 && y > 420 && y < 506) return false;           // Mount Doom
       return x > coastX(y) + 14;
     }
 
@@ -95,6 +97,7 @@
 
     // the Forge's glow
     mk("ellipse", { cx: 990, cy: 420, rx: 160, ry: 130, fill: "url(#jm-forge)" }, svg);
+    mk("ellipse", { cx: 1152, cy: 470, rx: 70, ry: 60, fill: "url(#jm-forge)" }, svg);       // Mount Doom's glow
 
     // mountains: the long range the road passes under (Moria), and a smaller eastern range
     var layer = mk("g", { class: "jm-terrain" }, svg);
@@ -121,6 +124,11 @@
     [24, 17, 10].forEach(function (rr) { mk("path", { d: "M" + (1070 - rr) + ",668 A" + rr + "," + rr + " 0 0 1 " + (1070 + rr) + ",668", class: "jm-ink" }, lm); });
     mk("path", { d: "M1070,642 l0,-12", class: "jm-ink" }, lm);
     mk("path", { d: "M30,215 q22,10 44,0 l-6,8 q-16,6 -32,0 Z M52,214 l0,-26 l14,20 Z", class: "jm-ship" }, lm);
+    // Mount Doom: a cone with a glowing crater and a plume of smoke
+    mk("path", { d: "M1114,500 L1140,452 Q1152,446 1164,452 L1190,500 Z", class: "jm-mtn" }, lm);
+    mk("path", { d: "M1142,453 Q1152,459 1162,453", class: "jm-lava" }, lm);
+    mk("path", { d: "M1150,470 l-3,12 l4,8 M1158,466 l2,10", class: "jm-lava jm-lava-run" }, lm);
+    mk("path", { d: "M1152,446 C1146,432 1160,424 1154,410 S1166,394 1176,392", class: "jm-smoke" }, lm);
 
     // compass rose
     var cp = mk("g", { class: "jm-compass", transform: "translate(1112,104)" }, svg);

@@ -1,6 +1,6 @@
 # The One Guide: AI Literacy for Software Engineers
 
-An interactive, textbook-depth course that takes an experienced software engineer from Python and linear algebra to transformers, RAG, agents and production LLM systems, in 14 phases.
+An interactive, textbook-depth course that takes an experienced software engineer from Python and linear algebra to transformers, RAG, agents and production LLM systems, in 14 phases plus a capstone phase of five portfolio projects.
 
 Every phase combines detailed theory, properly typeset equations (KaTeX), worked examples, in-browser interactive demos, a "check your understanding" exercise and a quiz for each section, an end-of-chapter problem set with full solutions, and curated further reading. A searchable glossary links over 200 terms to the sections that teach them.
 
@@ -27,6 +27,7 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | 11 | Fine-tuning: LoRA and QLoRA |
 | 12 | Evaluation, safety and security |
 | 13 | LLMOps: serving, deployment, observability and cost |
+| 14 | Capstone projects: five portfolio builds with specs, reference architectures, milestones and rubrics |
 | E1 | Elective: multimodal and generative media (vision, speech, image generation) |
 | E2 | Elective: recommender systems and time-series forecasting |
 | E3 | Elective: AI product and strategy |

@@ -91,7 +91,8 @@ def main():
         m = re.search(r'data-phase="(\d+)"', open(full, encoding="utf8").read())
         if m:
             cards.extend(cards_for(full, int(m.group(1))))
-    cards.sort(key=lambda c: (c["p"], int(c["id"].split("-")[1])))  # core phases first, electives last
+    order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16]  # same as ORDER in core.js: capstones after Phase 13
+    cards.sort(key=lambda c: (order.index(c["p"]) if c["p"] in order else 99, int(c["id"].split("-")[1])))
     # glossary terms as individual entries
     gsrc = open(os.path.join(ROOT, "glossary.html"), encoding="utf8").read()
     gterms = []
