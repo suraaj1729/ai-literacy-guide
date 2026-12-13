@@ -111,9 +111,18 @@
   <h4>Content blocks and conversation rules</h4>
   <p>A message's <code>content</code> can be a plain string or a list of blocks, which is how you send several things at once: text plus images, PDFs, or (later) tool results. The rules for the <code>messages</code> array are simple: it starts with a <code>user</code> message, and turns alternate between user and assistant (consecutive same-role messages are merged). The top-level <code>system</code> field holds standing instructions; some current models also accept a <code>{"role": "system", ...}</code> entry <em>inside</em> <code>messages</code> for operator instructions that arrive mid-conversation, which keeps the cached prefix intact (see prompt caching below).</p>
 
+  <div class="callout java"><span class="callout-title">Every example here comes in Java too</span><p>The code on this page has a <strong>Java</strong> tab next to the Python one, written against Anthropic's official Java SDK (<code>com.anthropic:anthropic-java</code>, 3.x; it needs Java 8 or later and the examples use records, so Java 17). Choose Java once and every paired example across the guide follows your choice. The SDK mirrors the HTTP API with immutable builders: <code>MessageCreateParams.builder()…build()</code>, <code>client.messages().create(params)</code>, and <code>Optional</code>-returning accessors such as <code>block.text()</code> instead of type checks. If you would rather work at the Spring level, Phase 9 shows the same calls through Spring AI's <code>ChatClient</code>.</p>
+  <pre data-lang="xml" data-title="pom.xml"><code>&lt;dependency&gt;
+  &lt;groupId&gt;com.anthropic&lt;/groupId&gt;
+  &lt;artifactId&gt;anthropic-java&lt;/artifactId&gt;
+  &lt;version&gt;3.3.0&lt;/version&gt;
+&lt;/dependency&gt;</code></pre></div>
+
   <h4>Thinking and effort</h4>
   <p>Current Claude models can reason internally before answering (Phase 6's reasoning models). On Claude Opus 5.5, thinking is always on and adapts to the difficulty of the request; you control <em>how much</em> effort it applies with <code>output_config.effort</code>, from <code>low</code> through <code>medium</code> (its default), <code>high</code> and <code>xhigh</code> to <code>max</code>. Higher effort means more thinking tokens, so a slower and more expensive but more thorough answer. Thinking tokens are billed as output tokens even though, by default, their text isn't returned; you can request a readable summary instead.</p>
-  <pre data-lang="python" data-title="effort.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="effort.py"><code>import anthropic
 
 client = anthropic.Anthropic()
 response = client.messages.create(
@@ -128,6 +137,41 @@ for block in response.content:
         print("[reasoning summary]", block.thinking)
     elif block.type == "text":
         print(block.text)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Effort.java (anthropic-java)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.ContentBlock;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.OutputConfig;
+import com.anthropic.models.messages.ThinkingConfigAdaptive;
+
+public class Effort {
+    public static void main(String[] args) {
+        // reads ANTHROPIC_API_KEY
+        AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+        MessageCreateParams params = MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .outputConfig(OutputConfig.builder()
+                // LOW | MEDIUM | HIGH | XHIGH | MAX
+                .effort(OutputConfig.Effort.HIGH)
+                .build())
+            // optional: return a summary of the reasoning
+            .thinking(ThinkingConfigAdaptive.builder()
+                .display(ThinkingConfigAdaptive.Display.SUMMARIZED)
+                .build())
+            .addUserMessage("Design a retry policy for a payment service. Justify each choice.")
+            .build();
+
+        for (ContentBlock block : client.messages().create(params).content()) {
+            block.thinking().ifPresent(t -&gt; System.out.println("[reasoning summary] " + t.thinking()));
+            block.text().ifPresent(t -&gt; System.out.println(t.text()));
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
   <p>Choose effort per route, not globally: <code>low</code> for classification, extraction and chat; <code>medium</code> or <code>high</code> for most real work; <code>xhigh</code>/<code>max</code> only where evaluations show the extra cost buys real quality (Phase 12).</p>
 
   <h3 id="stateless">The API is stateless: you manage the conversation</h3>
@@ -158,7 +202,9 @@ for block in response.content:
       <tr><td><strong>Server-side compaction</strong></td><td>Some APIs can summarize earlier context automatically near the limit (a beta feature on the Claude API)</td><td>Little code; you must pass back the compaction blocks the API returns</td></tr>
     </tbody>
   </table></div>
-  <pre data-lang="python" data-title="conversation.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="conversation.py"><code>import anthropic
 
 class Conversation:
     """Owns the history and rebuilds the full request every turn."""
@@ -177,6 +223,52 @@ class Conversation:
 chat = Conversation(anthropic.Anthropic(), system="You are a helpful assistant.")
 chat.send("My name is Frodo.")
 print(chat.send("What's my name?"))      # works only because the history was resent</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Conversation.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.MessageParam;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Owns the history and rebuilds the full request every turn. */
+public class Conversation {
+    private final AnthropicClient client;
+    private final String system;
+    private final List&lt;MessageParam&gt; messages = new ArrayList&lt;&gt;();
+
+    public Conversation(AnthropicClient client, String system) {
+        this.client = client;
+        this.system = system;
+    }
+
+    public String send(String userText) {
+        messages.add(MessageParam.ofUser(userText));
+        Message response = client.messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .system(system)
+            .messages(messages)                 // the whole history, every time
+            .build());
+        // keep the assistant turn exactly as returned
+        messages.add(response.toParam());
+        return response.content().stream()
+            .flatMap(b -&gt; b.text().stream())
+            .map(t -&gt; t.text())
+            .findFirst().orElse("");
+    }
+
+    public static void main(String[] args) {
+        Conversation chat = new Conversation(AnthropicOkHttpClient.fromEnv(), "You are a helpful assistant.");
+        chat.send("My name is Frodo.");
+        // works only because the history was resent
+        System.out.println(chat.send("What's my name?"));
+    }
+}</code></pre>
+    </div>
+  </div>
 
   <div class="callout java"><span class="callout-title">Coming from Spring</span><p>Treat it like a stateless REST service behind a load balancer: session state lives in <em>your</em> system (Redis, a database, the user's session), keyed by conversation ID, and you rebuild the request each time. A <code>ConversationService</code> that loads history, appends the new message, calls the model and persists the reply is the standard pattern.</p></div>
 
@@ -205,7 +297,9 @@ print(chat.send("What's my name?"))      # works only because the history was re
     <li><strong>There's a minimum size</strong> (a few hundred to a few thousand tokens, depending on the model); shorter prefixes simply aren't cached.</li>
     <li><strong>Verify it works</strong> by logging <code>usage.cache_read_input_tokens</code>. If it stays at zero across similar requests, something in your prefix is changing.</li>
   </ul>
-  <pre data-lang="python" data-title="caching.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="caching.py"><code>import anthropic
 
 client = anthropic.Anthropic()
 POLICY_HANDBOOK = open("handbook.md").read()        # ~20,000 tokens, identical for every request
@@ -221,6 +315,59 @@ def answer(question: str):
     u = response.usage
     print(f"cache write={u.cache_creation_input_tokens} read={u.cache_read_input_tokens} uncached={u.input_tokens}")
     return response</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="HandbookQa.java (caching + token counting)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.CacheControlEphemeral;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCountTokensParams;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.TextBlockParam;
+import com.anthropic.models.messages.Usage;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+public class HandbookQa {
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+    // ~20,000 tokens, identical for every request
+    private final String handbook;
+
+    public HandbookQa(Path handbookFile) throws IOException {
+        this.handbook = Files.readString(handbookFile);
+    }
+
+    public Message answer(String question) {
+        Message response = client.messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .systemOfTextBlockParams(List.of(TextBlockParam.builder()
+                .text(handbook)
+                // cache everything up to here
+                .cacheControl(CacheControlEphemeral.builder().build())
+                .build()))
+            // the part that varies goes last
+            .addUserMessage(question)
+            .build());
+        Usage u = response.usage();
+        System.out.printf("cache write=%d read=%d uncached=%d%n",
+            u.cacheCreationInputTokens().orElse(0L), u.cacheReadInputTokens().orElse(0L), u.inputTokens());
+        return response;
+    }
+
+    // exact input tokens this request would use
+    public long countTokens(String question) {
+        return client.messages().countTokens(MessageCountTokensParams.builder()
+            .model("claude-opus-5-5")
+            .system(handbook)
+            .addUserMessage(question)
+            .build()).inputTokens();
+    }
+}</code></pre>
+    </div>
+  </div>
   <div class="worked"><div class="w-head">What caching saves on a document Q&amp;A service</div><div class="w-body">
     <p>1,000 questions per day against a 20,000-token handbook, each question 200 tokens and each answer 300 tokens, with requests frequent enough to keep the cache warm. Claude Opus 5.5 prices: input $4, cache write $5 (1.25×), cache read $0.20, output $20, all per million tokens.</p>
     <ol class="w-steps">
@@ -234,16 +381,30 @@ def answer(question: str):
 
   <h4>Counting tokens before you send</h4>
   <p>To estimate cost or check that a request fits the context window, ask the API to count tokens for the exact request. Tokenizers differ between model families, so rule-of-thumb character ratios are only rough guides.</p>
-  <pre data-lang="python" data-title="count_tokens.py"><code>count = client.messages.count_tokens(
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="count_tokens.py"><code>count = client.messages.count_tokens(
     model="claude-opus-5-5",
     system=POLICY_HANDBOOK,
     messages=[{"role": "user", "content": "What is the travel expense limit?"}],
 )
 print(count.input_tokens)        # exact input tokens this request would use</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="count tokens (Java, inside HandbookQa)"><code>long tokens = client.messages().countTokens(MessageCountTokensParams.builder()
+    .model("claude-opus-5-5")
+    .system(handbook)
+    .addUserMessage("What is the travel expense limit?")
+    .build()).inputTokens();         // exact input tokens this request would use
+System.out.println(tokens);</code></pre>
+    </div>
+  </div>
 
   <h4>The Batch API</h4>
   <p>For work nobody is waiting on (nightly classification, backfills, evaluation runs), submit requests as a batch. Results arrive asynchronously, typically within hours and at most within 24 hours, at 50% of the normal price.</p>
-  <pre data-lang="python" data-title="batch.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="batch.py"><code>import anthropic
 from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 from anthropic.types.messages.batch_create_params import Request
 
@@ -261,6 +422,59 @@ for result in client.messages.batches.results(batch.id):
     if result.result.type == "succeeded":          # results arrive in any order: key by custom_id
         text = next(b.text for b in result.result.message.content if b.type == "text")
         save(result.custom_id, text)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="TicketBatch.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.core.http.StreamResponse;
+import com.anthropic.models.messages.batches.BatchCreateParams;
+import com.anthropic.models.messages.batches.MessageBatch;
+import com.anthropic.models.messages.batches.MessageBatchIndividualResponse;
+import java.util.List;
+
+public class TicketBatch {
+    record Ticket(String id, String text) {}
+
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+
+    public String submit(List&lt;Ticket&gt; tickets) {
+        BatchCreateParams.Builder batch = BatchCreateParams.builder();
+        for (Ticket t : tickets) {
+            batch.addRequest(BatchCreateParams.Request.builder()
+                .customId("ticket-" + t.id())
+                .params(BatchCreateParams.Request.Params.builder()
+                    .model("claude-opus-5-5")
+                    .maxTokens(1024L)
+                    .addUserMessage("Classify this ticket: " + t.text())
+                    .build())
+                .build());
+        }
+        return client.messages().batches().create(batch.build()).id();
+    }
+
+    /** Call later (for example from a @Scheduled job) until the batch has ended. */
+    public boolean collect(String batchId) {
+        MessageBatch batch = client.messages().batches().retrieve(batchId);
+        if (!batch.processingStatus().equals(MessageBatch.ProcessingStatus.ENDED)) return false;
+        try (StreamResponse&lt;MessageBatchIndividualResponse&gt; results =
+                 client.messages().batches().resultsStreaming(batchId)) {
+            // results arrive in any order: key by customId
+            results.stream().forEach(r -&gt;
+                r.result().succeeded().ifPresent(ok -&gt; {
+                    String text = ok.message().content().stream()
+                        .flatMap(b -&gt; b.text().stream())
+                        .map(tb -&gt; tb.text())
+                        .findFirst().orElse("");
+                    save(r.customId(), text);
+                }));
+        }
+        return true;
+    }
+
+    private void save(String customId, String text) { /* write to your database */ }
+}</code></pre>
+    </div>
+  </div>
 
   <h3 id="streaming">Streaming</h3>
   <p>Generating a long answer can take many seconds. With <strong>streaming</strong>, the server sends tokens as they're generated over <strong>Server-Sent Events (SSE)</strong>, so the user sees text appear immediately, like in ChatGPT or Claude. Total time is about the same; <em>perceived</em> latency drops dramatically, because what users notice is the <strong>time to first token</strong>.</p>
@@ -268,7 +482,9 @@ for result in client.messages.batches.results(batch.id):
     <div class="demo-head"><span>🌊</span><h4>Blocking vs. Streaming</h4><span class="badge">Interactive</span></div>
     <div class="demo-body" id="demo-stream"></div>
   </div>
-  <pre data-lang="python" data-title="stream.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="stream.py"><code>import anthropic
 
 client = anthropic.Anthropic()   # reads ANTHROPIC_API_KEY from the environment
 
@@ -281,6 +497,42 @@ with client.messages.stream(
         print(text, end="", flush=True)
     final = stream.get_final_message()       # full message + usage at the end
 print("\n", final.usage)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="StreamDemo.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.core.http.StreamResponse;
+import com.anthropic.helpers.MessageAccumulator;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.RawMessageStreamEvent;
+
+public class StreamDemo {
+    public static void main(String[] args) {
+        AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+        MessageCreateParams params = MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(64000L)
+            .addUserMessage("Explain the KV cache in 3 paragraphs.")
+            .build();
+
+        // rebuilds the full message as events arrive
+        MessageAccumulator acc = MessageAccumulator.create();
+        try (StreamResponse&lt;RawMessageStreamEvent&gt; stream = client.messages().createStreaming(params)) {
+            stream.stream()
+                .peek(acc::accumulate)
+                .flatMap(event -&gt; event.contentBlockDelta().stream())
+                .flatMap(delta -&gt; delta.delta().text().stream())
+                // chunks arrive as they're generated
+                .forEach(text -&gt; System.out.print(text.text()));
+        }
+        // full message + usage at the end
+        Message fin = acc.message();
+        System.out.println("\n" + fin.usage());
+    }
+}</code></pre>
+    </div>
+  </div>
   <h4>What arrives on the stream</h4>
   <p>Under the SDK's <code>text_stream</code> helper is a sequence of typed Server-Sent Events. Knowing them matters when you relay the stream through your own backend or handle tool calls and thinking blocks:</p>
   <pre data-lang="bash" data-title="SSE events (abridged)"><code>event: message_start          # metadata: message id, model, input token usage
@@ -295,7 +547,9 @@ event: message_stop           # done</code></pre>
 
   <h3 id="structured">Structured outputs</h3>
   <p>Apps need <strong>data</strong>, not prose: a JSON object you can store in a database or pass to the next service. Simply asking "reply in JSON" works most of the time, but "most of the time" breaks production pipelines. Modern APIs let you supply a <strong>JSON Schema</strong> and <em>constrain</em> the model's output to match it. With Pydantic (Phase 0), the SDK parses and validates it for you:</p>
-  <pre data-lang="python" data-title="structured.py"><code>from pydantic import BaseModel
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="structured.py"><code>from pydantic import BaseModel
 import anthropic
 
 class SupportTicket(BaseModel):
@@ -314,6 +568,42 @@ response = client.messages.parse(
 )
 ticket = response.parsed_output              # a validated SupportTicket instance
 print(ticket.category, ticket.priority)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="TicketClassifier.java (record → JSON Schema)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.StructuredMessageCreateParams;
+import com.fasterxml.jackson.annotation.JsonPropertyDescription;
+
+public class TicketClassifier {
+    public record SupportTicket(
+        @JsonPropertyDescription("billing, bug or feature_request") String category,
+        @JsonPropertyDescription("1 (low) to 4 (urgent)") int priority,
+        String summary,
+        String customerSentiment) {}
+
+    public static void main(String[] args) {
+        AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+        StructuredMessageCreateParams&lt;SupportTicket&gt; params = MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            // schema derived from the record
+            .outputConfig(SupportTicket.class)
+            .addUserMessage("Classify this ticket: 'I was charged twice this month and nobody answers my emails!!'")
+            .build();
+
+        client.messages().create(params).content().stream()
+            .flatMap(block -&gt; block.text().stream())
+            .forEach(typed -&gt; {
+                // a typed SupportTicket, not a String
+                SupportTicket ticket = typed.text();
+                System.out.println(ticket.category() + " " + ticket.priority());
+            });
+    }
+}</code></pre>
+    </div>
+  </div>
   <details class="deep"><summary>How "constrained decoding" guarantees valid JSON</summary><div class="deep-body">
     <p>Recall from Phase 5 that at each step the model produces a probability for every token in its vocabulary, and one token is chosen. Structured-output modes compile your JSON Schema into a grammar and, at each step, <strong>mask out every token that would make the output invalid</strong>. If the output so far is <code>{"priority": </code> and the schema says <code>priority</code> is an integer, only tokens that can begin a number survive the mask; the model chooses among them as usual. The result is valid by construction: no missing braces, no extra fields, no strings where numbers belong.</p>
     <p>Two consequences. Constrained decoding guarantees <em>syntax and types</em>, not <em>correctness</em>: a well-formed <code>{"priority": 4}</code> can still be the wrong priority, so semantic checks and evals remain necessary. And some advanced schema features may not be supported by a given provider's grammar engine, so keep schemas simple: flat objects, explicit required fields, enums for fixed choices.</p>
@@ -351,7 +641,9 @@ else:
 
   <h3 id="vision-docs">Images and documents</h3>
   <p>Current models accept images (PNG, JPEG, GIF, WebP) and PDFs as content blocks alongside text. That turns many tasks that used to need dedicated OCR or vision pipelines into a single API call: reading invoices, describing screenshots in bug reports, extracting tables from scanned forms, interpreting charts.</p>
-  <pre data-lang="python" data-title="vision.py"><code>import base64, anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="vision.py"><code>import base64, anthropic
 
 client = anthropic.Anthropic()
 with open("invoice.png", "rb") as f:
@@ -367,6 +659,50 @@ response = client.messages.create(
 )
 # PDFs work the same way with {"type": "document", "source": {"type": "base64",
 #   "media_type": "application/pdf", "data": ...}}, placed before the text block.</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="InvoiceReader.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.Base64ImageSource;
+import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.ImageBlockParam;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.TextBlockParam;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
+
+public class InvoiceReader {
+    public static void main(String[] args) throws IOException {
+        AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+        String imageB64 = Base64.getEncoder().encodeToString(Files.readAllBytes(Path.of("invoice.png")));
+
+        Message response = client.messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .addUserMessageOfContentBlockParams(List.of(
+                // the image first ...
+                ContentBlockParam.ofImage(ImageBlockParam.builder()
+                    .source(Base64ImageSource.builder()
+                        .mediaType(Base64ImageSource.MediaType.IMAGE_PNG)
+                        .data(imageB64)
+                        .build())
+                    .build()),
+                // ... then the question
+                ContentBlockParam.ofText(TextBlockParam.builder()
+                    .text("Extract the invoice number, date and total amount.")
+                    .build())))
+            .build());
+        response.content().forEach(b -&gt; b.text().ifPresent(t -&gt; System.out.println(t.text())));
+        // PDFs: ContentBlockParam.ofDocument(DocumentBlockParam.builder()
+        //           .source(Base64PdfSource.builder().data(pdfB64).build()).build())
+    }
+}</code></pre>
+    </div>
+  </div>
   <p>Images and PDF pages are converted into tokens, so they cost money and context space roughly in proportion to their resolution and page count; resize large images to what the task needs. Put the image or document <em>before</em> the question, and combine visual input with structured outputs to get clean data out. For documents you'll query repeatedly, the provider's Files API avoids re-uploading the same file in every request.</p>
 
   <h3 id="errors">Errors, rate limits &amp; retries</h3>
@@ -380,7 +716,9 @@ response = client.messages.create(
     </tbody>
   </table></div>
   <p>The official SDKs already retry transient failures (429, 5xx, connection errors) a couple of times with backoff. You configure the retry count and timeouts, and catch specific exception types for the rest. Exactly the patterns you know from resilient microservices (Resilience4j, circuit breakers) apply here too.</p>
-  <pre data-lang="python" data-title="errors.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="errors.py"><code>import anthropic
 
 client = anthropic.Anthropic(max_retries=4, timeout=60.0)   # SDK retries 429/5xx with backoff
 try:
@@ -393,6 +731,42 @@ except anthropic.APIStatusError as e:
     ...   # other HTTP errors: inspect e.status_code
 except anthropic.APIConnectionError:
     ...   # network problem</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Errors.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.errors.AnthropicIoException;
+import com.anthropic.errors.AnthropicServiceException;
+import com.anthropic.errors.RateLimitException;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import java.time.Duration;
+
+public class Errors {
+    public static void main(String[] args) {
+        AnthropicClient client = AnthropicOkHttpClient.builder()
+            .fromEnv()
+            // SDK retries 429/5xx with backoff
+            .maxRetries(4)
+            .timeout(Duration.ofSeconds(60))
+            .build();
+        try {
+            Message response = client.messages().create(MessageCreateParams.builder()
+                .model("claude-opus-5-5")
+                .maxTokens(16000L)
+                .addUserMessage("Hello")
+                .build());
+        } catch (RateLimitException e) {
+            // still limited after retries: queue the job, shed load, alert
+        } catch (AnthropicServiceException e) {
+            // other HTTP errors: inspect e.statusCode() and e.errorType()
+        } catch (AnthropicIoException e) {
+            // network problem
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
 
   <h4>Exponential backoff with jitter</h4>
   <p>When a call fails with a retryable error, wait before retrying, doubling the wait each attempt up to a cap: \( \text{delay}_n = \min(\text{cap},\ \text{base} \times 2^n) \). With a base of 1 second and a cap of 30, successive delays are 1, 2, 4, 8, 16 and 30 seconds. Then add <strong>jitter</strong>, a random component (for example a uniformly random delay between 0 and that value), so that thousands of clients rejected at the same moment don't all retry at the same moment and cause the next overload. Respect a <code>retry-after</code> header when the server sends one. Retries multiply worst-case latency (a 60-second timeout with 4 retries can take five minutes), so set timeouts and retry counts with the user's patience in mind, and fail over or degrade gracefully instead (Phase 13).</p>

@@ -972,10 +972,56 @@ model.predict(X_test)            # applies the exact same transformations</code>
     <li><code>fit_transform(X_train)</code> does both in one call. Use it on training data only; on validation, test and production data, call only <code>transform</code>.</li>
   </ul>
   <p>A <code>Pipeline</code> wires these calls together correctly. <code>pipeline.fit(X_train, y_train)</code> calls <code>fit_transform</code> on each preprocessing step in order and <code>fit</code> on the final model. <code>pipeline.predict(X_new)</code> calls only <code>transform</code> on each step, then <code>predict</code>. Inside cross-validation, the whole pipeline is refitted from scratch on each training fold, so the held-out fold never influences the preprocessing. That single property eliminates a whole category of leakage bugs.</p>
-  <pre data-lang="python" data-title="persist.py"><code>import joblib
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="persist.py"><code>import joblib
 joblib.dump(model, "churn_pipeline_v3.joblib")      # save preprocessing + model together
 model = joblib.load("churn_pipeline_v3.joblib")     # in the serving process
 model.predict_proba(new_customers)                  # raw rows in, probabilities out</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="ChurnPipelineServing.java (serve it from Java with ONNX Runtime)"><code>import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtException;
+import ai.onnxruntime.OrtSession;
+import java.util.Map;
+
+/**
+ * Serving the Python-trained pipeline from Java. Export it once with skl2onnx
+ * (options={id(clf): {"zipmap": False}} so probabilities come back as a plain tensor);
+ * the preprocessing travels inside the .onnx file, exactly as it does inside the joblib file.
+ * This sketch assumes an all-numeric pipeline exported with one float input; a ColumnTransformer
+ * with string columns becomes one named input per column instead (Capstone 1 shows that case).
+ */
+public class ChurnPipelineServing implements AutoCloseable {
+    private final OrtEnvironment env = OrtEnvironment.getEnvironment();
+    private final OrtSession session;
+
+    public ChurnPipelineServing(String modelPath) throws OrtException {
+        // load once
+        this.session = env.createSession(modelPath, new OrtSession.SessionOptions());
+    }
+
+    /** Numeric rows in, churn probabilities out (thread-safe: share one instance). */
+    public float[] predictProba(float[][] rows) throws OrtException {
+        String input = session.getInputNames().iterator().next();
+        try (OnnxTensor x = OnnxTensor.createTensor(env, rows);
+             OrtSession.Result out = session.run(Map.of(input, x))) {
+            float[][] proba = (float[][]) out.get("probabilities").orElseThrow().getValue();
+            float[] churn = new float[proba.length];
+            // column 1 = P(churn)
+            for (int i = 0; i &lt; proba.length; i++) churn[i] = proba[i][1];
+            return churn;
+        }
+    }
+
+    @Override
+    public void close() throws OrtException {
+        session.close();
+    }
+}</code></pre>
+    </div>
+  </div>
   <div class="callout warn"><span class="callout-title">Pickled models are code</span><p><code>joblib</code> and <code>pickle</code> files can execute arbitrary code when loaded. Only load model files you produced yourself or obtained from a trusted source, and pin the scikit-learn version used to save them, since files are not guaranteed to load across versions. (Phase 12 discusses this as a supply-chain risk.)</p></div>
 
   <h3 id="cross-validation">Cross-validation</h3>

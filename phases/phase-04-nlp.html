@@ -282,7 +282,9 @@ print(vocab[top])</code></pre>
     <div class="card"><h5><span class="ico">🌍</span>Language tax</h5><p>Tokenizers are trained mostly on English, so other languages often need <strong>2–4× more tokens</strong> for the same meaning. That means higher cost and less effective context.</p></div>
     <div class="card"><h5><span class="ico">🍓</span>Weird failures</h5><p>"How many r's in strawberry?" was hard for LLMs because the model sees tokens like "str" + "aw" + "berry", not letters. Arithmetic on long numbers suffers similarly, since numbers split into odd chunks.</p></div>
   </div>
-  <pre data-lang="python" data-title="count_tokens.py"><code>import tiktoken                                  # OpenAI's open-source BPE tokenizer
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="count_tokens.py"><code>import tiktoken                                  # OpenAI's open-source BPE tokenizer
 enc = tiktoken.get_encoding("cl100k_base")
 ids = enc.encode("One Ring to rule them all")
 print(ids, len(ids))                             # a short list of integer IDs, one per token
@@ -292,6 +294,38 @@ print([enc.decode([i]) for i in ids])            # the text piece behind each ID
 from transformers import AutoTokenizer
 tok = AutoTokenizer.from_pretrained("bert-base-uncased")
 print(tok.tokenize("Tokenization is fun"))       # WordPiece pieces, e.g. 'token', '##ization', ...</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Tokens.java (JTokkit + DJL tokenizers)"><code>import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import com.knuddels.jtokkit.Encodings;
+import com.knuddels.jtokkit.api.Encoding;
+import com.knuddels.jtokkit.api.EncodingType;
+import com.knuddels.jtokkit.api.IntArrayList;
+
+public class Tokens {
+    public static void main(String[] args) throws Exception {
+        // JTokkit: a pure-Java port of tiktoken's BPE encodings
+        Encoding enc = Encodings.newDefaultEncodingRegistry().getEncoding(EncodingType.CL100K_BASE);
+        IntArrayList ids = enc.encode("One Ring to rule them all");
+        // a short list of integer IDs, one per token
+        System.out.println(ids + " " + ids.size());
+        // the text piece behind each ID
+        for (int i = 0; i &lt; ids.size(); i++) {
+            IntArrayList one = new IntArrayList();
+            one.add(ids.get(i));
+            System.out.print("'" + enc.decode(one) + "' ");
+        }
+        System.out.println();
+
+        // DJL: the Rust Hugging Face tokenizers library behind a Java API
+        try (HuggingFaceTokenizer tok = HuggingFaceTokenizer.newInstance("bert-base-uncased")) {
+            // WordPiece pieces, with the [CLS] and [SEP] markers BERT adds
+            System.out.println(tok.tokenize("Tokenization is fun"));
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
   <div class="callout java"><span class="callout-title">Coming from Java</span><p>Think of the tokenizer as a <strong>codec</strong> paired with the model, like a fixed serialization schema: text ⇄ int[] of token IDs. Each model family has its own vocabulary, so token counts (and costs) differ between providers for the same text. Always count with the model's own tokenizer or the provider's token-counting endpoint.</p></div>
 
   <div class="exercise"><span class="ex-title">Check your understanding · 4.2</span>

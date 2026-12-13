@@ -620,7 +620,9 @@ model.fit(X_train, y_train)</code></pre>
       <tr><td>Watch out</td><td>Slower than LightGBM on huge data</td><td>Can overfit small data (limit <code>num_leaves</code>)</td><td>Slower training</td></tr>
     </tbody>
   </table></div>
-  <pre data-lang="python" data-title="xgb.py"><code>import xgboost as xgb
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="xgb.py"><code>import xgboost as xgb
 
 model = xgb.XGBClassifier(
     n_estimators=2000,        # many trees...
@@ -631,6 +633,55 @@ model = xgb.XGBClassifier(
     early_stopping_rounds=50, # stop when validation stops improving
     eval_metric="auc")
 model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="XgbTrain.java (XGBoost4J)"><code>import java.util.HashMap;
+import java.util.Map;
+import ml.dmlc.xgboost4j.java.Booster;
+import ml.dmlc.xgboost4j.java.DMatrix;
+import ml.dmlc.xgboost4j.java.XGBoost;
+import ml.dmlc.xgboost4j.java.XGBoostError;
+
+/**
+ * XGBoost4J (ml.dmlc:xgboost4j_2.12): the same C++ library as the Python package, so models move
+ * freely between the two. It expects jackson-databind on the classpath (Spring Boot already has it).
+ */
+public class XgbTrain {
+    public static Booster train(float[] xTrain, float[] yTrain, float[] xVal, float[] yVal, int nFeatures)
+            throws XGBoostError {
+        // row-major features
+        DMatrix train = new DMatrix(xTrain, yTrain.length, nFeatures, Float.NaN);
+        train.setLabel(yTrain);
+        DMatrix val = new DMatrix(xVal, yVal.length, nFeatures, Float.NaN);
+        val.setLabel(yVal);
+
+        Map&lt;String, Object&gt; params = new HashMap&lt;&gt;();
+        params.put("objective", "binary:logistic");
+        // learning_rate: each tree contributes a little
+        params.put("eta", 0.05);
+        params.put("max_depth", 6);
+        params.put("subsample", 0.8);            // row sampling per tree
+        params.put("colsample_bytree", 0.8);     // feature sampling per tree
+        params.put("eval_metric", "auc");
+
+        Map&lt;String, DMatrix&gt; watches = Map.of("train", train, "val", val);
+        // 2000 rounds at most; stop when validation AUC hasn't improved for 50
+        return XGBoost.train(train, params, 2000, watches, null, null, null, 50);
+    }
+
+    /** In the serving process: load once, predict per request. */
+    public static float[] predict(Booster model, float[] rows, int nRows, int nFeatures) throws XGBoostError {
+        float[][] p = model.predict(new DMatrix(rows, nRows, nFeatures, Float.NaN));
+        float[] out = new float[nRows];
+        // P(class 1) with binary:logistic
+        for (int i = 0; i &lt; nRows; i++) out[i] = p[i][0];
+        return out;
+    }
+    // model.saveModel("churn_xgb.json") writes a file Python's xgb.Booster can load, and vice versa:
+    // Booster model = XGBoost.loadModel("churn_xgb.json");
+}</code></pre>
+    </div>
+  </div>
   <details class="deep"><summary>What XGBoost optimizes: the regularized objective and the split gain</summary><div class="deep-body">
     <p>XGBoost adds an explicit complexity penalty to each tree \(f\): \( \Omega(f) = \gamma T + \tfrac{1}{2}\lambda\sum_{j=1}^{T} w_j^2 \), where \(T\) is the number of leaves and \( w_j \) the value predicted by leaf \(j\). It then approximates the loss around the current predictions with a second-order Taylor expansion, using for each example the first derivative \( g_i \) (gradient) and second derivative \( h_i \) (hessian) of the loss.</p>
     <p>With that approximation, the best value for a leaf and the quality of a whole tree have closed forms. Writing \( G_j = \sum g_i \) and \( H_j = \sum h_i \) over the examples in leaf \(j\):</p>

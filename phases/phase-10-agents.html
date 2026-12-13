@@ -62,7 +62,9 @@
     <div class="card"><h5><span class="ico">🛤️</span>Workflow</h5><p>Several LLM calls and tools orchestrated by <strong>your code</strong> along predefined paths (Phase 9's LangGraph example). Predictable, testable, cheaper.</p></div>
     <div class="card"><h5><span class="ico">🤖</span>Agent</h5><p>The <strong>model</strong> decides which tool to use next and when it's done, based on what it observes. Flexible enough for open-ended tasks, but less predictable and more expensive.</p></div>
   </div>
-  <pre data-lang="python" data-title="agent_loop.py (the essence)"><code>messages = [{"role": "user", "content": goal}]
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="agent_loop.py (the essence)"><code>messages = [{"role": "user", "content": goal}]
 while True:
     response = llm(messages, tools=TOOLS)          # model thinks and picks an action
     if response.stop_reason == "end_turn":
@@ -70,6 +72,89 @@ while True:
     results = [run_tool(call) for call in response.tool_calls]   # your code acts
     messages += [assistant(response), user(results)]              # observations go back in
     enforce_limits(steps=..., tokens=..., time=...) # always cap autonomy</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="AgentLoop.java (complete and runnable)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.core.JsonValue;
+import com.anthropic.models.messages.ContentBlock;
+import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.MessageParam;
+import com.anthropic.models.messages.StopReason;
+import com.anthropic.models.messages.Tool;
+import com.anthropic.models.messages.ToolResultBlockParam;
+import com.anthropic.models.messages.ToolUseBlock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/** The whole agent loop, without a framework: call, run the requested tools, repeat. */
+public class AgentLoop {
+    private static final int MAX_STEPS = 10;                 // always cap autonomy
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+
+    private static final Tool FIND_ORDER = Tool.builder()
+        .name("find_order")
+        .description("Look up one order by its number. Returns status, carrier and tracking id.")
+        .inputSchema(Tool.InputSchema.builder()
+            .properties(Tool.InputSchema.Properties.builder()
+                .putAdditionalProperty("order_id", JsonValue.from(Map.of("type", "string")))
+                .build())
+            .required(List.of("order_id"))
+            .build())
+        .build();
+
+    public String run(String goal) {
+        List&lt;MessageParam&gt; messages = new ArrayList&lt;&gt;(List.of(MessageParam.ofUser(goal)));
+        for (int step = 0; step &lt; MAX_STEPS; step++) {
+            // the model thinks and picks an action
+            Message response = client.messages().create(MessageCreateParams.builder()
+                .model("claude-opus-5-5")
+                .maxTokens(16000L)
+                .addTool(FIND_ORDER)
+                .messages(messages)
+                .build());
+            messages.add(response.toParam());
+
+            if (!response.stopReason().equals(Optional.of(StopReason.TOOL_USE))) {
+                // done: end_turn (or max_tokens, refusal)
+                return response.content().stream()
+                    .flatMap(b -&gt; b.text().stream())
+                    .map(t -&gt; t.text())
+                    .reduce("", String::concat);
+            }
+            // your code acts: run every requested tool, send all results back in one user turn
+            List&lt;ContentBlockParam&gt; results = new ArrayList&lt;&gt;();
+            for (ContentBlock block : response.content()) {
+                block.toolUse().ifPresent(call -&gt; results.add(ContentBlockParam.ofToolResult(execute(call))));
+            }
+            messages.add(MessageParam.ofUserOfContentBlockParams(results));
+        }
+        throw new IllegalStateException("Step budget exhausted: escalate to a human");
+    }
+
+    private ToolResultBlockParam execute(ToolUseBlock call) {
+        ToolResultBlockParam.Builder result = ToolResultBlockParam.builder().toolUseId(call.id());
+        try {
+            Map&lt;?, ?&gt; input = call._input().convert(Map.class);
+            return switch (call.name()) {
+                case "find_order" -&gt; result.content(orders.find((String) input.get("order_id"))).build();
+                default -&gt; result.content("Unknown tool " + call.name()).isError(true).build();
+            };
+        } catch (RuntimeException e) {
+            // errors go back to the model as observations
+            return result.content("Error: " + e.getMessage()).isError(true).build();
+        }
+    }
+
+    interface OrderLookup { String find(String orderId); }
+    private final OrderLookup orders = id -&gt; "{\"order_id\":\"" + id + "\",\"status\":\"shipped\",\"carrier\":\"DHL\"}";
+}</code></pre>
+    </div>
+  </div>
   <p>That's it: the same tool-calling loop as Phase 9, with the model choosing how many iterations to run. Everything else in this phase is about making that loop <strong>reliable, efficient and safe</strong>.</p>
 
   <h4>An agent, stated precisely</h4>
@@ -366,7 +451,9 @@ def write_with_review(task: str, max_rounds: int = 3) -> str:
 
   <h4>Context management features in the API</h4>
   <p>Context editing can be implemented in your harness, and some APIs provide it built in. On the Claude API, a beta feature clears old tool results automatically before the model sees the conversation:</p>
-  <pre data-lang="python" data-title="context_editing.py"><code>response = client.beta.messages.create(
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="context_editing.py"><code>response = client.beta.messages.create(
     model="claude-opus-5-5",
     max_tokens=16000,
     betas=["context-management-2025-06-27"],
@@ -374,6 +461,22 @@ def write_with_review(task: str, max_rounds: int = 3) -> str:
     tools=TOOLS,
     messages=messages,
 )</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="context editing (Java)"><code>// beta namespace: com.anthropic.models.beta.messages.*
+BetaMessage response = client.beta().messages().create(MessageCreateParams.builder()
+    .model("claude-opus-5-5")
+    .maxTokens(16000L)
+    .addBeta("context-management-2025-06-27")
+    .contextManagement(BetaContextManagementConfig.builder()
+        // clear stale tool results
+        .addEdit(BetaClearToolUses20250919Edit.builder().build())
+        .build())
+    .tools(tools)
+    .messages(messages)
+    .build());</code></pre>
+    </div>
+  </div>
   <p>A separate beta, <strong>compaction</strong>, summarizes earlier context on the server when a conversation grows past a threshold; your code must send back the compaction blocks it returns, so the summary replaces the old history. And the <strong>memory tool</strong> gives the model a file-like store it can read and write across sessions, with you choosing where that storage lives.</p>
 
   <h4>Long-running tasks across many context windows</h4>
@@ -524,7 +627,9 @@ class McpConfig {
 
   <h4>Using a remote MCP server from the Claude API</h4>
   <p>Hosts don't have to run MCP clients themselves. The Claude API can connect to a remote MCP server on your behalf (a beta connector): you declare the server and expose its tools, and tool calls happen during the request without a client loop in your code.</p>
-  <pre data-lang="python" data-title="mcp_connector.py"><code>response = client.beta.messages.create(
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="mcp_connector.py"><code>response = client.beta.messages.create(
     model="claude-opus-5-5",
     max_tokens=16000,
     betas=["mcp-client-2025-11-20"],
@@ -532,6 +637,46 @@ class McpConfig {
     tools=[{"type": "mcp_toolset", "mcp_server_name": "orders"}],     # expose that server's tools
     messages=[{"role": "user", "content": "Where is order 4812?"}],
 )</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="McpConnector.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.beta.messages.BetaClearToolUses20250919Edit;
+import com.anthropic.models.beta.messages.BetaContextManagementConfig;
+import com.anthropic.models.beta.messages.BetaMcpToolset;
+import com.anthropic.models.beta.messages.BetaMessage;
+import com.anthropic.models.beta.messages.BetaRequestMcpServerUrlDefinition;
+import com.anthropic.models.beta.messages.MessageCreateParams;
+
+public class McpConnector {
+    public static void main(String[] args) {
+        AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+        BetaMessage response = client.beta().messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .addBeta("mcp-client-2025-11-20")
+            .addMcpServer(BetaRequestMcpServerUrlDefinition.builder()
+                .name("orders")
+                .url("https://orders.example.com/mcp")
+                .build())
+            // expose that server's tools
+            .addTool(BetaMcpToolset.builder().mcpServerName("orders").build())
+            .addUserMessage("Where is order 4812?")
+            .build());
+        response.content().forEach(b -&gt; b.text().ifPresent(t -&gt; System.out.println(t.text())));
+    }
+
+    /** Context editing: let the API clear stale tool results from a long agent run. */
+    static MessageCreateParams.Builder withContextEditing(MessageCreateParams.Builder params) {
+        return params
+            .addBeta("context-management-2025-06-27")
+            .contextManagement(BetaContextManagementConfig.builder()
+                .addEdit(BetaClearToolUses20250919Edit.builder().build())
+                .build());
+    }
+}</code></pre>
+    </div>
+  </div>
   <p>The server must be reachable from the provider's infrastructure, so this suits public or internet-facing MCP services. Internal servers behind your firewall are used through an MCP client inside your own application instead.</p>
   <div class="callout danger"><span class="callout-title">MCP security</span><p>An MCP server runs with whatever access you give it, and its tool descriptions and outputs flow straight into the model's context. Only install servers from trusted sources; review their permissions; prefer read-only scopes; watch for <strong>tool poisoning</strong> (malicious instructions hidden in tool descriptions) and prompt injection in returned content; and require approval for destructive tools (Phase 12).</p></div>
 

@@ -485,22 +485,40 @@
   /* ------------------------------------------------------------------
      11. Tabs
      ------------------------------------------------------------------ */
+  // Tab groups marked data-sync="lang" (Python / Java code pairs) share one site-wide choice.
+  var LANG_KEY = "og.lang";
   function initTabs() {
+    var synced = [];
     $$(".tabs").forEach(function (tabs) {
       var panels = $$(":scope > .tab-panel", tabs);
       var list = el("div", { class: "tab-list", role: "tablist" });
+      var btns = [];
+      function show(p) {
+        btns.forEach(function (x, k) { x.classList.toggle("is-active", panels[k] === p); x.setAttribute("aria-selected", String(panels[k] === p)); });
+        panels.forEach(function (x) { x.hidden = x !== p; });
+      }
       panels.forEach(function (p, i) {
         var b = el("button", { class: "tab-btn" + (i === 0 ? " is-active" : ""), type: "button", role: "tab" }, p.getAttribute("data-tab"));
         p.hidden = i !== 0;
         b.addEventListener("click", function () {
-          $$(".tab-btn", list).forEach(function (x) { x.classList.remove("is-active"); });
-          b.classList.add("is-active");
-          panels.forEach(function (x) { x.hidden = x !== p; });
+          if (tabs.getAttribute("data-sync") === "lang") {
+            var label = p.getAttribute("data-tab"), top = b.getBoundingClientRect().top;
+            store.set(LANG_KEY, label);
+            synced.forEach(function (s) { s(label); });
+            window.scrollBy(0, b.getBoundingClientRect().top - top);   // keep the clicked tab under the pointer
+          } else show(p);
           window.dispatchEvent(new Event("resize"));
         });
+        btns.push(b);
         list.appendChild(b);
       });
       tabs.insertBefore(list, tabs.firstChild);
+      if (tabs.getAttribute("data-sync") === "lang") {
+        var apply = function (label) { var m = panels.filter(function (x) { return x.getAttribute("data-tab") === label; })[0]; if (m) show(m); };
+        synced.push(apply);
+        var pref = store.get(LANG_KEY, null);
+        if (pref) apply(pref);
+      }
     });
   }
 

@@ -444,7 +444,9 @@ def answer(question: str) -> str:
       <tr><td>Prompt and completion text (redacted, access-controlled, with retention limits)</td><td>Error analysis and evaluation sets; the most sensitive field, handle per Phase 12</td></tr>
     </tbody>
   </table></div>
-  <pre data-lang="python" data-title="otel_manual.py — instrumenting a call with OpenTelemetry"><code>from opentelemetry import trace
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="otel_manual.py — instrumenting a call with OpenTelemetry"><code>from opentelemetry import trace
 
 tracer = trace.get_tracer("support-bot")
 
@@ -460,6 +462,51 @@ def answer(question: str, tenant: str) -> str:
         span.set_attribute("gen_ai.usage.output_tokens", response.usage.output_tokens)
         span.set_attribute("app.stop_reason", response.stop_reason)
         return next(b.text for b in response.content if b.type == "text")</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="TracedAssistant.java (OpenTelemetry API)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
+import java.util.stream.Collectors;
+
+public class TracedAssistant {
+    private final Tracer tracer = GlobalOpenTelemetry.getTracer("support-bot");
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+
+    public String answer(String question, String tenant) {
+        Span span = tracer.spanBuilder("chat claude-opus-5-5").startSpan();
+        try (Scope scope = span.makeCurrent()) {
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", "claude-opus-5-5");
+            // your own attributes, too
+            span.setAttribute("app.tenant", tenant);
+            Message response = client.messages().create(MessageCreateParams.builder()
+                .model("claude-opus-5-5")
+                .maxTokens(16000L)
+                .addUserMessage(question)
+                .build());
+            span.setAttribute("gen_ai.usage.input_tokens", response.usage().inputTokens());
+            span.setAttribute("gen_ai.usage.output_tokens", response.usage().outputTokens());
+            span.setAttribute("app.stop_reason", response.stopReason().map(Object::toString).orElse("none"));
+            return response.content().stream().flatMap(b -&gt; b.text().stream())
+                .map(t -&gt; t.text()).collect(Collectors.joining());
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+    // anthropic-java 3.x also emits its own gen_ai spans (a beta feature, on by default when a
+    // tracer provider is registered); because the call runs inside makeCurrent(), they nest under this span.
+}</code></pre>
+    </div>
+  </div>
   <p>In practice, auto-instrumentation (Datadog, OpenLLMetry, OpenInference, framework integrations) records most of this for you; manual spans are for your own steps and attributes. Because the spans join your existing distributed traces, an LLM call shows up in the same waterfall as the REST call, database query and Kafka message around it.</p>
 
   <div class="worked"><div class="w-head">Why the average hides the problem</div><div class="w-body">

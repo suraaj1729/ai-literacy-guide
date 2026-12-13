@@ -471,7 +471,9 @@ LIMIT 10;</code></pre>
   </div>
 
   <h3 id="augment">The augmented prompt</h3>
-  <pre data-lang="python" data-title="rag_minimal.py"><code>import anthropic
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="rag_minimal.py"><code>import anthropic
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
@@ -497,11 +499,95 @@ def answer(question: str) -> str:
         messages=[{"role": "user", "content": f"&lt;sources&gt;\n{context}\n&lt;/sources&gt;\n\nQuestion: {question}"}],
     )
     return "".join(b.text for b in response.content if b.type == "text")</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="RagMinimal.java (LangChain4j in-process embeddings + anthropic-java)"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.model.embedding.EmbeddingModel;
+import dev.langchain4j.model.embedding.onnx.allminilml6v2.AllMiniLmL6V2EmbeddingModel;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+public class RagMinimal {
+    public record Chunk(String title, String text) {}
+
+    // the same all-MiniLM-L6-v2 model, running in-process through ONNX Runtime
+    private final EmbeddingModel embedder = new AllMiniLmL6V2EmbeddingModel();
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+    private final List&lt;Chunk&gt; chunks;
+    private final float[][] chunkVecs;
+
+    public RagMinimal(List&lt;Chunk&gt; chunks) {                  // your chunked documents
+        this.chunks = chunks;
+        this.chunkVecs = embedder.embedAll(chunks.stream().map(c -&gt; TextSegment.from(c.text())).toList())
+            .content().stream().map(RagMinimal::unit).toArray(float[][]::new);
+    }
+
+    public List&lt;Chunk&gt; retrieve(String question, int k) {
+        float[] q = unit(embedder.embed(question).content());
+        double[] scores = IntStream.range(0, chunks.size())
+            // cosine (vectors are normalized)
+            .mapToDouble(i -&gt; dot(chunkVecs[i], q)).toArray();
+        return IntStream.range(0, chunks.size()).boxed()
+            .sorted(Comparator.comparingDouble(i -&gt; -scores[i]))
+            // top-k (use a vector DB at scale)
+            .limit(k).map(chunks::get).toList();
+    }
+
+    public String answer(String question) {
+        List&lt;Chunk&gt; docs = retrieve(question, 4);
+        String context = IntStream.range(0, docs.size())
+            .mapToObj(i -&gt; "&lt;source id=\"" + (i + 1) + "\" title=\"" + docs.get(i).title() + "\"&gt;\n"
+                + docs.get(i).text() + "\n&lt;/source&gt;")
+            .collect(Collectors.joining("\n\n"));
+        Message response = client.messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .system("Answer using ONLY the provided sources. Cite sources like [1]. "
+                + "If the sources don't contain the answer, say you don't know.")
+            .addUserMessage("&lt;sources&gt;\n" + context + "\n&lt;/sources&gt;\n\nQuestion: " + question)
+            .build());
+        return response.content().stream().flatMap(b -&gt; b.text().stream())
+            .map(t -&gt; t.text()).collect(Collectors.joining());
+    }
+
+    static float[] unit(Embedding e) {                      // scale to length 1
+        e.normalize();
+        return e.vector();
+    }
+
+    static double dot(float[] a, float[] b) {
+        double s = 0;
+        for (int i = 0; i &lt; a.length; i++) s += a[i] * b[i];
+        return s;
+    }
+
+    // retrieval runs offline: no API key needed
+    public static void main(String[] args) {
+        RagMinimal rag = new RagMinimal(List.of(
+            new Chunk("Expenses", "Travel expenses above 500 euros need approval from a director."),
+            new Chunk("Leave", "Employees get 25 days of paid annual leave, plus public holidays."),
+            new Chunk("Security", "Laptops must use full-disk encryption and lock after 5 minutes."),
+            new Chunk("Remote work", "Staff may work remotely up to three days a week.")));
+        rag.retrieve("How many vacation days do I get?", 2).forEach(c -&gt; System.out.println(c.title()));
+    }
+}</code></pre>
+    </div>
+  </div>
+  <div class="callout java"><span class="callout-title">The Java stack for this</span><p>The Java tab uses LangChain4j's <code>langchain4j-embeddings-all-minilm-l6-v2</code> artifact, which bundles the same embedding model as the Python version and runs it in-process on ONNX Runtime, so retrieval works without a network call or an embedding API. At scale you would replace the in-memory array with pgvector, either through Spring AI's <code>VectorStore</code> (Phase 9 and Capstone 2) or LangChain4j's <code>PgVectorEmbeddingStore</code>. The re-ranking and agentic patterns below translate the same way: a cross-encoder is a LangChain4j <code>ScoringModel</code>, and search-as-a-tool is the agent loop shown in Java in Phase 10.</p></div>
   <div class="callout tip"><span class="callout-title">Three prompt rules that make RAG trustworthy</span><p>(1) <b>Delimit</b> each source clearly and give it an ID; (2) instruct the model to <b>answer only from the sources and cite them</b>; (3) explicitly <b>allow "I don't know"</b> when the sources are insufficient. Show citations in the UI so users can verify. Some APIs also offer built-in citation features for documents.</p></div>
 
   <h4>Built-in citations</h4>
   <p>Instead of asking the model to write "[1]" and hoping it cites accurately, the Claude API can return citations natively. Pass each retrieved chunk as a <code>document</code> content block with citations enabled; the answer comes back as text blocks, and those that are supported by a source carry a <code>citations</code> list pointing at the exact text they rely on.</p>
-  <pre data-lang="python" data-title="rag_citations.py"><code>def answer_with_citations(question: str):
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="rag_citations.py"><code>def answer_with_citations(question: str):
     docs = retrieve(question)
     content = [
         {"type": "document",
@@ -521,6 +607,54 @@ def answer(question: str) -> str:
             print(block.text, end="")
             for c in (block.citations or []):            # supported spans point at their sources
                 print(f'  [{docs[c.document_index].title}: "{c.cited_text[:60]}..."]', end="")</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="RagCitations.java"><code>import com.anthropic.client.AnthropicClient;
+import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.models.messages.CitationsConfigParam;
+import com.anthropic.models.messages.ContentBlock;
+import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.DocumentBlockParam;
+import com.anthropic.models.messages.Message;
+import com.anthropic.models.messages.MessageCreateParams;
+import com.anthropic.models.messages.PlainTextSource;
+import com.anthropic.models.messages.TextBlockParam;
+import java.util.ArrayList;
+import java.util.List;
+
+public class RagCitations {
+    private final AnthropicClient client = AnthropicOkHttpClient.fromEnv();
+
+    public void answerWithCitations(String question, List&lt;RagMinimal.Chunk&gt; docs) {
+        List&lt;ContentBlockParam&gt; content = new ArrayList&lt;&gt;();
+        for (RagMinimal.Chunk d : docs) {
+            content.add(ContentBlockParam.ofDocument(DocumentBlockParam.builder()
+                .source(PlainTextSource.builder().data(d.text()).build())
+                .title(d.title())
+                .citations(CitationsConfigParam.builder().enabled(true).build())
+                .build()));
+        }
+        content.add(ContentBlockParam.ofText(TextBlockParam.builder().text(question).build()));
+
+        Message response = client.messages().create(MessageCreateParams.builder()
+            .model("claude-opus-5-5")
+            .maxTokens(16000L)
+            .system("Answer from the provided documents. If they don't contain the answer, say so.")
+            .addUserMessageOfContentBlockParams(content)
+            .build());
+
+        for (ContentBlock block : response.content()) {
+            block.text().ifPresent(text -&gt; {
+                System.out.print(text.text());
+                // supported spans point at their sources
+                text.citations().orElse(List.of()).forEach(c -&gt; c.charLocation().ifPresent(loc -&gt;
+                    System.out.printf("  [%s: \"%.60s...\"]", docs.get((int) loc.documentIndex()).title(), loc.citedText())));
+            });
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
 
   <h4>How much context, and in what order?</h4>
   <p>More chunks raise the chance that the answer is somewhere in the context (recall) but add noise and cost, and models make less reliable use of information buried in the middle of long contexts. Start around 3–8 chunks after re-ranking, then tune with evals. Put the most relevant chunks first, keep each chunk's title and source attached, and put the question last (Phase 7). When two chunks contradict each other (an old and a new version of a policy), include their dates and tell the model how to resolve conflicts, or better, exclude superseded documents at ingestion.</p>
