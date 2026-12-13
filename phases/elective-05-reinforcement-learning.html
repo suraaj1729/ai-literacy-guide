@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 5 · Reinforcement Learning — The One Guide</title>
+<meta name="description" content="Markov decision processes and the Bellman equations, value iteration, TD learning, Q-learning and SARSA, deep Q-networks, policy gradients and PPO, and reinforcement learning in production: bandits, Thompson sampling, off-policy evaluation and reward hacking.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="19">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 5 · Book VI · The Grey Havens</span>
+      <h1>Reinforcement <span class="accent">Learning</span></h1>
+      <p class="lede">Supervised learning is told the right answer for every example. Reinforcement learning is told only how well it did, often much later, and the data it learns from depends on its own choices. That makes it the natural tool for sequential decisions: playing a game, controlling a robot, choosing which offer to show, and, as Phase 6 showed, turning a pre-trained language model into a helpful assistant. You will learn <strong>the mathematics of sequential decisions</strong>, the algorithms that learn from trial and error, the deep RL methods behind game-playing agents and LLM post-training, and <strong>the parts of RL that actually run in production</strong>: bandits and off-policy evaluation.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~2.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 0, 3, 6</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Formulate a decision problem as a Markov decision process, and compute returns and values with a discount factor</li>
+      <li>Write the Bellman equations and solve a small known MDP with value iteration</li>
+      <li>Explain Monte Carlo and temporal-difference learning, and why Q-learning and SARSA learn different behaviour from the same experience</li>
+      <li>Explain how DQN stabilizes learning, derive the policy-gradient estimator, and read PPO's clipped objective</li>
+      <li>Choose between an A/B test and a bandit, implement Thompson sampling in Python or Java, and estimate a new policy's value from logged data</li>
+      <li>Recognize reward hacking, and tell when RL is the wrong tool</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="mdp">
+  <div class="section-head">
+    <span class="section-num">E5.1</span>
+    <div><h2>Markov Decision Processes</h2><p>The language of sequential decisions: states, rewards, values and the Bellman equations.</p></div>
+  </div>
+
+  <p class="lead-p">Every RL method in this elective, from a five-line bandit to the training loop of a reasoning model, is a way of solving the same mathematical object: a <strong>Markov decision process</strong>. Learn its vocabulary and its one central equation, and the algorithms become variations on a theme.</p>
+
+  <h3 id="loop">The agent–environment loop</h3>
+  <p>At each time step \( t \) the <strong>agent</strong> observes the <strong>state</strong> \( S_t \), chooses an <strong>action</strong> \( A_t \), and the <strong>environment</strong> responds with a <strong>reward</strong> \( R_{t+1} \) and a new state \( S_{t+1} \). The sequence \( S_0, A_0, R_1, S_1, A_1, R_2, \dots \) is a <strong>trajectory</strong>; if it ends (a game is won, a robot falls over), each run is an <strong>episode</strong>.</p>
+  <p>Three things make this harder than supervised learning:</p>
+  <ul>
+    <li><strong>Delayed credit.</strong> A chess move that wins the game may have been played forty moves earlier. Which of the forty moves deserves the credit?</li>
+    <li><strong>The agent collects its own data.</strong> If it never tries an action, it never learns what that action does. Data is not independent and identically distributed: it depends on the current policy, which keeps changing.</li>
+    <li><strong>No correct answer, only a score.</strong> The reward says how good the outcome was, not what the best action would have been.</li>
+  </ul>
+
+  <div class="defn"><span class="defn-term">Markov decision process (MDP)</span><p>A tuple \( (\mathcal{S}, \mathcal{A}, p, \gamma) \): a set of states, a set of actions, transition dynamics \( p(s', r \mid s, a) \) giving the probability of landing in \( s' \) with reward \( r \) after taking \( a \) in \( s \), and a discount factor \( \gamma \in [0, 1] \). The <strong>Markov property</strong> says the next state and reward depend only on the current state and action, not on how you got there.</p></div>
+
+  <div class="callout java"><span class="callout-title">Coming from event-driven systems</span><p>An MDP is a state machine whose transitions are probabilistic and emit a reward. The Markov property is the same discipline as a stream processor that keeps everything it needs in its state store: if the right decision depends on history, put that history into the state. DQN feeds the last four video frames as its state for exactly this reason: one frame shows where the ball is, but not which way it is moving.</p></div>
+
+  <h3 id="return">Return and discounting</h3>
+  <p>The agent's goal is not the next reward but the total reward from now on, the <strong>return</strong>. Future rewards are discounted by \( \gamma \) per step:</p>
+  <div class="eq"><span class="eq-label">Discounted return</span>
+    $$G_t = R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \cdots = \sum_{k=0}^{\infty} \gamma^k R_{t+k+1} = R_{t+1} + \gamma\, G_{t+1}$$
+    <dl class="eq-legend">
+      <dt>\( \gamma \)</dt><dd>discount factor: 0 cares only about the next reward, close to 1 is far-sighted</dd>
+      <dt>\( R_{t+1} \)</dt><dd>reward received after the action at time \( t \)</dd>
+    </dl>
+    <p class="eq-plain">The recursive form on the right is the seed of everything that follows: the return from now is the next reward plus the discounted return from the next step. A useful rule of thumb is that \( \gamma \) gives an effective horizon of about \( 1/(1-\gamma) \) steps: 10 steps at 0.9, 100 at 0.99.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Computing a return</div><div class="w-body">
+    <p>An episode yields rewards 1, 0, 0, 10. What is \( G_0 \) with \( \gamma = 0.9 \), and with \( \gamma = 0.5 \)?</p>
+    <ol class="w-steps">
+      <li><strong>\( \gamma = 0.9 \):</strong> \( 1 + 0.9 \cdot 0 + 0.81 \cdot 0 + 0.729 \cdot 10 = 8.29 \).</li>
+      <li><strong>\( \gamma = 0.5 \):</strong> \( 1 + 0 + 0 + 0.125 \cdot 10 = 2.25 \).</li>
+    </ol>
+    <div class="answer">The large reward three steps away dominates at 0.9 but is worth barely more than the immediate reward at 0.5. The discount is not just accounting: it changes which behaviour is optimal.</div>
+  </div></div>
+
+  <h3 id="values">Policies and value functions</h3>
+  <p>A <strong>policy</strong> \( \pi(a \mid s) \) gives the probability of each action in each state. Its quality is measured by two <strong>value functions</strong>:</p>
+  <div class="eq"><span class="eq-label">State value and action value</span>
+    $$V^\pi(s) = \mathbb{E}_\pi\left[G_t \mid S_t = s\right], \qquad Q^\pi(s, a) = \mathbb{E}_\pi\left[G_t \mid S_t = s, A_t = a\right]$$
+    <p class="eq-plain">\( V^\pi(s) \) is how good it is to be in \( s \) and then follow \( \pi \). \( Q^\pi(s, a) \) is how good it is to take \( a \) first and then follow \( \pi \). If you know \( Q \), choosing well is easy: pick the action with the highest value.</p>
+  </div>
+  <p>Combine the recursive return with the definition of value and you get the <strong>Bellman expectation equation</strong>, a consistency condition every value function must satisfy:</p>
+  <div class="eq"><span class="eq-label">Bellman expectation equation</span>
+    $$V^\pi(s) = \sum_a \pi(a \mid s) \sum_{s', r} p(s', r \mid s, a)\,\big[r + \gamma\, V^\pi(s')\big]$$
+    <p class="eq-plain">The value of a state is the expected immediate reward plus the discounted value of wherever you land, averaged over your own action choices and the environment's randomness.</p>
+  </div>
+  <p>The <strong>optimal</strong> value functions \( V^* \) and \( Q^* \) are the best achievable by any policy. They satisfy the <strong>Bellman optimality equations</strong>, where the average over the policy becomes a maximum:</p>
+  <div class="eq"><span class="eq-label">Bellman optimality equations</span>
+    $$V^*(s) = \max_a \sum_{s', r} p(s', r \mid s, a)\big[r + \gamma V^*(s')\big], \qquad Q^*(s, a) = \sum_{s', r} p(s', r \mid s, a)\Big[r + \gamma \max_{a'} Q^*(s', a')\Big]$$
+    <p class="eq-plain">Once you have \( Q^* \), the optimal policy is simply \( \pi^*(s) = \arg\max_a Q^*(s, a) \): act greedily with respect to the optimal values.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One Bellman backup by hand</div><div class="w-body">
+    <p>In a grid, the action <em>right</em> moves right with probability 0.8 into a cell with value 5; with probability 0.1 it slips up into a cell with value 2; with probability 0.1 it slips down into a wall and stays in the current cell, whose value is 3. Every move costs −1, and \( \gamma = 0.9 \). What is \( Q(s, \text{right}) \)?</p>
+    <ol class="w-steps">
+      <li><strong>Each outcome:</strong> right: \( -1 + 0.9 \cdot 5 = 3.5 \); up: \( -1 + 0.9 \cdot 2 = 0.8 \); stay: \( -1 + 0.9 \cdot 3 = 1.7 \).</li>
+      <li><strong>Weight by probability:</strong> \( 0.8 \cdot 3.5 + 0.1 \cdot 0.8 + 0.1 \cdot 1.7 = 2.8 + 0.08 + 0.17 = 3.05 \).</li>
+    </ol>
+    <div class="answer">\( Q(s, \text{right}) = 3.05 \). Doing the same for every action and taking the maximum gives the new \( V(s) \): that is one step of value iteration for one cell.</div>
+  </div></div>
+
+  <h3 id="vi">Solving a known MDP: value iteration</h3>
+  <p>If you know \( p \), you can solve the MDP without ever acting in it. This is <strong>planning</strong>, or dynamic programming. <strong>Value iteration</strong> turns the optimality equation into an update rule:</p>
+  <ol>
+    <li>Start with \( V(s) = 0 \) for every state.</li>
+    <li>In each <strong>sweep</strong>, replace every \( V(s) \) with \( \max_a \sum p(s', r \mid s, a)[r + \gamma V(s')] \), using the old values on the right-hand side.</li>
+    <li>Stop when the largest change in a sweep is tiny. Read off the greedy policy.</li>
+  </ol>
+  <p>It always converges when \( \gamma &lt; 1 \): each sweep shrinks the distance to \( V^* \) by at least a factor \( \gamma \) (the backup is a <em>contraction</em>). <strong>Policy iteration</strong> alternates two steps instead: evaluate the current policy exactly, then make it greedy with respect to those values. It usually needs only a handful of iterations, each more expensive.</p>
+
+  <div class="worked"><div class="w-head">Value iteration on a three-state chain</div><div class="w-body">
+    <p>States A, B and a goal C. From A, <em>right</em> moves to B and <em>left</em> stays in A; both cost −1. From B, <em>right</em> enters C for +10 (the episode ends) and <em>left</em> returns to A for −1. \( \gamma = 0.9 \).</p>
+    <ol class="w-steps">
+      <li><strong>Sweep 1</strong> (old values all 0): \( V(A) = \max(-1 + 0.9 \cdot 0,\; -1 + 0.9 \cdot 0) = -1 \); \( V(B) = \max(10,\; -1 + 0) = 10 \).</li>
+      <li><strong>Sweep 2:</strong> \( V(A) = \max(-1 + 0.9 \cdot 10,\; -1 + 0.9 \cdot (-1)) = 8 \); \( V(B) = \max(10,\; -1 + 0.9 \cdot (-1)) = 10 \).</li>
+      <li><strong>Sweep 3:</strong> \( V(A) = \max(-1 + 9,\; -1 + 7.2) = 8 \); \( V(B) = 10 \). Nothing changed: converged.</li>
+    </ol>
+    <div class="answer">\( V^*(A) = 8 \), \( V^*(B) = 10 \); the policy is <em>right</em> everywhere. Notice how the goal's value travelled backwards one state per sweep. In a large world, the number of sweeps grows with the distance from the reward.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗺️</span><h4>Value Iteration Gridworld: watch values flow from the goal</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-grid"></div>
+  </div>
+
+  <p>Things to try in the demo. Set slip to 0: the greedy path is the shortest route, 8 moves, with two moves where a sideways slip would drop it into a pit (which cannot happen at slip 0). At the default slip of 0.2 it takes a 10-move detour through the top-left that avoids one of those two risky moves. Raise the slip to 0.3 or more and something stranger happens: in the cell between the wall and a pit, the best action is to walk into the wall. Every real move from there risks a slip into a pit, while bumping the wall can only slip it sideways to safety, so the agent waits for a lucky slip. Finally, make the living reward −4 or lower: moving is now so expensive that, from the start, the nearest pit (4 moves away) beats the goal. The reward function, not the algorithm, decided what "good" means.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise E5.1</span>
+    <ol>
+      <li>What effective horizon does \( \gamma = 0.95 \) give?</li>
+      <li>Every move costs −1, there is no other reward, \( \gamma = 1 \), and the goal is four moves away along a deterministic shortest path. What is \( V^* \) of the start?</li>
+      <li>A cart-pole controller observes only the cart's position and the pole's angle. Why is this not a Markov state, and how would you fix it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 1/(1 - 0.95) = 20 \) steps.</p>
+      <p><b>2.</b> \( -4 \): four moves at −1 each, no discounting.</p>
+      <p><b>3.</b> Position and angle do not say whether the pole is falling or rising. Add the velocities (cart velocity and angular velocity), or stack the last two observations so the agent can infer them.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Markov decision processes">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does the Markov property require?</div>
+      <div class="q-opts"><button class="q-opt">Rewards are always positive</button><button class="q-opt">The policy is deterministic</button><button class="q-opt">The next state and reward depend only on the current state and action</button><button class="q-opt">Every episode has the same length</button></div>
+      <div class="q-explain"><b>Only the present matters.</b> If history matters, the state is incomplete: put the relevant history into it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">How do the Bellman optimality equation and the expectation equation differ?</div>
+      <div class="q-opts"><button class="q-opt">The optimality equation takes a maximum over actions where the expectation equation averages over the policy</button><button class="q-opt">The optimality equation has no discount</button><button class="q-opt">The expectation equation ignores the transition probabilities</button><button class="q-opt">They are the same equation</button></div>
+      <div class="q-explain"><b>Max versus average.</b> The expectation equation scores a given policy; the optimality equation scores the best one.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does value iteration need that the rest of this elective's methods do not?</div>
+      <div class="q-opts"><button class="q-opt">A neural network</button><button class="q-opt">A discount of exactly 1</button><button class="q-opt">A deterministic environment</button><button class="q-opt">The transition probabilities and rewards, that is, a model of the environment</button></div>
+      <div class="q-explain"><b>A model.</b> Dynamic programming plans with known dynamics; model-free RL learns from sampled experience instead.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="tabular">
+  <div class="section-head">
+    <span class="section-num">E5.2</span>
+    <div><h2>Learning from Experience</h2><p>Monte Carlo, temporal-difference learning, Q-learning and SARSA: learning values without a model.</p></div>
+  </div>
+
+  <p class="lead-p">Value iteration needs \( p(s', r \mid s, a) \). Real environments rarely hand you their transition probabilities: you can only act and observe what happens. <strong>Model-free</strong> methods replace the expectation over \( p \) with samples from experience.</p>
+
+  <h3 id="mc-td">Monte Carlo and temporal-difference learning</h3>
+  <p><strong>Monte Carlo</strong> (MC) methods wait until an episode ends, compute the actual return \( G_t \) from each visited state, and nudge the estimate towards it. <strong>Temporal-difference</strong> (TD) methods update after every step, using the current estimate of the next state's value in place of the rest of the return. Using your own estimate as part of the target is called <strong>bootstrapping</strong>.</p>
+  <div class="eq"><span class="eq-label">Monte Carlo and TD(0) updates</span>
+    $$\text{MC:}\;\; V(S_t) \leftarrow V(S_t) + \alpha\big[G_t - V(S_t)\big] \qquad \text{TD(0):}\;\; V(S_t) \leftarrow V(S_t) + \alpha\big[\underbrace{R_{t+1} + \gamma V(S_{t+1})}_{\text{TD target}} - V(S_t)\big]$$
+    <dl class="eq-legend">
+      <dt>\( \alpha \)</dt><dd>step size (learning rate)</dd>
+      <dt>\( \delta_t = R_{t+1} + \gamma V(S_{t+1}) - V(S_t) \)</dt><dd>the <strong>TD error</strong>: how much better or worse this step went than expected</dd>
+    </dl>
+    <p class="eq-plain">MC targets are unbiased but noisy, because a whole episode of random events goes into each return, and they need episodes to end. TD targets are biased while the estimates are wrong, but much less noisy, and they learn during the episode. Methods in between use <em>n</em>-step returns, or TD(λ), which blends all of them.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One TD(0) update</div><div class="w-body">
+    <p>\( V(s) = 2 \). The agent takes a step, receives \( r = 1 \), and lands in \( s' \) with \( V(s') = 4 \). With \( \gamma = 0.9 \) and \( \alpha = 0.1 \), what is the new \( V(s) \)?</p>
+    <ol class="w-steps">
+      <li><strong>TD target:</strong> \( 1 + 0.9 \cdot 4 = 4.6 \).</li>
+      <li><strong>TD error:</strong> \( \delta = 4.6 - 2 = 2.6 \): this step went much better than \( V(s) \) predicted.</li>
+      <li><strong>Update:</strong> \( 2 + 0.1 \cdot 2.6 = 2.26 \).</li>
+    </ol>
+    <div class="answer">\( V(s) = 2.26 \). The TD error is also a learning signal in the brain: dopamine neurons fire in a pattern that closely matches \( \delta \), one of the most striking links between machine learning and neuroscience (Schultz, Dayan and Montague, 1997).</div>
+  </div></div>
+
+  <h3 id="explore">Exploration</h3>
+  <p>A learner that always picks the action it currently thinks is best may never discover a better one. The simplest fix is <strong>ε-greedy</strong>: with probability ε pick a random action, otherwise the greedy one. Common refinements are decaying ε over time, and <em>optimistic initial values</em> (start every \( Q \) high, so untried actions look attractive until tried). Section E5.4 shows smarter strategies for the one-step case.</p>
+
+  <h3 id="q-sarsa">Q-learning and SARSA</h3>
+  <p>To choose actions without a model you need action values \( Q(s, a) \), not just \( V(s) \). The two classic TD control methods differ in one term:</p>
+  <div class="eq"><span class="eq-label">SARSA and Q-learning</span>
+    $$\text{SARSA:}\;\; Q(S, A) \leftarrow Q(S, A) + \alpha\big[R + \gamma\, Q(S', A') - Q(S, A)\big]$$
+    $$\text{Q-learning:}\;\; Q(S, A) \leftarrow Q(S, A) + \alpha\big[R + \gamma \max_{a} Q(S', a) - Q(S, A)\big]$$
+    <p class="eq-plain">SARSA (named after the tuple \( S, A, R, S', A' \)) uses the action \( A' \) the agent will actually take next, exploration included. Q-learning uses the best action in \( S' \), whatever the agent actually does next.</p>
+  </div>
+  <div class="defn"><span class="defn-term">On-policy and off-policy</span><p>An <strong>on-policy</strong> method (SARSA) learns the value of the policy it is following, exploration and all. An <strong>off-policy</strong> method (Q-learning) learns the value of a different <em>target</em> policy (here, the greedy one) from data generated by a <em>behaviour</em> policy. Off-policy learning is what lets you learn from old logs, from demonstrations, or from a replay buffer.</p></div>
+
+  <div class="worked"><div class="w-head">Same transition, two updates</div><div class="w-body">
+    <p>\( Q(s, a) = 0.5 \). The agent receives \( r = -1 \) and lands in \( s' \), where \( Q(s', \text{up}) = 2.0 \) and \( Q(s', \text{right}) = 1.0 \). Its ε-greedy policy happens to explore and picks <em>right</em> next. With \( \alpha = 0.5 \) and \( \gamma = 1 \):</p>
+    <ol class="w-steps">
+      <li><strong>Q-learning target:</strong> \( -1 + \max(2.0, 1.0) = 1.0 \); new \( Q = 0.5 + 0.5(1.0 - 0.5) = 0.75 \).</li>
+      <li><strong>SARSA target:</strong> \( -1 + Q(s', \text{right}) = 0 \); new \( Q = 0.5 + 0.5(0 - 0.5) = 0.25 \).</li>
+    </ol>
+    <div class="answer">Q-learning assumes the agent will act greedily from \( s' \) on; SARSA charges the cost of the exploratory move to \( (s, a) \). Near a cliff, that difference decides whether the agent learns to walk along the edge.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧗</span><h4>Cliff Walking: Q-learning vs SARSA</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cliff"></div>
+  </div>
+
+  <p>With the default settings, Q-learning's greedy path runs along the cliff edge in the minimum 13 moves, while SARSA's path keeps a row or two of distance. Yet SARSA earns more while learning, because Q-learning's ε-greedy exploration occasionally steps over the edge it walks along. Which result is "better" depends on the question. If exploration will be switched off after training, Q-learning found the better policy. If the agent must keep exploring in the real world (a robot that keeps learning on the job), SARSA's caution is worth paying for. Set ε to 0 and the difference disappears.</p>
+
+  <div class="callout key"><span class="callout-title">Where tables stop</span><p>Everything so far keeps one number per state (or state–action pair). Chess has roughly \( 10^{44} \) legal positions and Go about \( 2 \times 10^{170} \); a single 84 × 84 grayscale video frame has \( 256^{7056} \) possible values. No table can hold that, and the agent would never visit most states twice. The fix is to <strong>approximate</strong> \( Q \) or \( \pi \) with a function that generalizes between similar states: a neural network. That is the next section.</p></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E5.2</span>
+    <ol>
+      <li>\( V(s) = 5 \), \( r = 0 \), \( V(s') = 4 \), \( \gamma = 1 \), \( \alpha = 0.5 \). Compute the TD error and the new \( V(s) \).</li>
+      <li>Why can Q-learning learn from transitions recorded by a completely different agent, while SARSA cannot?</li>
+      <li>An agent uses ε-greedy with ε = 0.2 over 4 actions. What is the probability that it picks the greedy action?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \delta = 0 + 4 - 5 = -1 \); new \( V = 5 - 0.5 = 4.5 \).</p>
+      <p><b>2.</b> Q-learning's target uses \( \max_a Q(s', a) \), which does not depend on which action was taken next; any recorded \( (s, a, r, s') \) is valid data for learning the greedy policy. SARSA's target needs the next action chosen by the policy being learned, so another agent's choices give the value of that other agent's policy.</p>
+      <p><b>3.</b> \( 0.8 + 0.2 \cdot \tfrac{1}{4} = 0.85 \): the random choice also picks the greedy action a quarter of the time.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Learning from experience">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does "bootstrapping" mean in TD learning?</div>
+      <div class="q-opts"><button class="q-opt">Resampling the dataset with replacement</button><button class="q-opt">Using the current estimate of the next state's value as part of the target</button><button class="q-opt">Initializing the network from a pre-trained model</button><button class="q-opt">Starting every episode in the same state</button></div>
+      <div class="q-explain"><b>Learning a guess from a guess.</b> TD targets contain \( V(S_{t+1}) \), the agent's own current estimate.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">In the cliff-walking task with ε = 0.1, why does SARSA learn a path further from the cliff than Q-learning?</div>
+      <div class="q-opts"><button class="q-opt">It uses a smaller step size</button><button class="q-opt">It ignores negative rewards</button><button class="q-opt">Its targets include the exploratory actions it will actually take, so cells next to the cliff look dangerous</button><button class="q-opt">It cannot represent the shortest path</button></div>
+      <div class="q-explain"><b>On-policy values include exploration.</b> Q-learning values the greedy policy, which never steps off the edge.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which is a disadvantage of Monte Carlo methods compared with TD?</div>
+      <div class="q-opts"><button class="q-opt">They must wait until the episode ends, and their targets have high variance</button><button class="q-opt">Their targets are biased</button><button class="q-opt">They need a model of the environment</button><button class="q-opt">They cannot estimate action values</button></div>
+      <div class="q-explain"><b>Unbiased but noisy and slow.</b> TD trades a little bias for much lower variance and online learning.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="deep">
+  <div class="section-head">
+    <span class="section-num">E5.3</span>
+    <div><h2>Deep RL and Policy Gradients</h2><p>Neural networks as value functions and policies: DQN, REINFORCE, actor-critic and PPO.</p></div>
+  </div>
+
+  <p class="lead-p">Deep RL replaces the tables with neural networks. There are two families. <strong>Value-based</strong> methods learn \( Q(s, a) \) and act greedily. <strong>Policy-based</strong> methods learn \( \pi(a \mid s) \) directly and push it towards actions that turned out well. Most modern systems, including the RL stage of LLM training, combine the two.</p>
+
+  <h3 id="dqn">Deep Q-networks</h3>
+  <p>A <strong>DQN</strong> is a network that takes a state and outputs one Q-value per action. It is trained by regression towards the Q-learning target:</p>
+  <div class="eq"><span class="eq-label">DQN loss</span>
+    $$\mathcal{L}(\theta) = \mathbb{E}_{(s, a, r, s') \sim \mathcal{D}}\Big[\big(r + \gamma \max_{a'} Q(s', a'; \theta^-) - Q(s, a; \theta)\big)^2\Big]$$
+    <dl class="eq-legend">
+      <dt>\( \mathcal{D} \)</dt><dd>the <strong>replay buffer</strong>: a large store of past transitions, sampled at random for each minibatch</dd>
+      <dt>\( \theta^- \)</dt><dd>the <strong>target network</strong>: a copy of the weights that is updated only every few thousand steps</dd>
+    </dl>
+    <p class="eq-plain">Both tricks fight instability. Consecutive frames are nearly identical, so training on them in order is like training on one example many times; random replay breaks the correlation and reuses each experience many times. Without a frozen target, every update moves the target it is chasing.</p>
+  </div>
+  <p>With these two ideas, Mnih et al. (2015) trained one architecture with one set of hyperparameters to play 49 Atari games from raw pixels and the score, reaching human-level play on many of them. Later fixes include <strong>Double DQN</strong> (the max in the target systematically overestimates noisy values, so choose the action with the online network and evaluate it with the target network), prioritized replay and dueling networks.</p>
+  <div class="defn"><span class="defn-term">The deadly triad</span><p>Sutton and Barto's name for the combination that can make value learning diverge: <strong>function approximation</strong>, <strong>bootstrapping</strong> and <strong>off-policy</strong> training. DQN has all three. Replay and target networks do not remove the risk; they make divergence rare enough in practice.</p></div>
+
+  <h3 id="pg">Policy gradients</h3>
+  <p>Value-based methods struggle when actions are continuous (a robot joint's torque) or when the best policy is random (rock-paper-scissors). Policy-gradient methods parameterize \( \pi_\theta(a \mid s) \), typically a network with a softmax over discrete actions or a Gaussian over continuous ones, and do gradient ascent on the expected return \( J(\theta) \).</p>
+  <div class="eq"><span class="eq-label">Policy gradient theorem (REINFORCE form)</span>
+    $$\nabla_\theta J(\theta) = \mathbb{E}_{\pi_\theta}\Big[\sum_t \nabla_\theta \log \pi_\theta(A_t \mid S_t)\, \big(G_t - b(S_t)\big)\Big]$$
+    <dl class="eq-legend">
+      <dt>\( \nabla_\theta \log \pi_\theta(A_t \mid S_t) \)</dt><dd>the direction in weight space that makes action \( A_t \) more likely in \( S_t \)</dd>
+      <dt>\( b(S_t) \)</dt><dd>a <strong>baseline</strong>, usually an estimate of \( V(S_t) \); subtracting it leaves the gradient unbiased but cuts its variance</dd>
+    </dl>
+    <p class="eq-plain">Make actions that led to better-than-expected returns more likely, and worse-than-expected ones less likely, in proportion to how much better or worse they were. \( G_t - b(S_t) \) estimates the <strong>advantage</strong> \( A(s, a) = Q(s, a) - V(s) \).</p>
+  </div>
+  <details class="deep"><summary>Where the gradient comes from: the log-derivative trick</summary><div class="deep-body">
+    <p>Write the objective as an expectation over trajectories \( \tau \): \( J(\theta) = \sum_\tau P_\theta(\tau)\, G(\tau) \). The difficulty is that \( \theta \) changes the probabilities of the trajectories, not the rewards, and we cannot differentiate the environment. The identity \( \nabla P = P\, \nabla \log P \) gives \( \nabla J = \sum_\tau P_\theta(\tau)\, \nabla \log P_\theta(\tau)\, G(\tau) = \mathbb{E}[\nabla \log P_\theta(\tau)\, G(\tau)] \), an expectation we can estimate by sampling.</p>
+    <p>The log turns a product into a sum: \( \log P_\theta(\tau) = \log p(s_0) + \sum_t \big[\log \pi_\theta(a_t \mid s_t) + \log p(s_{t+1} \mid s_t, a_t)\big] \). The environment terms do not depend on \( \theta \), so their gradient is zero: <strong>we never need a model</strong>. Two refinements give the form above: an action cannot affect rewards that came before it, so each \( \log \pi \) term is multiplied only by the return from that step onwards; and any baseline \( b(s) \) can be subtracted because \( \mathbb{E}_{a \sim \pi}[\nabla \log \pi(a \mid s)] = \nabla \sum_a \pi(a \mid s) = \nabla 1 = 0 \).</p>
+  </div></details>
+
+  <div class="worked"><div class="w-head">One REINFORCE step on a two-action softmax</div><div class="w-body">
+    <p>A policy has logits \( \theta = (0, 0) \), so \( \pi = (0.5, 0.5) \). It samples action 0 and the episode returns \( G = 10 \); the baseline is 6. Learning rate 0.1. For a softmax, \( \nabla_\theta \log \pi(a) = \mathbf{e}_a - \pi \) (one-hot minus probabilities).</p>
+    <ol class="w-steps">
+      <li><strong>Advantage estimate:</strong> \( 10 - 6 = 4 \).</li>
+      <li><strong>Gradient:</strong> \( 4 \cdot \big((1, 0) - (0.5, 0.5)\big) = (2, -2) \).</li>
+      <li><strong>Step:</strong> \( \theta = (0, 0) + 0.1 \cdot (2, -2) = (0.2, -0.2) \).</li>
+      <li><strong>New policy:</strong> \( \pi(0) = e^{0.2} / (e^{0.2} + e^{-0.2}) = \sigma(0.4) \approx 0.599 \).</li>
+    </ol>
+    <div class="answer">Action 0 went from 50% to about 60%. Had the return been 3 (below the baseline), the advantage would be −3 and action 0 would have become less likely, even though its reward was positive. Without a baseline, every positive return pushes its action up, and learning depends on the noise in which actions happened to be sampled.</div>
+  </div></div>
+
+  <h3 id="ac">Actor-critic</h3>
+  <p>An <strong>actor-critic</strong> method trains two networks (or two heads on one network): the <strong>actor</strong> \( \pi_\theta \) and a <strong>critic</strong> \( V_\phi \) that is learned with TD. The critic supplies the baseline and, through the TD error, a lower-variance advantage estimate that is available after every step:</p>
+  <div class="eq"><span class="eq-label">One-step advantage estimate</span>
+    $$\hat{A}_t = \delta_t = R_{t+1} + \gamma V_\phi(S_{t+1}) - V_\phi(S_t)$$
+    <p class="eq-plain"><strong>Generalized advantage estimation</strong> (GAE) averages the one-step, two-step, three-step and longer estimates with weights decaying by \( \lambda \): \( \hat{A}_t = \sum_k (\gamma\lambda)^k \delta_{t+k} \). \( \lambda = 0 \) is the one-step estimate (low variance, more bias); \( \lambda = 1 \) is the Monte Carlo return minus the baseline (unbiased, noisy). 0.95 is a common default.</p>
+  </div>
+  <div class="worked"><div class="w-head">An advantage from the critic</div><div class="w-body">
+    <p>The critic says \( V(s) = 4.5 \). The actor takes an action, gets \( r = 1 \), and lands in a state with \( V(s') = 5.0 \). \( \gamma = 0.99 \).</p>
+    <ol class="w-steps">
+      <li><strong>TD error:</strong> \( 1 + 0.99 \cdot 5.0 - 4.5 = 1.45 \).</li>
+      <li><strong>Use:</strong> the actor makes this action more likely, weighted by 1.45; the critic moves \( V(s) \) towards 5.95.</li>
+    </ol>
+    <div class="answer">The action turned out better than the critic expected, so it is reinforced. If the critic were perfect, \( \delta \) would average to zero for an average action.</div>
+  </div></div>
+
+  <h3 id="ppo">PPO: small, safe policy steps</h3>
+  <p>Policy gradients are fragile: one step that is too large can collapse the policy, and a collapsed policy collects bad data, so it may never recover. <strong>TRPO</strong> (2015) limited each update with a KL-divergence constraint, at the cost of second-order optimization. <strong>Proximal Policy Optimization</strong> (Schulman et al., 2017) gets most of the benefit with a clipped objective and plain SGD, and became the default deep RL algorithm, including for RLHF.</p>
+  <div class="eq"><span class="eq-label">PPO clipped surrogate objective</span>
+    $$L^{\text{CLIP}}(\theta) = \mathbb{E}_t\Big[\min\big(r_t(\theta)\,\hat{A}_t,\;\; \text{clip}\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\,\hat{A}_t\big)\Big], \qquad r_t(\theta) = \frac{\pi_\theta(A_t \mid S_t)}{\pi_{\theta_{\text{old}}}(A_t \mid S_t)}$$
+    <dl class="eq-legend">
+      <dt>\( r_t(\theta) \)</dt><dd>how much more (or less) likely the action is under the policy being updated than under the policy that collected the data</dd>
+      <dt>\( \epsilon \)</dt><dd>clip range, typically 0.1–0.2</dd>
+    </dl>
+    <p class="eq-plain">PPO collects a batch of experience, then takes several epochs of minibatch gradient steps on it. The clip removes the incentive to move any action's probability by more than a factor \( 1 \pm \epsilon \) in the direction its advantage suggests; the min makes the objective a pessimistic bound, so moves in the <em>wrong</em> direction are still fully penalized.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Reading the clip, case by case</div><div class="w-body">
+    <p>\( \epsilon = 0.2 \), so the trust region is \( [0.8, 1.2] \).</p>
+    <ol class="w-steps">
+      <li><strong>Good action, already boosted:</strong> \( r = 1.4 \), \( \hat{A} = 2 \). Unclipped \( 2.8 \), clipped \( 1.2 \cdot 2 = 2.4 \); min is 2.4, a constant in \( \theta \): <em>zero gradient</em>. Stop pushing.</li>
+      <li><strong>Bad action, already suppressed:</strong> \( r = 0.6 \), \( \hat{A} = -1 \). Unclipped \( -0.6 \), clipped \( 0.8 \cdot (-1) = -0.8 \); min is −0.8, clipped: <em>zero gradient</em>.</li>
+      <li><strong>Bad action that became more likely:</strong> \( r = 1.5 \), \( \hat{A} = -1 \). Unclipped \( -1.5 \), clipped \( -1.2 \); min is −1.5, the unclipped term: the <em>full gradient</em> pushes it back down.</li>
+    </ol>
+    <div class="answer">The clip only ever removes the incentive to keep improving; it never hides a mistake. Check the remaining case yourself in the demo: a good action whose ratio fell to 0.7.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>✂️</span><h4>PPO Clip Explorer: where does the gradient stop?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ppo"></div>
+  </div>
+
+  <p>In practice you rarely write PPO yourself. <strong>Gymnasium</strong> (the maintained successor of OpenAI Gym) defines the environment interface, and <strong>Stable-Baselines3</strong> provides tested implementations of PPO, DQN, SAC and others in PyTorch:</p>
+  <pre data-lang="python" data-title="ppo_cartpole.py — Gymnasium + Stable-Baselines3"><code>import gymnasium as gym
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.evaluation import evaluate_policy
+from stable_baselines3.common.monitor import Monitor
+
+# The environment interface: reset() and step(action)
+env = gym.make("CartPole-v1")
+obs, info = env.reset(seed=0)
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+# terminated: the task ended (pole fell); truncated: time limit (500 steps)
+
+# Train PPO on 4 copies of the environment in parallel
+vec_env = make_vec_env("CartPole-v1", n_envs=4, seed=0)
+model = PPO(
+    "MlpPolicy", vec_env,
+    n_steps=512,        # steps per environment in each rollout
+    batch_size=64,      # minibatch size for the gradient epochs
+    n_epochs=10,        # passes over each rollout
+    gamma=0.99,         # discount
+    gae_lambda=0.95,    # GAE lambda
+    clip_range=0.2,     # PPO's epsilon
+    learning_rate=3e-4,
+    seed=0, verbose=0,
+)
+model.learn(total_timesteps=100_000)
+
+mean, std = evaluate_policy(model, Monitor(gym.make("CartPole-v1")),
+                            n_eval_episodes=20)
+print(f"mean return {mean:.0f} +/- {std:.0f} (500 is the maximum)")
+model.save("ppo_cartpole")</code></pre>
+  <p id="ppo-run-note">On a laptop CPU this trains in about two minutes, and with this seed (Gymnasium 1.1, Stable-Baselines3 2.7) the policy balances the pole for the full 500 steps in every evaluation episode. Deep RL results vary a lot with the random seed and with small implementation details (Henderson et al., 2018). Always report several seeds, look at the learning curves rather than one final number, and compare against a simple baseline: a hand-written controller or a rule often goes a long way.</p>
+
+  <div class="callout java"><span class="callout-title">Serving a trained policy from Java</span><p>Training happens in Python; serving does not have to. A Stable-Baselines3 policy is a small PyTorch network that can be exported to ONNX (the library's documentation shows how) and run with ONNX Runtime exactly like the churn model in Phase 1. Keep the observation preprocessing identical on both sides, and log every observation, action and action probability: those logs are what Section E5.4 uses to evaluate the next policy before it ships.</p></div>
+
+  <div class="callout key"><span class="callout-title">The RL view of LLM post-training</span><p>Phase 6 described RLHF, DPO and GRPO. In this section's vocabulary: the state is the prompt plus the tokens generated so far, an action is the next token, the policy is the language model, and the reward arrives at the end of the response (from a reward model, or from a verifier for math and code). The objective adds a KL penalty that keeps the policy close to the reference model, \( \mathbb{E}[r] - \beta\, \mathrm{KL}(\pi_\theta \,\|\, \pi_{\text{ref}}) \), and PPO with a critic, or GRPO with a group-average baseline in place of the critic, does the optimization.</p></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E5.3</span>
+    <ol>
+      <li>Why does DQN sample minibatches at random from a replay buffer instead of training on the most recent transitions in order?</li>
+      <li>In the REINFORCE example, recompute the new \( \pi(0) \) if the return had been 3 instead of 10.</li>
+      <li>PPO with \( \epsilon = 0.2 \): \( r = 0.7 \), \( \hat{A} = 2 \). What is the objective, and does the gradient flow?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Consecutive transitions are highly correlated, which makes gradient steps behave like many steps on one example and can lead to oscillation or forgetting. Random sampling decorrelates the minibatch and reuses each transition many times, improving sample efficiency.</p>
+      <p><b>2.</b> Advantage \( 3 - 6 = -3 \); gradient \( -3 \cdot (0.5, -0.5) = (-1.5, 1.5) \); \( \theta = (-0.15, 0.15) \); \( \pi(0) = \sigma(-0.3) \approx 0.426 \).</p>
+      <p><b>3.</b> Unclipped \( 0.7 \cdot 2 = 1.4 \); clipped \( 0.8 \cdot 2 = 1.6 \); min is 1.4, the unclipped term, so the gradient flows and pushes this good action's probability back up.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Deep RL">
+    <div class="q" data-answer="3">
+      <div class="q-text">What problem does DQN's target network solve?</div>
+      <div class="q-opts"><button class="q-opt">Overfitting to the training games</button><button class="q-opt">Continuous action spaces</button><button class="q-opt">Exploration</button><button class="q-opt">The regression target moving with every update to the network it is training</button></div>
+      <div class="q-explain"><b>A stationary target.</b> Freezing a copy of the weights for thousands of steps stops the network chasing its own tail.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does subtracting a baseline \( b(s) \) not bias the policy gradient?</div>
+      <div class="q-opts"><button class="q-opt">Because the baseline is always zero on average</button><button class="q-opt">Because the expected value of \( \nabla \log \pi(a \mid s) \) over actions is zero, so \( b(s) \) times it has zero mean</button><button class="q-opt">Because the critic is trained with TD</button><button class="q-opt">It does bias the gradient, slightly</button></div>
+      <div class="q-explain"><b>Score functions have mean zero.</b> \( \sum_a \pi \nabla \log \pi = \nabla \sum_a \pi = 0 \).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In PPO, a bad action (\( \hat{A} &lt; 0 \)) has ratio \( r = 1.5 \) with \( \epsilon = 0.2 \). What happens?</div>
+      <div class="q-opts"><button class="q-opt">The unclipped term is the minimum, so the full gradient pushes its probability down</button><button class="q-opt">The gradient is zero because the ratio is outside the trust region</button><button class="q-opt">The action is removed from the batch</button><button class="q-opt">The clip range is increased</button></div>
+      <div class="q-explain"><b>Mistakes are never clipped away.</b> The min makes the objective pessimistic: moving the wrong way is fully penalized.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="production">
+  <div class="section-head">
+    <span class="section-num">E5.4</span>
+    <div><h2>RL in Production</h2><p>Bandits, off-policy evaluation, reward design, and when not to use RL.</p></div>
+  </div>
+
+  <p class="lead-p">Most reinforcement learning running in businesses today is not a robot or a game agent. It is a <strong>bandit</strong>: choosing a headline, a price test, a recommendation slot or a notification time, learning from each response. And the hardest production problem is not the learning algorithm but the <strong>evaluation</strong>: knowing whether a new policy is better before you let it act on real users.</p>
+
+  <h3 id="bandits">Multi-armed bandits</h3>
+  <p>A <strong>multi-armed bandit</strong> is an MDP with a single state: each round you pull one of \( K \) arms (show one of \( K \) variants), receive a reward drawn from that arm's unknown distribution, and the next round starts afresh. There is no delayed credit, only the exploration–exploitation trade-off in its purest form. Performance is measured by <strong>regret</strong>:</p>
+  <div class="eq"><span class="eq-label">Regret after \( T \) rounds</span>
+    $$\text{Regret}(T) = T\mu^* - \mathbb{E}\Big[\sum_{t=1}^{T} \mu_{A_t}\Big] = \sum_{a} \Delta_a\, \mathbb{E}[N_a(T)]$$
+    <dl class="eq-legend">
+      <dt>\( \mu_a, \mu^* \)</dt><dd>arm \( a \)'s mean reward, and the best arm's</dd>
+      <dt>\( \Delta_a = \mu^* - \mu_a \)</dt><dd>how much worse arm \( a \) is</dd>
+      <dt>\( N_a(T) \)</dt><dd>how many times arm \( a \) was pulled</dd>
+    </dl>
+    <p class="eq-plain">Regret is the reward lost by not always pulling the best arm. Good algorithms make it grow like \( \log T \): they keep testing inferior arms, but less and less often.</p>
+  </div>
+  <p>Three strategies cover most practice:</p>
+  <ul>
+    <li><strong>ε-greedy:</strong> explore at random a fixed share of the time. Simple, but it never stops wasting ε of the traffic on arms it already knows are bad.</li>
+    <li><strong>UCB1</strong> (upper confidence bound): pull the arm with the highest optimistic estimate \( \hat{\mu}_a + \sqrt{2 \ln t / N_a} \). Uncertain arms get a bonus that shrinks as they are tried. "Optimism in the face of uncertainty."</li>
+    <li><strong>Thompson sampling</strong> (1933): keep a posterior distribution over each arm's mean, draw one plausible value from each posterior, and pull the arm whose draw is highest. Each arm is chosen with the probability that it is the best one. For click/no-click rewards, a Beta(1 + clicks, 1 + misses) posterior per arm is all it takes.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">Which arm does UCB1 pull?</div><div class="w-body">
+    <p>After \( t = 60 \) rounds, arm 1 has mean reward 0.6 from 50 pulls; arm 2 has mean 0.5 from 10 pulls.</p>
+    <ol class="w-steps">
+      <li><strong>Arm 1:</strong> \( 0.6 + \sqrt{2 \ln 60 / 50} = 0.6 + \sqrt{0.164} \approx 0.6 + 0.405 = 1.005 \).</li>
+      <li><strong>Arm 2:</strong> \( 0.5 + \sqrt{2 \ln 60 / 10} = 0.5 + \sqrt{0.819} \approx 0.5 + 0.905 = 1.405 \).</li>
+    </ol>
+    <div class="answer">UCB1 pulls arm 2. Its mean is lower, but with only 10 pulls it could plausibly be the better arm. If it is not, its mean will stay low while its bonus shrinks, and UCB1 will return to arm 1.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🎰</span><h4>Bandit Race: A/B test vs ε-greedy vs UCB1 vs Thompson sampling</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-bandit"></div>
+  </div>
+
+  <p id="bandit-notes">Start with <b>One clear winner</b>. The A/B test's regret climbs during the test, because it splits the test traffic evenly and the worst lines get as much as the best, then goes flat once it commits; here it almost always commits to the right line. ε-greedy's curve never flattens: it keeps spending ε of the traffic on random lines forever. UCB1 does worst. Its bonus \( \sqrt{2 \ln t / N} \) is sized for rewards anywhere between 0 and 1, but these click rates differ by a few percentage points, so the bonus swamps the differences and UCB1 keeps exploring. Thompson sampling, whose posteriors are scaled to the actual data, loses the fewest clicks; this is a large part of why it is the usual production choice for click-type rewards. Now try <b>Close race</b>: the A/B test often commits to the wrong line (watch its best-line share), and ε-greedy and Thompson sampling finish close together. In <b>Tiny differences</b> no strategy reliably finds the best line within 10,000 recipients, and it hardly matters: when all the lines are almost equally good, the regret is small whatever you do.</p>
+
+  <h4>A/B test or bandit?</h4>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🔬</span>A/B test: when you need to learn</h5><p>Fixed, equal allocation gives an unbiased estimate of the effect, a confidence interval, and clean measurement of long-term metrics (retention, revenue per user). Use it for decisions you will live with: a new checkout flow, a pricing model, a ranking algorithm.</p></div>
+    <div class="card"><h5><span class="ico">💰</span>Bandit: when you need to earn</h5><p>Adaptive allocation sends traffic to the winner while it is still learning. Use it when the options are short-lived (headlines, promotions, daily deals), when there are many of them, or when the cost of showing a bad option is high. Statistical inference afterwards is harder, because allocation depended on the data.</p></div>
+  </div>
+
+  <h4>Thompson sampling in code</h4>
+  <p>The whole algorithm fits in a small class. The <code>propensity</code> method estimates the probability of the decision that was made, which you should log with every decision: it is what makes the off-policy evaluation below possible.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="thompson.py — Beta-Bernoulli Thompson sampling (NumPy)"><code>import numpy as np
+
+
+class ThompsonSampler:
+    """Thompson sampling for click / no-click feedback (Beta-Bernoulli)."""
+
+    def __init__(self, variants, seed=None):
+        self.variants = list(variants)
+        self.clicks = np.zeros(len(self.variants))
+        self.misses = np.zeros(len(self.variants))
+        self.rng = np.random.default_rng(seed)
+
+    def choose(self) -&gt; int:
+        # One plausible click rate per variant from its posterior Beta(1+clicks, 1+misses)
+        draws = self.rng.beta(1 + self.clicks, 1 + self.misses)
+        return int(np.argmax(draws))
+
+    def update(self, arm: int, clicked: bool) -&gt; None:
+        if clicked:
+            self.clicks[arm] += 1
+        else:
+            self.misses[arm] += 1
+
+    def propensity(self, arm: int, draws: int = 2000) -&gt; float:
+        """P(choose() returns arm), estimated by repeating the draw. Log it."""
+        samples = self.rng.beta(1 + self.clicks, 1 + self.misses,
+                                size=(draws, len(self.variants)))
+        return float(np.mean(samples.argmax(axis=1) == arm))
+
+
+if __name__ == "__main__":
+    true_rates = [0.040, 0.045, 0.050, 0.055, 0.060]   # hidden in real life
+    bandit = ThompsonSampler(["A", "B", "C", "D", "E"], seed=42)
+    world = np.random.default_rng(0)
+    for _ in range(10_000):
+        arm = bandit.choose()
+        bandit.update(arm, world.random() &lt; true_rates[arm])
+    shown = bandit.clicks + bandit.misses
+    for name, n, c in zip(bandit.variants, shown, bandit.clicks):
+        print(f"{name}: shown {int(n):5d}, clicks {int(c):4d}")
+    print("P(next = E):", bandit.propensity(4))</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="ThompsonSampler.java (Apache Commons Math 3.6.1)"><code>import org.apache.commons.math3.distribution.BetaDistribution;
+import org.apache.commons.math3.random.RandomGenerator;
+import org.apache.commons.math3.random.Well19937c;
+
+import java.util.List;
+import java.util.Random;
+
+/** Thompson sampling for click / no-click feedback (Beta-Bernoulli). */
+public final class ThompsonSampler {
+
+    private final List&lt;String&gt; variants;
+    private final long[] clicks;
+    private final long[] misses;
+    private final RandomGenerator rng;
+
+    public ThompsonSampler(List&lt;String&gt; variants, long seed) {
+        this.variants = List.copyOf(variants);
+        this.clicks = new long[variants.size()];
+        this.misses = new long[variants.size()];
+        this.rng = new Well19937c(seed);
+    }
+
+    /** One plausible click rate per variant from Beta(1+clicks, 1+misses); pick the best. */
+    public synchronized int choose() {
+        int best = 0;
+        double bestDraw = -1;
+        for (int i = 0; i &lt; variants.size(); i++) {
+            double draw = new BetaDistribution(rng, 1 + clicks[i], 1 + misses[i]).sample();
+            if (draw &gt; bestDraw) {
+                bestDraw = draw;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    public synchronized void update(int arm, boolean clicked) {
+        if (clicked) clicks[arm]++;
+        else misses[arm]++;
+    }
+
+    /** P(choose() returns arm), estimated by repeating the draw. Log it. */
+    public synchronized double propensity(int arm, int draws) {
+        int wins = 0;
+        for (int d = 0; d &lt; draws; d++) if (choose() == arm) wins++;
+        return (double) wins / draws;
+    }
+
+    public synchronized long shown(int arm) { return clicks[arm] + misses[arm]; }
+    public synchronized long clicks(int arm) { return clicks[arm]; }
+    public String name(int arm) { return variants.get(arm); }
+
+    public static void main(String[] args) {
+        double[] trueRates = {0.040, 0.045, 0.050, 0.055, 0.060}; // hidden in real life
+        var bandit = new ThompsonSampler(List.of("A", "B", "C", "D", "E"), 42);
+        var world = new Random(0);
+        for (int t = 0; t &lt; 10_000; t++) {
+            int arm = bandit.choose();
+            bandit.update(arm, world.nextDouble() &lt; trueRates[arm]);
+        }
+        for (int i = 0; i &lt; trueRates.length; i++) {
+            System.out.printf("%s: shown %5d, clicks %4d%n",
+                    bandit.name(i), bandit.shown(i), bandit.clicks(i));
+        }
+        System.out.println("P(next = E): " + bandit.propensity(4, 2000));
+    }
+}</code></pre>
+    </div>
+  </div>
+  <p id="thompson-runs">Run either program with a few different seeds. In some runs the sampler sends most of the 10,000 visitors to E (6%); in others it backs D (5.5%), the runner-up. Telling 5.5% from 6% reliably takes tens of thousands of observations per arm. A bandit does not need to be sure; it only needs to stop wasting traffic on the clearly worse options.</p>
+
+  <div class="callout java"><span class="callout-title">Running it in a Spring service</span><p>In production the counts do not live in one JVM. A common shape: keep clicks and misses per variant in Redis (<code>HINCRBY</code> is atomic), make the decision in the request path from the current counts, publish a decision event with the variant and its propensity to Kafka, and update the counts from a consumer that joins click events to decisions. Clicks arrive late, so the posterior always lags a little; that is fine, because Thompson sampling copes well with delayed feedback. Cap how long a decision waits for its click (say 24 hours) before it counts as a miss.</p></div>
+
+  <h3 id="contextual">Contextual bandits</h3>
+  <p>A plain bandit finds the best arm for everyone. A <strong>contextual bandit</strong> observes features \( x \) first (user segment, device, time of day, item attributes) and learns the best arm <em>for this context</em>. It is the one-step special case of RL: the action affects the immediate reward but not the next context. LinUCB (Li et al., 2010, used for Yahoo! news recommendations) fits a linear model per arm with a confidence bonus; Thompson sampling works with Bayesian linear or logistic models, or with an ensemble of networks as an approximate posterior. Most "personalized" recommendation slots, offers and notification policies are contextual bandits, whether or not their builders call them that.</p>
+
+  <h3 id="ope">Off-policy evaluation</h3>
+  <p>You have months of logs from the current policy and a new candidate policy. Shipping it to find out is risky and slow. <strong>Off-policy evaluation</strong> (OPE) estimates how the new policy would have performed, using only the logs. The basic estimator, <strong>inverse propensity scoring</strong> (IPS), reweights each logged reward by how much more (or less) likely the new policy is to take the logged action:</p>
+  <div class="eq"><span class="eq-label">Inverse propensity scoring</span>
+    $$\hat{V}_{\text{IPS}}(\pi_{\text{new}}) = \frac{1}{n}\sum_{i=1}^{n} \frac{\pi_{\text{new}}(a_i \mid x_i)}{\pi_{\text{log}}(a_i \mid x_i)}\, r_i, \qquad \hat{V}_{\text{SNIPS}} = \frac{\sum_i w_i r_i}{\sum_i w_i}, \quad w_i = \frac{\pi_{\text{new}}(a_i \mid x_i)}{\pi_{\text{log}}(a_i \mid x_i)}$$
+    <p class="eq-plain">IPS is unbiased if the logging policy gave every action the new policy might take a non-zero probability, and if you logged that probability. It can have huge variance when the weights are large. The self-normalized version (SNIPS) divides by the sum of the weights instead of \( n \): slightly biased, far more stable. <em>Doubly robust</em> estimators add a learned reward model to reduce variance further.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Evaluating a new ad policy from four log lines</div><div class="w-body">
+    <p>The logging policy showed ad A with probability 0.8 and ad B with probability 0.2. The new policy picks A for the first context and B for the other three. Logs (action, logged probability, click):</p>
+    <ol class="w-steps">
+      <li><strong>Line 1:</strong> A, 0.8, click 1. New policy also picks A: weight \( 1/0.8 = 1.25 \), contribution 1.25.</li>
+      <li><strong>Line 2:</strong> B, 0.2, click 1. New policy picks B: weight \( 1/0.2 = 5 \), contribution 5.</li>
+      <li><strong>Line 3:</strong> A, 0.8, click 0. New policy picks B, not A: weight 0, contribution 0.</li>
+      <li><strong>Line 4:</strong> B, 0.2, click 0. New policy picks B: weight 5, contribution 0.</li>
+      <li><strong>IPS:</strong> \( (1.25 + 5 + 0 + 0)/4 = 1.5625 \). <strong>SNIPS:</strong> \( 6.25 / (1.25 + 5 + 5) \approx 0.556 \).</li>
+    </ol>
+    <div class="answer">IPS estimates a click rate of 156%, which is impossible: one lucky click on a rarely shown ad got a weight of 5. SNIPS gives a plausible 0.56. With four log lines neither estimate is worth much; in practice you need thousands of lines, logging probabilities that are never tiny, and confidence intervals (for example by bootstrap) before trusting either.</div>
+  </div></div>
+
+  <div class="callout warn"><span class="callout-title">Log the propensity, or you cannot do any of this</span><p>OPE requires the probability with which the logged action was chosen. A deterministic logging policy (always show the top-scored item) gives probability 1 to one action and 0 to all others, so no other policy can be evaluated from its logs at all. Keep a little randomization in production policies, log the probability with every decision, and you can evaluate every future candidate offline.</p></div>
+
+  <h3 id="offline">Offline RL and simulators</h3>
+  <p>For truly sequential problems (inventory control, treatment plans, industrial control) you can learn from logged trajectories with <strong>offline RL</strong>. The central danger is <em>distribution shift</em>: the learned policy wants actions the logs rarely contain, and the value estimates for those actions are pure extrapolation, usually optimistic. Conservative methods such as CQL deliberately lower the values of poorly covered actions. The other route is a <strong>simulator</strong> (a digital twin of the warehouse or the robot), with <em>domain randomization</em> (vary friction, delays and noise during training) so the policy survives the gap between simulation and reality.</p>
+
+  <h3 id="reward">Reward design and reward hacking</h3>
+  <p>An RL agent optimizes exactly the reward you wrote, not the one you meant. <strong>Reward hacking</strong> (or specification gaming) is the agent finding a high-reward behaviour you did not intend. In a well-known OpenAI example from 2016, a boat-racing agent rewarded for hitting targets learned to circle a lagoon hitting the same respawning targets forever instead of finishing the race. Production versions are quieter: a recommender rewarded for clicks learns clickbait; an assistant tuned against a reward model learns long, flattering answers the reward model happens to like (the reason for RLHF's KL penalty, Phase 6). Defences:</p>
+  <ul>
+    <li>Reward the outcome you care about, measured as late as you can afford (retention or purchases, not clicks).</li>
+    <li>Constrain the policy: a KL penalty to a trusted reference, action limits, guardrail metrics that veto a launch.</li>
+    <li>Keep a held-out human evaluation, and look at what the agent actually does, not just the reward curve.</li>
+  </ul>
+
+  <h3 id="when">When to use RL, and when not to</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">🏷️</span>Supervised learning</h5><p>If you can label the right action for each situation (historical expert decisions, outcomes you can predict), predict it. Simpler, more stable, easier to evaluate.</p></div>
+    <div class="card"><h5><span class="ico">🎰</span>Bandits</h5><p>One decision at a time, immediate feedback, actions that do not change the future context. Headlines, offers, recommendation slots.</p></div>
+    <div class="card"><h5><span class="ico">🧭</span>Full RL</h5><p>Actions shape future states, credit is delayed, and you have a simulator, safe online interaction or rich logged trajectories. Games, robotics, control, LLM post-training.</p></div>
+    <div class="card"><h5><span class="ico">📐</span>Optimization</h5><p>The model is known and deterministic: scheduling, routing, allocation. Linear and integer programming solvers find provably good answers without any learning.</p></div>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Exercise E5.4</span>
+    <ol>
+      <li>An arm has 30 clicks from 1,000 impressions; another has 8 clicks from 100. Write their Beta posteriors and posterior means. Which arm will Thompson sampling usually pick, and why might it still pick the other?</li>
+      <li>A team logs only which item was shown, not the probability, from a policy that always shows the top-scored item. A colleague proposes IPS to evaluate a new ranker. What is wrong?</li>
+      <li>A notification system is rewarded per notification opened. What reward hacking would you expect, and what would you reward instead?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Beta(31, 971), mean \( 31/1002 \approx 3.1\% \); Beta(9, 93), mean \( 9/102 \approx 8.8\% \). It usually picks the second arm, whose mean is higher. It will sometimes pick the first because the second posterior is wide (only 100 trials): a draw from its lower tail can fall below a draw from the first.</p>
+      <p><b>2.</b> The logging policy is deterministic, so it never shows anything but the top item: actions the new ranker would choose differently have logging probability 0 and IPS weights are undefined. Even the probabilities that are 1 were not logged. Add randomization (for example ε-greedy or Thompson sampling) and log the probability of every decision first.</p>
+      <p><b>3.</b> More notifications at moments that maximize opens, with sensational wording: higher open counts, then opt-outs and uninstalls. Reward a longer-term outcome such as weekly active use or retention, penalize opt-outs, and cap the number of notifications per user.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · RL in production">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why does ε-greedy's regret keep growing linearly, even after it has identified the best arm?</div>
+      <div class="q-opts"><button class="q-opt">Its estimates never converge</button><button class="q-opt">It forgets old data</button><button class="q-opt">It keeps spending a fixed share ε of the traffic on random arms forever</button><button class="q-opt">It never pulls the best arm</button></div>
+      <div class="q-explain"><b>Constant exploration, constant waste.</b> Decaying ε, UCB or Thompson sampling make exploration shrink over time.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What must you log to evaluate a new policy offline with IPS?</div>
+      <div class="q-opts"><button class="q-opt">The context, the action, the reward, and the probability with which the logging policy chose that action</button><button class="q-opt">Only the reward</button><button class="q-opt">The new policy's parameters</button><button class="q-opt">The action and reward; the probability can be estimated later from counts</button></div>
+      <div class="q-explain"><b>Propensities.</b> Without the logging probability, the reweighting in IPS is impossible (or badly biased).</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which situation fits a contextual bandit rather than full RL?</div>
+      <div class="q-opts"><button class="q-opt">Controlling a warehouse robot's arm</button><button class="q-opt">Playing chess</button><button class="q-opt">Managing inventory across a season</button><button class="q-opt">Choosing which promotion banner to show each visitor, rewarded by an immediate purchase</button></div>
+      <div class="q-explain"><b>One step, immediate reward.</b> The banner choice does not change the next visitor's situation.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Rewards −1, −1, −1, +20 with \( \gamma = 0.8 \). Compute \( G_0 \).</li>
+      <li><span class="lvl e">warm-up</span>Q-learning: \( Q(s, a) = 2 \), \( r = 0 \), \( \max_{a'} Q(s', a') = 6 \), \( \gamma = 0.9 \), \( \alpha = 0.2 \). Compute the new \( Q(s, a) \).</li>
+      <li><span class="lvl m">core</span>A deterministic corridor A – B – C – G. Actions left and right; left in A stays in A. Each move costs −1, except entering G, which gives +10 and ends the episode. \( \gamma = 0.9 \). Run synchronous value iteration from zero until it converges, showing each sweep.</li>
+      <li><span class="lvl m">core</span>PPO with \( \epsilon = 0.2 \). For each case give the objective and whether the gradient flows: (a) \( r = 1.3, \hat{A} = 1 \); (b) \( r = 0.9, \hat{A} = -2 \); (c) \( r = 0.7, \hat{A} = 0.5 \).</li>
+      <li><span class="lvl m">core</span>A logging policy shows ad X with probability 0.9 and Y with 0.1. Five logs: (X, click), (X, no click), (Y, click), (X, no click), (Y, no click). Estimate, with IPS and SNIPS, the click rate of a new policy that always shows Y. Compare with the logged click rate, and comment.</li>
+      <li><span class="lvl h">challenge</span>Design the system that decides whether and when to send each user a push notification for a shopping app. Cover the choice between a contextual bandit and full RL, the reward, guardrails, logging, offline evaluation and rollout.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( -1 - 0.8 - 0.64 + 0.512 \cdot 20 = -2.44 + 10.24 = 7.8 \).</p>
+      <p><b>2.</b> Target \( 0 + 0.9 \cdot 6 = 5.4 \); new \( Q = 2 + 0.2(5.4 - 2) = 2.68 \).</p>
+      <p><b>3.</b> Sweep 1: \( V(C) = 10 \); \( V(B) = -1 \); \( V(A) = -1 \). Sweep 2: \( V(C) = 10 \); \( V(B) = -1 + 0.9 \cdot 10 = 8 \); \( V(A) = -1 + 0.9 \cdot (-1) = -1.9 \). Sweep 3: \( V(A) = -1 + 0.9 \cdot 8 = 6.2 \); B and C unchanged. Sweep 4: nothing changes. \( V^* = (6.2, 8, 10) \), policy right everywhere. The reward travels back one state per sweep.</p>
+      <p><b>4.</b> (a) \( \min(1.3, 1.2) = 1.2 \): clipped, zero gradient. (b) \( 0.9 \cdot (-2) = -1.8 \), inside the trust region, both terms equal: the gradient flows. (c) \( \min(0.35, 0.4) = 0.35 \): unclipped, the gradient flows and raises the probability of this good action.</p>
+      <p><b>5.</b> Only the two Y lines get weight \( 1/0.1 = 10 \); X lines get 0. IPS \( = (10 \cdot 1 + 10 \cdot 0)/5 = 2.0 \), impossible for a click rate. SNIPS \( = 10/20 = 0.5 \). The logged policy's own click rate is \( 2/5 = 0.4 \). The estimate rests on just two rarely shown impressions, so it is extremely uncertain: collect far more data, or raise the exploration probability for Y, before concluding anything.</p>
+      <p><b>6.</b> One strong design. <em>Framing:</em> a contextual bandit per decision point (send now, or not), with features for recency, time of day, past opens and how many notifications were sent this week. The action does affect the future (fatigue), so put fatigue into the context and the reward rather than starting with full RL; move to RL only if the bandit plateaus and you have rich logs. <em>Reward:</em> app sessions or purchases in the next 24 hours, minus a large penalty for opt-outs or uninstalls; not opens. <em>Guardrails:</em> hard caps per user per day and week, quiet hours, and a permanent random holdout group that receives the old policy, to measure long-term effects. <em>Logging:</em> context, action, propensity, and the delayed outcomes, joined by decision ID (for example through Kafka). <em>Offline evaluation:</em> SNIPS or doubly robust estimates of each candidate policy on the logs, with bootstrap intervals. <em>Rollout:</em> a small share of traffic first, an A/B test against the holdout on retention, and monitoring of opt-out rates.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Reinforcement Learning: An Introduction (2nd edition)</span><span class="rl-meta">Sutton &amp; Barto · MIT Press, 2018 (free online)</span><span class="rl-why">The textbook. Chapters 3–6 are the foundations of this elective; 13 covers policy gradients.</span></li>
+    <li><span class="rl-title">Spinning Up in Deep RL</span><span class="rl-meta">OpenAI · online guide</span><span class="rl-why">Clear derivations of policy gradients and PPO, with compact reference implementations.</span></li>
+    <li><span class="rl-title">Human-level control through deep reinforcement learning</span><span class="rl-meta">Mnih et al. · Nature, 2015</span><span class="rl-why">DQN: experience replay and target networks on Atari.</span></li>
+    <li><span class="rl-title">Proximal Policy Optimization Algorithms</span><span class="rl-meta">Schulman et al. · 2017</span><span class="rl-why">The clipped objective, in a short and readable paper.</span></li>
+    <li><span class="rl-title">High-Dimensional Continuous Control Using Generalized Advantage Estimation</span><span class="rl-meta">Schulman et al. · ICLR, 2016</span><span class="rl-why">GAE and the bias–variance trade-off of advantage estimates.</span></li>
+    <li><span class="rl-title">Deep Reinforcement Learning that Matters</span><span class="rl-meta">Henderson et al. · AAAI, 2018</span><span class="rl-why">Why seeds and implementation details change deep RL results, and how to report them honestly.</span></li>
+    <li><span class="rl-title">Bandit Algorithms</span><span class="rl-meta">Lattimore &amp; Szepesvári · Cambridge University Press, 2020 (free online)</span><span class="rl-why">The rigorous treatment of regret, UCB and Thompson sampling.</span></li>
+    <li><span class="rl-title">A Contextual-Bandit Approach to Personalized News Article Recommendation</span><span class="rl-meta">Li, Chu, Langford &amp; Schapire · WWW, 2010</span><span class="rl-why">LinUCB, and an early demonstration of offline evaluation from logged data.</span></li>
+    <li><span class="rl-title">Offline Reinforcement Learning: Tutorial, Review, and Perspectives on Open Problems</span><span class="rl-meta">Levine, Kumar, Tucker &amp; Fu · 2020</span><span class="rl-why">Distribution shift and why learning from logs is hard.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>From one equation to production decision systems.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="MDP">States, actions, transition probabilities p(s′, r | s, a), discount γ. Markov: the future depends only on the current state and action.</div>
+    <div class="flash" data-front="Return">G_t = R_{t+1} + γ G_{t+1}. Effective horizon about 1/(1 − γ).</div>
+    <div class="flash" data-front="V and Q">V(s): expected return from s under π. Q(s, a): expected return after taking a in s, then following π.</div>
+    <div class="flash" data-front="Bellman optimality">V*(s) = max_a Σ p(s′, r | s, a)[r + γ V*(s′)]. The optimal policy is greedy with respect to Q*.</div>
+    <div class="flash" data-front="Value iteration">Repeat the optimality backup over all states until values stop changing. Needs a model; converges for γ &lt; 1.</div>
+    <div class="flash" data-front="TD error">δ = r + γ V(s′) − V(s). TD learns online by bootstrapping from its own estimates.</div>
+    <div class="flash" data-front="Q-learning vs SARSA">Q-learning targets max_a Q(s′, a) (off-policy); SARSA targets Q(s′, a′) for the action actually taken (on-policy).</div>
+    <div class="flash" data-front="DQN tricks">Experience replay (decorrelate, reuse data) and a target network (stationary target).</div>
+    <div class="flash" data-front="Deadly triad">Function approximation + bootstrapping + off-policy training can diverge.</div>
+    <div class="flash" data-front="Policy gradient">∇J = E[∇ log π(a | s) · (G − b(s))]. Raise the probability of better-than-expected actions.</div>
+    <div class="flash" data-front="Actor-critic">Actor = policy; critic = value function giving the baseline and advantage (TD error or GAE).</div>
+    <div class="flash" data-front="PPO clip">min(r·A, clip(r, 1 ± ε)·A): no incentive to move a probability beyond 1 ± ε; mistakes are never clipped.</div>
+    <div class="flash" data-front="Bandit strategies">ε-greedy (constant waste), UCB (optimism bonus), Thompson sampling (sample from the posterior; the usual production choice).</div>
+    <div class="flash" data-front="IPS / SNIPS">Reweight logged rewards by π_new / π_log. Needs logged propensities; SNIPS normalizes by the sum of weights.</div>
+    <div class="flash" data-front="Reward hacking">The agent optimizes the reward you wrote. Reward late outcomes, add constraints, and watch the behaviour.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Implement value iteration for the gridworld in this page in about 40 lines, and check your values against the demo.</li>
+      <li>Implement tabular Q-learning and SARSA on Gymnasium's <code>CliffWalking-v0</code> environment and reproduce the difference in paths.</li>
+      <li>Train PPO on CartPole with Stable-Baselines3 using five seeds and plot all five learning curves on one chart.</li>
+      <li>Simulate an email campaign with the Thompson sampler (Python or Java), log propensities, and use SNIPS on the logs to estimate a policy that always sends the second-best line. Compare with its true rate.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-05.js"></script>
+</body>
+</html>

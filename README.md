@@ -31,6 +31,8 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | E1 | Elective: multimodal and generative media (vision, speech, image generation) |
 | E2 | Elective: recommender systems and time-series forecasting |
 | E3 | Elective: AI product and strategy |
+| E4 | Elective: computer vision in depth (CNNs, detection, segmentation, deployment) |
+| E5 | Elective: reinforcement learning (MDPs, Q-learning, policy gradients and PPO, bandits) |
 
 ## Structure
 
