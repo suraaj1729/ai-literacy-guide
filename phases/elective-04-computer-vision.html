@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 4 · Computer Vision in Depth — The One Guide</title>
+<meta name="description" content="Convolution arithmetic and modern CNN architectures, training vision models with augmentation and transfer learning, object detection with IoU, NMS and mAP, segmentation, and deploying vision models from Python and Java.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="18" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 4 · Book VI · The Grey Havens</span>
+      <h1>Computer Vision <span class="accent">in Depth</span></h1>
+      <p class="lede">Elective 1 showed how a language model reads an image. This elective is about the dedicated vision models that still do most of the visual work in industry: counting parcels on a conveyor, finding defects on a weld, reading a dashboard camera at thirty frames per second on a device with no network. You will learn <strong>how convolutional networks are built and sized</strong>, how to train them on small datasets, how <strong>object detection and segmentation</strong> work and are measured, and how to ship them, including from Java.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~2.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 1, 3, 13 · E1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Compute a convolution's output size, parameter count and receptive field, and explain why residual connections and depthwise-separable convolutions changed CNN design</li>
+      <li>Choose between a CNN and a vision transformer, and between a linear probe and full fine-tuning, for a given amount of data</li>
+      <li>Design an augmentation pipeline and explain what each transform teaches the model</li>
+      <li>Compute IoU, run non-maximum suppression by hand, and calculate average precision from a ranked list of detections</li>
+      <li>Distinguish semantic, instance and panoptic segmentation, and compute IoU and Dice for masks</li>
+      <li>Deploy a vision model with preprocessing parity between Python and Java, and decide when a vision-language model is the better tool</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="cnn">
+  <div class="section-head">
+    <span class="section-num">E4.1</span>
+    <div><h2>Convolutions and Modern Architectures</h2><p>The arithmetic of a convolution, and the four ideas that took CNNs from 8 layers to hundreds.</p></div>
+  </div>
+
+  <p class="lead-p">Phase 3 introduced the convolution as a small learned filter that slides across an image. To design, debug or even just read a vision model you need to be fluent in its <strong>arithmetic</strong>: how big each layer's output is, how many parameters it has, and how much of the input each output value can see. With that in hand, the history of CNN architectures becomes a short list of good ideas, each solving a specific problem.</p>
+
+  <h3 id="conv-arith">Convolution arithmetic</h3>
+  <p>A 2D convolution layer has a <strong>kernel size</strong> \( K \) (the filter is \( K \times K \)), a <strong>stride</strong> \( S \) (how far the filter moves each step), <strong>padding</strong> \( P \) (zeros added around the border) and sometimes a <strong>dilation</strong> \( D \) (gaps between the kernel's taps, which widen its view without adding weights). Each of the \( C_{\text{out}} \) filters spans all \( C_{\text{in}} \) input channels.</p>
+  <div class="eq"><span class="eq-label">Output size and parameters of a convolution</span>
+    $$W_{\text{out}} = \left\lfloor \frac{W_{\text{in}} + 2P - D(K-1) - 1}{S} \right\rfloor + 1, \qquad \#\text{params} = K^2\, C_{\text{in}}\, C_{\text{out}} + C_{\text{out}}$$
+    <dl class="eq-legend">
+      <dt>\( W_{\text{in}}, W_{\text{out}} \)</dt><dd>input and output width (height works the same way)</dd>
+      <dt>\( D(K-1)+1 \)</dt><dd>the effective kernel size once dilation spreads the taps out (\( D = 1 \) means no gaps)</dd>
+      <dt>\( + C_{\text{out}} \)</dt><dd>one bias per filter (often dropped when batch normalization follows)</dd>
+    </dl>
+    <p class="eq-plain">The parameter count does not depend on the image size at all: the same small filters are reused at every position. That weight sharing is why a CNN can process a 4K frame with the same model that was trained on 224 × 224 crops.</p>
+  </div>
+
+  <div class="defn"><span class="defn-term">Receptive field</span><p>The region of the input image that can influence one output value. A single 3 × 3 convolution has a receptive field of 3 × 3; stacking layers grows it. If layer \( l \) has kernel \( k_l \) and the strides of all earlier layers multiply to \( j_{l-1} \) (the <em>jump</em>: how far apart, in input pixels, neighbouring positions of that layer are), then</p>
+    $$r_l = r_{l-1} + (k_l - 1)\, j_{l-1}, \qquad j_l = j_{l-1}\, s_l, \qquad r_0 = 1,\; j_0 = 1.$$
+  </div>
+
+  <div class="worked"><div class="w-head">Sizing the stem of a ResNet</div><div class="w-body">
+    <p>ResNet-50 starts with a 7 × 7 convolution, stride 2, padding 3, with 64 filters, on a 224 × 224 RGB image; then a 3 × 3 max-pool, stride 2, padding 1; then 3 × 3 convolutions with stride 1.</p>
+    <ol class="w-steps">
+      <li><strong>Conv output:</strong> \( \lfloor (224 + 6 - 7)/2 \rfloor + 1 = \lfloor 111.5 \rfloor + 1 = 112 \). So 112 × 112 × 64.</li>
+      <li><strong>Conv parameters:</strong> \( 7 \cdot 7 \cdot 3 \cdot 64 = 9{,}408 \) weights (ResNet uses no bias here, because batch normalization follows).</li>
+      <li><strong>Pool output:</strong> \( \lfloor (112 + 2 - 3)/2 \rfloor + 1 = 56 \). The image is now 56 × 56: the stem has cut the spatial size by 4 in each direction, so every later layer is 16 times cheaper.</li>
+      <li><strong>Receptive field:</strong> after the conv, \( r = 7 \), \( j = 2 \); after the pool, \( r = 7 + 2 \cdot 2 = 11 \), \( j = 4 \); after the next 3 × 3 conv, \( r = 11 + 2 \cdot 4 = 19 \) pixels.</li>
+    </ol>
+    <div class="answer">Three layers in, each value already summarizes a 19 × 19 patch of the original image, and because the jump is now 4, every further 3 × 3 layer adds 8 pixels of view. Deep in the network receptive fields exceed the whole image, which is how a classifier can use global context. Early downsampling is the main lever on compute: halving the resolution quarters the cost of everything after it.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Convolution Calculator: output size, parameters and receptive field</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-conv"></div>
+  </div>
+
+  <h3 id="architectures">Four ideas that shaped CNN architecture</h3>
+  <p><strong>1. Small kernels, stacked (VGG, 2014).</strong> Two 3 × 3 layers see a 5 × 5 region; three see 7 × 7. Three stacked 3 × 3 layers with \( C \) channels have \( 3 \cdot 9C^2 = 27C^2 \) weights, against \( 49C^2 \) for one 7 × 7 layer with the same receptive field, and they add two extra non-linearities. Since VGG, almost every CNN is built from 3 × 3 (and 1 × 1) convolutions.</p>
+  <p><strong>2. Residual connections (ResNet, 2015).</strong> Simply stacking more layers made networks <em>worse</em>, even on training data: very deep plain networks are hard to optimize. He and colleagues changed each block to compute \( \mathbf{y} = F(\mathbf{x}) + \mathbf{x} \): the layers learn only a <em>correction</em> to their input. If a block is not useful it can learn \( F \approx 0 \) and pass its input through, and during backpropagation the identity path carries gradients straight to early layers (the same reason transformers use residual connections, Phase 5). ResNet trained 152-layer networks and won ImageNet 2015; residual blocks are now everywhere.</p>
+  <p><strong>3. Depthwise-separable convolutions (MobileNet, 2017).</strong> A standard convolution mixes space and channels at once. A depthwise-separable one splits that into a <em>depthwise</em> \( K \times K \) convolution applied to each channel separately, then a <em>pointwise</em> 1 × 1 convolution that mixes channels.</p>
+  <div class="eq"><span class="eq-label">Cost of a depthwise-separable convolution relative to a standard one</span>
+    $$\frac{K^2 C_{\text{in}} + C_{\text{in}} C_{\text{out}}}{K^2 C_{\text{in}} C_{\text{out}}} = \frac{1}{C_{\text{out}}} + \frac{1}{K^2}$$
+    <p class="eq-plain">For a 3 × 3 layer with 256 output channels: \( 1/256 + 1/9 \approx 0.115 \), about 8.7 times fewer weights and multiply-adds, usually for a small loss in accuracy. This is the building block of mobile and edge models.</p>
+  </div>
+  <p><strong>4. Scaling width, depth and resolution together (EfficientNet, 2019).</strong> Tan and Le showed that scaling only depth, only width or only input resolution saturates quickly, and that scaling all three by a fixed ratio (<em>compound scaling</em>) gives a better accuracy for the same compute. The lesson generalizes: input resolution is a model hyperparameter, not a given.</p>
+  <p>Two later developments complete the picture. <strong>Vision transformers</strong> (E1) replaced convolutions with attention over patches and, given enough data, matched or beat CNNs. <strong>ConvNeXt</strong> (2022) then modernized a ResNet with transformer-era choices (larger 7 × 7 depthwise kernels, layer normalization, fewer activations, a patchify stem) and matched comparable vision transformers again. Today the two families are close in accuracy, and the choice is practical.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>CNNs (ResNet, EfficientNet, ConvNeXt)</th><th>Vision transformers (ViT, Swin, DINOv2 backbones)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Built-in assumptions</strong></td><td>Locality and translation equivariance: a pattern is detected the same way anywhere in the image</td><td>Very few; spatial structure must be learned from data</td></tr>
+      <tr><td><strong>Small datasets, no pre-training</strong></td><td>Better: the assumptions act as a strong prior</td><td>Worse: need large-scale pre-training first</td></tr>
+      <tr><td><strong>With large-scale pre-training</strong></td><td>Strong</td><td>Strong, and the best general-purpose features (self-supervised backbones such as DINOv2)</td></tr>
+      <tr><td><strong>High resolution</strong></td><td>Cost grows linearly with pixels</td><td>Global attention grows with the square of the number of patches; windowed variants (Swin) fix this</td></tr>
+      <tr><td><strong>Edge and mobile deployment</strong></td><td>Mature, fast kernels on every runtime</td><td>Improving, but attention is often less optimized on small devices</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout key"><span class="callout-title">The practical rule</span><p>Almost nobody trains a vision backbone from scratch. Pick a pre-trained backbone whose speed fits your deployment target, and adapt it (next section). Architecture choice matters less than data quality and evaluation.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E4.1</span>
+    <ol>
+      <li>A 64 × 64 feature map goes through a 3 × 3 convolution with stride 2 and padding 1. What is the output size?</li>
+      <li>How many weights (ignoring biases) does a 3 × 3 convolution from 128 to 256 channels have? How many would the depthwise-separable version have?</li>
+      <li>Four 3 × 3 convolutions with stride 1 are stacked on the raw image. What is the receptive field of the last layer?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( \lfloor (64 + 2 - 3)/2 \rfloor + 1 = \lfloor 31.5 \rfloor + 1 = 32 \): 32 × 32.</p>
+      <p><b>2.</b> Standard: \( 9 \cdot 128 \cdot 256 = 294{,}912 \). Separable: \( 9 \cdot 128 + 128 \cdot 256 = 1{,}152 + 32{,}768 = 33{,}920 \), about 8.7 times fewer.</p>
+      <p><b>3.</b> Each stride-1 layer adds \( k - 1 = 2 \): \( 1 + 4 \cdot 2 = 9 \), so 9 × 9.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Convolutions">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why does a CNN's parameter count not depend on the input image size?</div>
+      <div class="q-opts"><button class="q-opt">Images are always resized to 224 × 224</button><button class="q-opt">Pooling removes the extra pixels</button><button class="q-opt">The same small filters are applied at every position (weight sharing)</button><button class="q-opt">Only the first layer sees the image</button></div>
+      <div class="q-explain"><b>Weight sharing.</b> A filter's weights are reused across the whole image; a larger image costs more compute, not more parameters.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What problem did residual connections solve?</div>
+      <div class="q-opts"><button class="q-opt">Overfitting on small datasets</button><button class="q-opt">Very deep plain networks were hard to optimize; an identity path lets blocks learn small corrections and carries gradients to early layers</button><button class="q-opt">Convolutions could not handle color images</button><button class="q-opt">Models were too slow at inference</button></div>
+      <div class="q-explain"><b>Optimization of depth.</b> Plain networks got worse with depth even on training data; \( F(\mathbf{x}) + \mathbf{x} \) fixed that.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">You have 800 labelled images and must run on a phone. Which starting point is most sensible?</div>
+      <div class="q-opts"><button class="q-opt">A small pre-trained CNN such as a MobileNet or EfficientNet variant, fine-tuned</button><button class="q-opt">A large ViT trained from scratch</button><button class="q-opt">A ResNet-152 trained from scratch</button><button class="q-opt">A custom architecture designed for the task</button></div>
+      <div class="q-explain"><b>Pre-trained and small.</b> Little data favours a pre-trained backbone; the phone favours a mobile-friendly one.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="training">
+  <div class="section-head">
+    <span class="section-num">E4.2</span>
+    <div><h2>Training Vision Models on Real Data</h2><p>Transfer learning, augmentation, and the data problems that matter more than architecture.</p></div>
+  </div>
+
+  <p class="lead-p">A typical industrial vision project has hundreds or a few thousand labelled images, not ImageNet's 1.28 million. Two techniques make that enough: <strong>transfer learning</strong> starts from features learned on a huge dataset, and <strong>data augmentation</strong> multiplies the effective size of the small one.</p>
+
+  <h3 id="transfer">Transfer learning: probe, fine-tune, or something in between</h3>
+  <p>A pre-trained backbone maps an image to a feature vector (2,048 numbers for a ResNet-50) that already encodes edges, textures, parts and objects. You replace its final classification layer with one for your classes, then choose how much of the rest to train.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Strategy</th><th>What trains</th><th>When it fits</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Linear probe</strong></td><td>Only the new head; the backbone is frozen (you can even pre-compute features once)</td><td>Very little data (tens per class), or images similar to the pre-training data; fastest and least likely to overfit</td></tr>
+      <tr><td><strong>Partial fine-tuning</strong></td><td>The head plus the last block or two</td><td>Hundreds per class; the late layers are the most task-specific</td></tr>
+      <tr><td><strong>Full fine-tuning</strong></td><td>Everything, with a small learning rate for the backbone and a larger one for the head (<em>discriminative learning rates</em>)</td><td>Thousands per class, or images unlike the pre-training data (X-rays, satellite tiles, microscope slides)</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked"><div class="w-head">How much is actually trained?</div><div class="w-body">
+    <p>ResNet-50 has about 25.6 million parameters, including a final layer of \( 2{,}048 \times 1{,}000 + 1{,}000 = 2{,}049{,}000 \) for ImageNet's 1,000 classes. You need 10 classes.</p>
+    <ol class="w-steps">
+      <li><strong>New head:</strong> \( 2{,}048 \times 10 + 10 = 20{,}490 \) parameters.</li>
+      <li><strong>Linear probe:</strong> 20,490 trainable parameters, under 0.1% of the network. It is plain logistic regression on 2,048 fixed features (Phase 2), which a few hundred labelled images can fit well, especially with weight decay.</li>
+      <li><strong>Full fine-tuning:</strong> \( 25{,}557{,}032 - 2{,}049{,}000 + 20{,}490 \approx 23.5 \) million trainable parameters, which 500 images cannot pin down on their own; the pre-trained values act as the prior that keeps them sensible, which is why the backbone's learning rate is kept small (often 10 times smaller than the head's).</li>
+    </ol>
+    <div class="answer">Start with a linear probe: it takes minutes and gives a baseline. Fine-tune more only if the probe is clearly worse than the error rate you need, and compare on the same held-out set. A strong probe also tells you the backbone's features already fit the task.</div>
+  </div></div>
+
+  <h3 id="augmentation">Data augmentation</h3>
+  <p>Augmentation applies random, label-preserving transformations to each training image every time it is used, so the model never sees exactly the same picture twice. Each transform encodes a claim about your problem: <em>"the label doesn't change if..."</em>. Choosing them is domain knowledge, not a default.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Transform</th><th>Teaches the model that the label doesn't change under...</th><th>When it is wrong</th></tr></thead>
+    <tbody>
+      <tr><td>Horizontal flip</td><td>Mirroring</td><td>Text, road signs with arrows, left/right anatomy</td></tr>
+      <tr><td>Random resized crop</td><td>Scale and position (the object can be anywhere, at any size)</td><td>When the object fills only a small corner and crops can cut it out entirely</td></tr>
+      <tr><td>Rotation</td><td>Orientation</td><td>Digits 6 and 9; aerial images are fine at any angle, street scenes are not</td></tr>
+      <tr><td>Color jitter (brightness, contrast, saturation)</td><td>Lighting and camera differences</td><td>When color is the signal (ripeness of fruit, a red warning light)</td></tr>
+      <tr><td>Cutout / random erasing</td><td>Occlusion: classify even when part of the object is hidden</td><td>When the hidden part is the only evidence (a tiny defect)</td></tr>
+      <tr><td>Mixup, CutMix</td><td>Blend two images (or paste a patch of one into another) and mix their labels in proportion</td><td>Regularizes classification well; less natural for detection</td></tr>
+    </tbody>
+  </table></div>
+  <div class="demo">
+    <div class="demo-head"><span>🎲</span><h4>Augmentation Preview: one image, many training views</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-aug"></div>
+  </div>
+  <p>Augment the training set only. Validation and test images go through the <em>deterministic</em> part of the pipeline (resize, center crop, normalize) exactly as production images will, otherwise the metrics describe a different problem from the one you will face. A related trick, <strong>test-time augmentation</strong>, averages predictions over a few flips or crops at inference, buying a little accuracy for a multiple of the compute.</p>
+
+  <pre data-lang="python" data-title="finetune.py — torchvision transfer learning"><code>import torch
+from torch import nn
+from torchvision import models
+from torchvision.transforms import v2 as T
+
+weights = models.ResNet50_Weights.DEFAULT
+train_tf = T.Compose([
+    T.RandomResizedCrop(224, scale=(0.6, 1.0)),     # scale and position
+    T.RandomHorizontalFlip(),                       # only if mirroring keeps the label
+    T.ColorJitter(brightness=0.3, contrast=0.3),    # lighting differences
+    T.ToImage(), T.ToDtype(torch.float32, scale=True),
+    T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),   # ImageNet statistics
+])
+eval_tf = weights.transforms()                      # deterministic: resize 232, center-crop 224, normalize
+
+model = models.resnet50(weights=weights)
+model.fc = nn.Linear(model.fc.in_features, 10)      # new head for 10 classes
+
+optimizer = torch.optim.AdamW([
+    {"params": model.fc.parameters(), "lr": 1e-3},                          # the head learns fast
+    {"params": [p for n, p in model.named_parameters() if not n.startswith("fc.")], "lr": 1e-4},
+], weight_decay=0.05)                               # the backbone moves gently</code></pre>
+
+  <h3 id="vision-data">The data problems that matter more than the model</h3>
+  <ul>
+    <li><strong>Leakage between splits.</strong> Frames from the same video, photos of the same patient or the same product from slightly different angles must all land in the same split. Split by <em>group</em> (video, patient, product, day), never by image, or the test score measures memory (Phase 1).</li>
+    <li><strong>Shortcut learning.</strong> Models latch onto whatever separates the classes most easily: a hospital's watermark on X-rays, snow in pictures of wolves, the lighting of the line that produces defective parts. Inspect what the model looks at (saliency maps such as Grad-CAM) and test on images from a new site or camera.</li>
+    <li><strong>Label noise.</strong> A few percent of wrong labels is normal. Review the training images with the highest loss: many are mislabelled, and fixing them often helps more than any architecture change.</li>
+    <li><strong>Class imbalance.</strong> Defects are rare by design. Use weighted sampling or loss weights (or focal loss for detection, below), and report per-class recall and precision, not accuracy.</li>
+    <li><strong>Domain shift.</strong> A new camera, lens, season or factory changes the pixels. Collect a small labelled set from each new domain before rollout and monitor input statistics (brightness, blur, the backbone's embedding distribution) in production.</li>
+  </ul>
+  <div class="callout java"><span class="callout-title">Coming from enterprise systems</span><p>Treat the image dataset like a schema-managed table: versioned (DVC or object-store snapshots with a manifest), with a split column fixed once and stored, and label changes reviewed like code. Most "the model got worse" incidents in vision are data incidents.</p></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E4.2</span>
+    <ol>
+      <li>You classify chest X-rays as "normal" or "pneumonia". Which of flip, rotation by ±10°, color jitter and random erasing would you use, and why?</li>
+      <li>Your test accuracy is 99% but the model fails on images from a second hospital. Name two likely causes and how you would check each.</li>
+      <li>How many trainable parameters does a linear probe on a ResNet-50 have for 3 classes?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Small rotations and contrast/brightness changes model real positioning and exposure differences. Horizontal flips are risky: anatomy is left/right asymmetric (the heart is on the left), so a flip creates impossible images; many teams avoid it. Random erasing is reasonable if small. Saturation jitter is meaningless on grayscale images.</p>
+      <p><b>2.</b> Shortcut learning (markers, text or scanner artefacts specific to the first hospital): check with saliency maps and by masking those regions. Leakage (the same patients in train and test inflated the score): re-split by patient. Domain shift in the scanner: compare intensity histograms and embedding distributions between sites.</p>
+      <p><b>3.</b> \( 2{,}048 \times 3 + 3 = 6{,}147 \).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Training">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which images should be augmented?</div>
+      <div class="q-opts"><button class="q-opt">All images, so every split sees the same distribution</button><button class="q-opt">Only test images, to stress the model</button><button class="q-opt">Validation and test images, to get more of them</button><button class="q-opt">Training images only; evaluation uses the deterministic preprocessing production uses</button></div>
+      <div class="q-explain"><b>Training only.</b> Evaluation must mirror production. Test-time augmentation is a separate, deliberate choice.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Video frames are randomly split into train and test. What is the risk?</div>
+      <div class="q-opts"><button class="q-opt">Near-identical neighbouring frames end up on both sides, inflating test scores</button><button class="q-opt">The test set will be too small</button><button class="q-opt">The model will underfit</button><button class="q-opt">Augmentation will stop working</button></div>
+      <div class="q-explain"><b>Leakage.</b> Split by video (or another group) so the test set contains genuinely new footage.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why use a smaller learning rate for the backbone than for the new head when fine-tuning?</div>
+      <div class="q-opts"><button class="q-opt">The backbone has fewer parameters</button><button class="q-opt">Its pre-trained features are already good; large updates would destroy them before the new head has learned anything sensible</button><button class="q-opt">Backbones cannot be trained at all</button><button class="q-opt">It makes training faster</button></div>
+      <div class="q-explain"><b>Protect the prior.</b> The randomly initialized head produces large, noisy gradients early on; a small backbone learning rate limits the damage.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="detection">
+  <div class="section-head">
+    <span class="section-num">E4.3</span>
+    <div><h2>Object Detection</h2><p>Not just "what is in the image" but "what, where, and how many", and how to measure it honestly.</p></div>
+  </div>
+
+  <p class="lead-p">A detector outputs a variable-length list of <strong>boxes</strong>, each with a class and a confidence score. That makes both the model and its evaluation more involved than classification: we need a way to say whether a predicted box matches a real object, a way to remove duplicate predictions, and a metric that rewards both finding objects and not hallucinating them.</p>
+
+  <h3 id="iou">Intersection over union</h3>
+  <div class="eq"><span class="eq-label">Intersection over union (IoU)</span>
+    $$\mathrm{IoU}(A, B) = \frac{|A \cap B|}{|A \cup B|} = \frac{|A \cap B|}{|A| + |B| - |A \cap B|}$$
+    <p class="eq-plain">The overlap of two boxes as a fraction of the area they cover together: 1 for identical boxes, 0 for disjoint ones. A prediction "hits" a ground-truth object when their IoU exceeds a threshold, classically 0.5.</p>
+  </div>
+  <div class="worked"><div class="w-head">Computing IoU</div><div class="w-body">
+    <p>Boxes as (x1, y1, x2, y2): prediction \( A = (10, 10, 50, 50) \), ground truth \( B = (30, 30, 70, 70) \).</p>
+    <ol class="w-steps">
+      <li><strong>Areas:</strong> both are 40 × 40 = 1,600.</li>
+      <li><strong>Intersection:</strong> from \( (\max(10,30), \max(10,30)) = (30, 30) \) to \( (\min(50,70), \min(50,70)) = (50, 50) \): 20 × 20 = 400. (If either width or height comes out negative, the intersection is 0.)</li>
+      <li><strong>Union:</strong> \( 1{,}600 + 1{,}600 - 400 = 2{,}800 \).</li>
+      <li><strong>IoU:</strong> \( 400 / 2{,}800 \approx 0.14 \).</li>
+    </ol>
+    <div class="answer">Shifting a box by half its width in both directions leaves an IoU of only 0.14, far below 0.5. IoU is a strict measure; a box shifted by 10% of its size in one direction still scores about 0.82.</div>
+  </div></div>
+
+  <h3 id="detectors">How detectors work</h3>
+  <p>Three families cover most of what you will meet:</p>
+  <ul>
+    <li><strong>Two-stage detectors (Faster R-CNN, 2015).</strong> A region proposal network suggests a few hundred candidate boxes from the backbone's feature map; a second head classifies each candidate and refines its coordinates. Accurate and well understood; slower.</li>
+    <li><strong>One-stage detectors (YOLO, 2016 onwards; SSD; RetinaNet).</strong> Predict class scores and box offsets densely, at every location of one or more feature maps, in a single pass. Fast enough for real-time video; the YOLO line (now maintained in several open-source families) is the default for many production systems. RetinaNet introduced the <strong>focal loss</strong>, which down-weights the overwhelming number of easy background locations so training concentrates on the hard examples.</li>
+    <li><strong>Set-prediction transformers (DETR, 2020, and successors such as RT-DETR).</strong> A transformer decoder outputs a fixed set of box "queries", trained by matching predictions one-to-one to ground-truth objects with the Hungarian algorithm. Because each object is matched to exactly one prediction, no duplicate removal is needed.</li>
+  </ul>
+  <p>Most detectors also predict at several scales (a <em>feature pyramid</em>): fine, high-resolution feature maps for small objects and coarse ones for large objects. Small objects remain the hardest case; if they matter, increase the input resolution or tile large images.</p>
+
+  <h3 id="nms">Non-maximum suppression</h3>
+  <p>Dense detectors predict many overlapping boxes for the same object. <strong>Non-maximum suppression (NMS)</strong> keeps the best one: sort boxes by score; take the top box; delete every remaining box of the same class whose IoU with it exceeds a threshold; repeat with the next surviving box.</p>
+  <div class="worked"><div class="w-head">NMS by hand</div><div class="w-body">
+    <p>Four "person" boxes with scores A 0.95, B 0.90, C 0.75, D 0.60. Pairwise IoUs: A–B 0.82, A–C 0.10, B–C 0.12, C–D 0.70, A–D 0.05, B–D 0.04. Threshold 0.5.</p>
+    <ol class="w-steps">
+      <li><strong>Keep A</strong> (highest score). Suppress B (IoU 0.82 &gt; 0.5). C (0.10) and D (0.05) survive.</li>
+      <li><strong>Keep C</strong> (next highest survivor). Suppress D (IoU 0.70).</li>
+      <li><strong>Result:</strong> A and C, two people.</li>
+    </ol>
+    <div class="answer">The threshold encodes how much real objects overlap. In a crowd, two genuine people can overlap with IoU above 0.5, and NMS will delete one of them: raise the threshold for crowded scenes, lower it for sparse ones, and measure.</div>
+  </div></div>
+  <div class="demo">
+    <div class="demo-head"><span>📦</span><h4>IoU and NMS Playground: which boxes survive?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-nms"></div>
+  </div>
+
+  <h3 id="map">Measuring a detector: precision, recall and mAP</h3>
+  <p>For one class, sort all predictions on the test set by score. Walk down the list: a prediction is a <strong>true positive</strong> if it matches a not-yet-matched ground-truth box with IoU above the threshold, otherwise a <strong>false positive</strong> (a duplicate of an already-found object is a false positive too). After each prediction, compute precision (TP so far / predictions so far) and recall (TP so far / number of ground-truth objects). That traces a precision-recall curve.</p>
+  <div class="eq"><span class="eq-label">Average precision (all-point interpolation)</span>
+    $$\mathrm{AP} = \sum_{n} (R_n - R_{n-1})\, p_{\text{interp}}(R_n), \qquad p_{\text{interp}}(r) = \max_{\tilde{r} \ge r} p(\tilde{r})$$
+    <p class="eq-plain">The area under the precision-recall curve after replacing each precision with the best precision achievable at that recall or higher (which removes the zig-zags). <strong>mAP</strong> is the mean of AP over classes. PASCAL VOC reports it at IoU 0.5; the COCO benchmark averages it over ten IoU thresholds from 0.50 to 0.95 in steps of 0.05 (and over its 80 classes), which also rewards precise localization.</p>
+  </div>
+  <div class="worked"><div class="w-head">Average precision from a ranked list</div><div class="w-body">
+    <p>A test set contains 5 objects of a class. The detector's predictions, sorted by score, are: TP, TP, FP, TP, FP, TP, FP.</p>
+    <ol class="w-steps">
+      <li><strong>Running precision / recall:</strong> 1/1, 0.2 · 2/2, 0.4 · 2/3, 0.4 · 3/4, 0.6 · 3/5, 0.6 · 4/6, 0.8 · 4/7, 0.8.</li>
+      <li><strong>Interpolate:</strong> best precision at recall ≥ 0.2 is 1; at ≥ 0.4 is 1; at ≥ 0.6 is max(0.75, 0.6, 0.667, 0.571) = 0.75; at ≥ 0.8 is max(0.667, 0.571) = 0.667. Recall never reaches 1: one object was never found.</li>
+      <li><strong>Area:</strong> \( 0.2 \cdot 1 + 0.2 \cdot 1 + 0.2 \cdot 0.75 + 0.2 \cdot 0.667 = 0.683 \).</li>
+    </ol>
+    <div class="answer">AP = 0.68. The missed object caps the curve at recall 0.8 and costs up to 0.2 of AP on its own; the false positives cost the rest by lowering precision. AP summarizes the whole ranking; a deployed system still needs one <em>operating threshold</em>, chosen from the curve by the cost of a miss versus a false alarm (the same reasoning as Capstone 1).</div>
+  </div></div>
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Precision-Recall and AP: build the curve from ranked detections</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ap"></div>
+  </div>
+
+  <pre data-lang="python" data-title="detect.py — fine-tune and evaluate a YOLO detector (Ultralytics)"><code>from ultralytics import YOLO
+
+model = YOLO("yolo11n.pt")                  # small pre-trained detector (COCO classes)
+model.train(data="parcels.yaml",            # paths to images + YOLO-format label files, class names
+            epochs=100, imgsz=640, batch=16)
+metrics = model.val()                       # on the validation split
+print(metrics.box.map50, metrics.box.map)   # mAP@0.5 and COCO-style mAP@0.5:0.95
+
+results = model("conveyor_0412.jpg", conf=0.25, iou=0.5)   # score threshold, NMS IoU threshold
+for box in results[0].boxes:
+    print(box.cls, box.conf, box.xyxy)      # class, score, (x1, y1, x2, y2) in pixels
+model.export(format="onnx")                 # for ONNX Runtime, including from Java (E4.4)</code></pre>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E4.3</span>
+    <ol>
+      <li>Compute the IoU of (0, 0, 100, 100) and (10, 0, 110, 100).</li>
+      <li>A test set has 4 objects. Ranked predictions: TP, FP, TP, TP, FP. Compute the AP with all-point interpolation.</li>
+      <li>Why does a DETR-style detector not need NMS?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Intersection 90 × 100 = 9,000; union 10,000 + 10,000 − 9,000 = 11,000; IoU ≈ 0.82.</p>
+      <p><b>2.</b> Precision/recall: 1/1 at 0.25; 1/2 at 0.25; 2/3 at 0.5; 3/4 at 0.75; 3/5 at 0.75. Interpolated: 1 for recall up to 0.25; max(0.667, 0.75, 0.6) = 0.75 for 0.25–0.5; 0.75 for 0.5–0.75. AP = \( 0.25 \cdot 1 + 0.25 \cdot 0.75 + 0.25 \cdot 0.75 = 0.625 \).</p>
+      <p><b>3.</b> Training matches each ground-truth object to exactly one prediction (Hungarian matching), and penalizes the others as "no object", so the model learns not to produce duplicates.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Detection">
+    <div class="q" data-answer="2">
+      <div class="q-text">In a crowded scene, NMS removes some genuine people. What should you try first?</div>
+      <div class="q-opts"><button class="q-opt">Lower the NMS IoU threshold</button><button class="q-opt">Raise the score threshold</button><button class="q-opt">Raise the NMS IoU threshold, so only near-duplicates are suppressed</button><button class="q-opt">Remove NMS entirely</button></div>
+      <div class="q-explain"><b>Raise it.</b> Overlapping real objects exceed a low IoU threshold; a higher one suppresses only near-identical boxes. (Removing NMS floods the output with duplicates.)</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does COCO's mAP@[0.5:0.95] reward that mAP@0.5 does not?</div>
+      <div class="q-opts"><button class="q-opt">Tight, precise box localization</button><button class="q-opt">Faster inference</button><button class="q-opt">Detecting more classes</button><button class="q-opt">Higher confidence scores</button></div>
+      <div class="q-explain"><b>Localization.</b> Averaging over IoU thresholds up to 0.95 gives credit only to boxes that fit the object closely.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A detector predicts two boxes on the same object, both with IoU 0.8 to it. How are they counted?</div>
+      <div class="q-opts"><button class="q-opt">Two true positives</button><button class="q-opt">Both ignored</button><button class="q-opt">One true positive, averaged</button><button class="q-opt">The higher-scoring one is a true positive, the other a false positive</button></div>
+      <div class="q-explain"><b>One match per object.</b> Duplicates are false positives, which is what makes NMS (or set prediction) necessary.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="segmentation">
+  <div class="section-head">
+    <span class="section-num">E4.4</span>
+    <div><h2>Segmentation and Deployment</h2><p>Labelling every pixel, and getting a vision model to run where the images are.</p></div>
+  </div>
+
+  <h3 id="seg-types">Three kinds of segmentation</h3>
+  <ul>
+    <li><strong>Semantic segmentation</strong> assigns a class to every pixel ("road", "car", "sky") without separating individual objects: two touching cars are one "car" region.</li>
+    <li><strong>Instance segmentation</strong> outputs a separate mask for each object ("car 1", "car 2"), typically by adding a mask head to a detector (Mask R-CNN, 2017; segmentation variants of YOLO).</li>
+    <li><strong>Panoptic segmentation</strong> combines both: every pixel gets a class, and countable things also get an instance identity.</li>
+  </ul>
+  <p>The classic architecture for semantic segmentation is the <strong>U-Net</strong> (Ronneberger et al., 2015, for biomedical images): an <em>encoder</em> downsamples to capture context, a <em>decoder</em> upsamples back to full resolution, and <strong>skip connections</strong> copy high-resolution features from each encoder stage to the matching decoder stage, so fine boundaries are not lost in the bottleneck. U-Nets still dominate medical and industrial segmentation, and the same shape reappears inside diffusion models (E1).</p>
+  <p><strong>Promptable segmentation</strong> changed labelling and prototyping. The Segment Anything Model (SAM, Kirillov et al., 2023, and later versions that also track objects through video) produces a mask for whatever you point at with a click, a box or, through companion models, a text phrase. It does not know your classes, but it turns mask annotation from minutes into seconds per object, and pairing it with a detector gives instance masks without training a mask head.</p>
+
+  <div class="eq"><span class="eq-label">Mask overlap: IoU (Jaccard) and Dice</span>
+    $$\mathrm{IoU} = \frac{|P \cap G|}{|P \cup G|}, \qquad \mathrm{Dice} = \frac{2\,|P \cap G|}{|P| + |G|} = \frac{2\,\mathrm{IoU}}{1 + \mathrm{IoU}}$$
+    <p class="eq-plain">Both compare the predicted mask \( P \) with the ground truth \( G \), pixel by pixel. Dice is always at least as large as IoU, so never compare a Dice score with an IoU score. Semantic segmentation reports mean IoU over classes; medical imaging usually reports Dice. Because both ignore how far wrong pixels are from the boundary, safety-critical work adds a boundary metric such as the Hausdorff distance.</p>
+  </div>
+  <div class="worked"><div class="w-head">IoU versus Dice on one mask</div><div class="w-body">
+    <p>A predicted tumour mask covers 900 pixels, the ground truth 1,000, and they overlap on 800.</p>
+    <ol class="w-steps">
+      <li><strong>IoU:</strong> \( 800 / (900 + 1{,}000 - 800) = 800/1{,}100 \approx 0.727 \).</li>
+      <li><strong>Dice:</strong> \( 2 \cdot 800 / (900 + 1{,}000) = 1{,}600/1{,}900 \approx 0.842 \).</li>
+      <li><strong>Check:</strong> \( 2 \cdot 0.727 / 1.727 \approx 0.842 \).</li>
+    </ol>
+    <div class="answer">The same prediction is "0.73" or "0.84" depending on the metric. When a paper or a vendor quotes a segmentation score, find out which one it is.</div>
+  </div></div>
+
+  <h3 id="deploy">Deploying a vision model</h3>
+  <p>Vision models run in more varied places than language models: cloud GPUs, CPU servers, phones, cameras and factory PCs without internet. The same Phase 13 principles apply (export to a portable format, measure latency at the percentile you promise, monitor inputs), plus one vision-specific trap.</p>
+  <div class="callout danger"><span class="callout-title">Preprocessing parity</span><p>The model only works on pixels prepared <em>exactly</em> as in training: same resize method and size, same crop, same channel order (RGB vs BGR: OpenCV loads BGR), same layout (channels-first NCHW vs channels-last), same scaling to [0, 1] and the same per-channel mean and standard deviation. A mismatch does not crash; it silently lowers accuracy, sometimes by a lot. Write a parity test: run 50 images through the Python pipeline and the production pipeline and require the model outputs to agree to about \( 10^{-4} \).</p></div>
+  <p>Export the model to <strong>ONNX</strong> and run it with ONNX Runtime (or TensorRT on NVIDIA GPUs, OpenVINO on Intel, Core ML or LiteRT on phones). <strong>Quantization</strong> to 8-bit integers typically makes CNN inference two to four times faster on CPUs with a small accuracy loss; calibrate it on a few hundred representative images and re-run your evaluation, since some layers and classes are more sensitive than others. For video, the budget is per frame: 30 frames per second leaves 33 ms for decode, preprocessing, inference and postprocessing together, so skip frames or track objects between detections when the model is slower.</p>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="preprocess.py — the eval transform of finetune.py, written out"><code>import numpy as np
+from PIL import Image
+
+MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+def preprocess(path: str) -> np.ndarray:
+    img = Image.open(path).convert("RGB")                          # RGB, not BGR
+    w, h = img.size
+    if w &lt;= h:                                                     # shorter side to 232,
+        size = (232, int(232 * h / w))                             # longer side truncated,
+    else:                                                          # as torchvision does
+        size = (int(232 * w / h), 232)
+    img = img.resize(size, Image.BILINEAR)
+    left = int(round((img.width - 224) / 2))                       # center crop 224
+    top = int(round((img.height - 224) / 2))
+    img = img.crop((left, top, left + 224, top + 224))
+    x = np.asarray(img, dtype=np.float32) / 255.0                  # HWC in [0, 1]
+    x = (x - MEAN) / STD                                           # per-channel normalize
+    return x.transpose(2, 0, 1)[None]                              # NCHW, batch of 1</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="ImageClassifier.java (ONNX Runtime, same preprocessing)"><code>import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtException;
+import ai.onnxruntime.OrtSession;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.io.IOException;
+import java.nio.FloatBuffer;
+import java.util.Map;
+import javax.imageio.ImageIO;
+
+public class ImageClassifier implements AutoCloseable {
+    private static final float[] MEAN = {0.485f, 0.456f, 0.406f};
+    private static final float[] STD = {0.229f, 0.224f, 0.225f};
+    private final OrtEnvironment env = OrtEnvironment.getEnvironment();
+    private final OrtSession session;
+
+    public ImageClassifier(String modelPath) throws OrtException {
+        session = env.createSession(modelPath, new OrtSession.SessionOptions());
+    }
+
+    /** Must match the Python transform exactly: resize, crop, RGB, scale, normalize, NCHW. */
+    static float[] preprocess(BufferedImage src) {
+        int w0 = src.getWidth(), h0 = src.getHeight();
+        // shorter side to 232, longer side truncated, as torchvision does
+        int w = w0 &lt;= h0 ? 232 : (int) (232.0 * w0 / h0);
+        int h = w0 &lt;= h0 ? (int) (232.0 * h0 / w0) : 232;
+        BufferedImage resized = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = resized.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.drawImage(src, 0, 0, w, h, null);
+        g.dispose();
+        // center crop 224; rint rounds half to even, like Python's round()
+        int left = (int) Math.rint((w - 224) / 2.0), top = (int) Math.rint((h - 224) / 2.0);
+        float[] chw = new float[3 * 224 * 224];
+        for (int y = 0; y &lt; 224; y++) {
+            for (int x = 0; x &lt; 224; x++) {
+                int rgb = resized.getRGB(left + x, top + y);
+                int[] c = {(rgb &gt;&gt; 16) &amp; 0xFF, (rgb &gt;&gt; 8) &amp; 0xFF, rgb &amp; 0xFF};
+                for (int ch = 0; ch &lt; 3; ch++) {
+                    chw[ch * 224 * 224 + y * 224 + x] = (c[ch] / 255f - MEAN[ch]) / STD[ch];
+                }
+            }
+        }
+        return chw;                                   // channels-first (NCHW)
+    }
+
+    public float[] logits(File imageFile) throws IOException, OrtException {
+        float[] chw = preprocess(ImageIO.read(imageFile));
+        String input = session.getInputNames().iterator().next();
+        try (OnnxTensor x = OnnxTensor.createTensor(env, FloatBuffer.wrap(chw), new long[] {1, 3, 224, 224});
+             OrtSession.Result out = session.run(Map.of(input, x))) {
+            return ((float[][]) out.get(0).getValue())[0];
+        }
+    }
+
+    @Override
+    public void close() throws OrtException {
+        session.close();
+    }
+
+}</code></pre>
+    </div>
+  </div>
+  <p class="small muted">Image libraries implement "bilinear" resizing slightly differently (Pillow, OpenCV and Java2D antialias differently when shrinking), so expect small numeric differences; the parity test tells you whether they matter. For a perfect match, do the resize once, upstream, or resize inside the exported model.</p>
+
+  <h3 id="vlm-or-detector">A dedicated model or a vision-language model?</h3>
+  <p>Since E1's vision-language models can answer "is there a crack in this weld?" from a prompt, why train anything? Because the two have very different economics and guarantees.</p>
+  <div class="worked"><div class="w-head">One million images a day</div><div class="w-body">
+    <p>Quality inspection on 1,024 × 768 images, about \( 1{,}024 \times 768 / 750 \approx 1{,}049 \) input tokens each with Claude (E1), plus about 100 output tokens.</p>
+    <ol class="w-steps">
+      <li><strong>Haiku 5.5</strong> ($0.10 / $0.50 per million): \( 1{,}049 \times 0.10/10^6 + 100 \times 0.50/10^6 \approx \$0.000155 \) per image, about <strong>$155 a day</strong>.</li>
+      <li><strong>Opus 5.5</strong> ($4 / $20): \( 1{,}049 \times 4/10^6 + 100 \times 20/10^6 \approx \$0.0062 \) per image, about <strong>$6,200 a day</strong>.</li>
+      <li><strong>A small fine-tuned detector</strong> runs in milliseconds per image on hardware you already own or rent by the hour, with no per-image fee and no network dependency.</li>
+    </ol>
+    <div class="answer">At high volume, fixed classes and strict latency, train a dedicated model. A vision-language model wins for low volume, open-ended questions ("describe anything unusual"), changing requirements, reading text, and for <em>bootstrapping</em>: use it to pre-label thousands of images that humans then correct, and train the small model on the result.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Check your understanding · E4.4</span>
+    <ol>
+      <li>A segmentation model has IoU 0.6 on a class. What is its Dice score?</li>
+      <li>Accuracy drops from 94% offline to 71% in a Java service using the same ONNX file. List three preprocessing differences to check first.</li>
+      <li>You need masks for 50,000 images of a new product line, and have a detector that already finds the products. How could SAM help?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 2 \cdot 0.6 / 1.6 = 0.75 \).</p>
+      <p><b>2.</b> Channel order (BGR vs RGB), layout (NHWC vs NCHW), normalization (missing mean/std, or 0–255 instead of 0–1); also resize and crop sizes, and EXIF rotation of phone photos.</p>
+      <p><b>3.</b> Prompt SAM with each detected box to get a mask, have annotators correct only the bad masks, and train a segmentation model (or use the detector + SAM pipeline directly if its speed is acceptable).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Segmentation &amp; deployment">
+    <div class="q" data-answer="1">
+      <div class="q-text">What do the skip connections in a U-Net provide?</div>
+      <div class="q-opts"><button class="q-opt">Faster training through residual learning only</button><button class="q-opt">High-resolution encoder features to the decoder, so fine boundaries survive the bottleneck</button><button class="q-opt">Instance identities for each object</button><button class="q-opt">Data augmentation</button></div>
+      <div class="q-explain"><b>Detail.</b> The bottleneck holds context; skip connections bring back where the edges are.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Two touching cars appear as one region with one label. Which task is this?</div>
+      <div class="q-opts"><button class="q-opt">Instance segmentation</button><button class="q-opt">Panoptic segmentation</button><button class="q-opt">Object detection</button><button class="q-opt">Semantic segmentation</button></div>
+      <div class="q-explain"><b>Semantic.</b> It labels pixels by class without separating instances.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which situation favours a vision-language model over a trained detector?</div>
+      <div class="q-opts"><button class="q-opt">A few hundred images a day with open-ended questions that change monthly</button><button class="q-opt">Ten million frames a day on an offline factory PC</button><button class="q-opt">A 30 fps video stream with a 33 ms budget</button><button class="q-opt">A fixed set of three defect classes with 20,000 labelled examples</button></div>
+      <div class="q-explain"><b>Low volume, open-ended.</b> The others favour a small, fast, dedicated model.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A 416 × 416 image passes through five 3 × 3 convolutions with stride 2 and padding 1. What is the final feature-map size, and what is the jump (input pixels between neighbouring output positions)?</li>
+      <li><span class="lvl e">warm-up</span>Predicted mask 1,200 pixels, ground truth 1,000, overlap 900. Compute IoU and Dice.</li>
+      <li><span class="lvl m">core</span>Run NMS with threshold 0.5 on boxes (score): A 0.9, B 0.8, C 0.7, D 0.6, with IoUs A–B 0.6, A–C 0.3, A–D 0.2, B–C 0.7, B–D 0.1, C–D 0.55. Which boxes survive? What changes with threshold 0.65?</li>
+      <li><span class="lvl m">core</span>Six ground-truth objects; ranked predictions TP, TP, TP, FP, FP, TP, TP, FP. Compute AP with all-point interpolation.</li>
+      <li><span class="lvl m">core</span>Replace a 3 × 3 convolution from 512 to 512 channels on a 14 × 14 feature map with a depthwise-separable one. Compute the multiply-adds of each (ignore biases).</li>
+      <li><span class="lvl h">challenge</span>Design a system that counts and classifies parcels on a conveyor at 20 frames per second, with three parcel types, a budget of one CPU-only industrial PC per line, and a requirement to flag damaged parcels. Cover data collection, model choice, evaluation, deployment and monitoring.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Each layer: \( \lfloor (W + 2 - 3)/2 \rfloor + 1 = \lceil W/2 \rceil \): 416 → 208 → 104 → 52 → 26 → 13. The jump doubles each time: \( 2^5 = 32 \). (This is why YOLO-style detectors talk about a "stride 32" output grid of 13 × 13 for 416-pixel inputs.)</p>
+      <p><b>2.</b> IoU \( = 900/(1{,}200 + 1{,}000 - 900) = 900/1{,}300 \approx 0.692 \). Dice \( = 1{,}800/2{,}200 \approx 0.818 \).</p>
+      <p><b>3.</b> Keep A; suppress B (0.6). C (0.3) and D (0.2) survive. Keep C; suppress D (0.55). Survivors: A, C. With 0.65: keep A; B (0.6) survives; keep B; suppress C (0.7); keep D (A–D 0.2, B–D 0.1). Survivors: A, B, D. The threshold changes the count from 2 to 3.</p>
+      <p><b>4.</b> P/R after each: 1/1 (0.167), 2/2 (0.333), 3/3 (0.5), 3/4 (0.5), 3/5 (0.5), 4/6 (0.667), 5/7 (0.833), 5/8 (0.833). Interpolated: 1.0 up to recall 0.5 (three steps of 1/6); then max(0.667, 0.714, 0.625) = 0.714 for 0.5–0.667; 0.714 for 0.667–0.833. AP \( = 3 \cdot \tfrac{1}{6} \cdot 1 + \tfrac{1}{6} \cdot 0.714 + \tfrac{1}{6} \cdot 0.714 \approx 0.5 + 0.238 = 0.738 \).</p>
+      <p><b>5.</b> Output stays 14 × 14 = 196 positions. Standard: \( 196 \cdot 9 \cdot 512 \cdot 512 \approx 462 \) million. Separable: depthwise \( 196 \cdot 9 \cdot 512 \approx 0.90 \) million plus pointwise \( 196 \cdot 512 \cdot 512 \approx 51.4 \) million, about 52.3 million in total, roughly 8.8 times fewer.</p>
+      <p><b>6.</b> One strong design: collect footage from each line across shifts and lighting, split by day and line; label boxes for the three types plus "damaged" as an attribute (or a second classifier on crops). Use a small one-stage detector (nano/small size) at a resolution that keeps small parcels at least about 20 pixels across, exported to ONNX and INT8-quantized for the CPU; measure p99 frame time including decode. Count with a tracker (ID per parcel across frames, count when crossing a virtual line) rather than per-frame detections, which would count each parcel many times. Evaluate mAP per class and, more importantly, the end-to-end count error per hour and recall on damaged parcels at the chosen threshold. Route uncertain "damaged" decisions to a person with the image. Monitor input brightness and blur, detection counts per minute against the line's sorter counts, and re-label a sample weekly.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Deep Residual Learning for Image Recognition</span><span class="rl-meta">He et al. · CVPR, 2016</span><span class="rl-why">ResNet: the residual block and why depth stopped hurting.</span></li>
+    <li><span class="rl-title">MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications</span><span class="rl-meta">Howard et al. · 2017</span><span class="rl-why">Depthwise-separable convolutions and width/resolution multipliers.</span></li>
+    <li><span class="rl-title">A ConvNet for the 2020s</span><span class="rl-meta">Liu et al. (ConvNeXt) · CVPR, 2022</span><span class="rl-why">Which transformer-era design choices made CNNs competitive again.</span></li>
+    <li><span class="rl-title">Focal Loss for Dense Object Detection</span><span class="rl-meta">Lin et al. (RetinaNet) · ICCV, 2017</span><span class="rl-why">The class-imbalance problem in one-stage detectors and its fix.</span></li>
+    <li><span class="rl-title">End-to-End Object Detection with Transformers</span><span class="rl-meta">Carion et al. (DETR) · ECCV, 2020</span><span class="rl-why">Detection as set prediction with Hungarian matching.</span></li>
+    <li><span class="rl-title">U-Net: Convolutional Networks for Biomedical Image Segmentation</span><span class="rl-meta">Ronneberger, Fischer &amp; Brox · MICCAI, 2015</span><span class="rl-why">The encoder–decoder with skip connections.</span></li>
+    <li><span class="rl-title">Segment Anything</span><span class="rl-meta">Kirillov et al. · ICCV, 2023</span><span class="rl-why">Promptable segmentation and the data engine behind it.</span></li>
+    <li><span class="rl-title">CS231n: Deep Learning for Computer Vision</span><span class="rl-meta">Stanford course notes (free)</span><span class="rl-why">The classic course; its convolution and training notes are still excellent.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>From filters to boxes to pixels, and onto the device.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Conv output size">⌊(W + 2P − D(K−1) − 1)/S⌋ + 1. Parameters: K²·C_in·C_out (+ C_out biases), independent of image size.</div>
+    <div class="flash" data-front="Receptive field">r_l = r_{l−1} + (k_l − 1)·j_{l−1}; the jump j multiplies by each stride. Early stride grows it fast.</div>
+    <div class="flash" data-front="Residual block">y = F(x) + x: layers learn a correction; the identity path carries gradients. Made very deep networks trainable.</div>
+    <div class="flash" data-front="Depthwise-separable conv">Per-channel K×K, then 1×1 mixing. Cost ratio 1/C_out + 1/K² (≈ 1/9 for 3×3).</div>
+    <div class="flash" data-front="CNN vs ViT">CNNs: locality prior, better with little data and on edge devices. ViTs: best general features with large-scale pre-training.</div>
+    <div class="flash" data-front="Linear probe">Freeze the backbone, train only a new head. The first baseline for any vision task.</div>
+    <div class="flash" data-front="Augmentation">Random label-preserving transforms on training images only. Each one is a claim about your domain.</div>
+    <div class="flash" data-front="Group split">Split by video, patient, product or day, not by image, to avoid leakage.</div>
+    <div class="flash" data-front="IoU">Intersection / union of two boxes or masks. Detection match: IoU ≥ threshold (often 0.5).</div>
+    <div class="flash" data-front="NMS">Keep the highest-scoring box, drop overlapping boxes above an IoU threshold, repeat. Threshold trades duplicates against crowded scenes.</div>
+    <div class="flash" data-front="Average precision">Area under the interpolated precision-recall curve. COCO mAP averages over IoU 0.50–0.95 and 80 classes.</div>
+    <div class="flash" data-front="Segmentation types">Semantic: class per pixel. Instance: mask per object. Panoptic: both.</div>
+    <div class="flash" data-front="Dice vs IoU">Dice = 2·IoU/(1 + IoU); always ≥ IoU. Never compare one with the other.</div>
+    <div class="flash" data-front="Preprocessing parity">Same resize, crop, RGB order, NCHW layout and normalization in production as in training. Test it.</div>
+    <div class="flash" data-front="VLM or detector?">VLM: low volume, open-ended, changing questions, pre-labelling. Detector: high volume, fixed classes, latency, offline.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Fine-tune a pre-trained ResNet or EfficientNet on a small dataset of your own photos twice: as a linear probe and fully fine-tuned. Compare accuracy and training time.</li>
+      <li>Implement IoU, NMS and AP in about 60 lines of Python or Java, and check them against a library on a few hundred random boxes.</li>
+      <li>Train a small YOLO model on a public dataset of 1,000 images, export it to ONNX, and run it from Java with ONNX Runtime; write the preprocessing parity test.</li>
+      <li>Label 50 images with SAM-assisted masks and time yourself against drawing polygons by hand.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-04.js"></script>
+</body>
+</html>

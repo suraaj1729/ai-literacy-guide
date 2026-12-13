@@ -13,7 +13,8 @@
   var POS = {
     0: [125, 590], 1: [228, 522], 2: [335, 578], 3: [455, 478], 4: [548, 400], 5: [648, 282], 6: [765, 222],
     7: [885, 278], 8: [968, 356], 9: [888, 446], 10: [990, 522], 11: [1090, 458], 12: [1012, 636], 13: [1128, 612],
-    14: [118, 352], 15: [130, 262], 16: [228, 150], 17: [1150, 524]
+    14: [118, 352], 15: [130, 262], 16: [228, 150], 17: [1150, 524],
+    18: [330, 112], 19: [430, 138], 20: [470, 232], 21: [392, 286]
   };
   var REGIONS = [
     ["The Shire", "Book I · Foundations", 245, 668],
@@ -52,7 +53,7 @@
     if (last && PH[last.phase] && pct[last.phase] < 100) here = last.phase;
     var r = rng(1729);
 
-    var svg = mk("svg", { viewBox: "0 0 " + W + " " + H, class: "jm-svg", role: "img", "aria-label": "Illustrated map of the course: a road through fourteen phases to the capstones at Mount Doom, and a harbor with three electives" });
+    var svg = mk("svg", { viewBox: "0 0 " + W + " " + H, class: "jm-svg", role: "img", "aria-label": "Illustrated map of the course: a road through fourteen phases to the capstones at Mount Doom, and a harbor road through the electives" });
     var defs = mk("defs", {}, svg);
     var f = mk("filter", { id: "jm-paper", x: "0", y: "0", width: "100%", height: "100%" }, defs);
     mk("feTurbulence", { type: "fractalNoise", baseFrequency: "0.8", numOctaves: "3", seed: "7", result: "n" }, f);
@@ -80,11 +81,11 @@
     // road geometry (sampled for terrain avoidance)
     var pts = core.map(function (id) { return POS[id]; }), segs = [], samples = [];
     for (var i = 0; i < pts.length - 1; i++) { var s = seg(pts, i); segs.push(s); for (var t = 0; t <= 1; t += 0.05) samples.push(bez(s, t)); }
-    var hav = [POS[0], [92, 470], POS[14], POS[15], POS[16]];
+    var hav = [POS[0], [92, 470]].concat([14, 15, 16, 18, 19, 20, 21].filter(function (id) { return PH[id]; }).map(function (id) { return POS[id]; }));
     for (var h = 0; h < hav.length - 1; h++) { var hs = seg(hav, h); for (var t2 = 0; t2 <= 1; t2 += 0.1) samples.push(bez(hs, t2)); }
     function clear(x, y, d) {
       for (var k = 0; k < samples.length; k++) { var dx = samples[k][0] - x, dy = samples[k][1] - y; if (dx * dx + dy * dy < d * d) return false; }
-      for (var id in POS) { var dx2 = POS[id][0] - x, dy2 = POS[id][1] - y; if (dx2 * dx2 + dy2 * dy2 < 46 * 46) return false; }
+      for (var id in POS) { if (!PH[id]) continue; var dx2 = POS[id][0] - x, dy2 = POS[id][1] - y; if (dx2 * dx2 + dy2 * dy2 < 46 * 46) return false; }
       if (x > 360 && x < 840 && y < 96) return false;                       // title cartouche
       for (var q = 0; q < REGIONS.length; q++) { var R = REGIONS[q]; if (Math.abs(x - R[2]) < 112 && y > R[3] - 30 && y < R[3] + 24) return false; }
       if (x > 1060 && y < 160) return false;                                   // compass

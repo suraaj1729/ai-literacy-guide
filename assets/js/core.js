@@ -46,10 +46,12 @@
     { id: 16, label: "E3", elective: true, file: "elective-03-ai-product.html", title: "AI Product & Strategy", short: "AI Product", rgb: "250,204,21", icon: "🧭", ready: true, sections: 4,
       blurb: "Choosing problems worth solving with AI, build vs. buy, estimating value and cost, designing for errors and oversight, and governance." },
     { id: 17, label: "14", capstone: true, file: "phase-14-capstones.html", title: "Capstone Projects", short: "Capstones", rgb: "251,146,60", icon: "🌋", ready: true, sections: 6,
-      blurb: "Five portfolio projects with a spec, reference architecture, milestones and a scoring rubric: churn prediction, a Spring AI docs assistant, an MCP-powered agent, a fine-tuned extractor and a production Kafka pipeline." }
+      blurb: "Five portfolio projects with a spec, reference architecture, milestones and a scoring rubric: churn prediction, a Spring AI docs assistant, an MCP-powered agent, a fine-tuned extractor and a production Kafka pipeline." },
+    { id: 18, label: "E4", elective: true, file: "elective-04-computer-vision.html", title: "Computer Vision in Depth", short: "Vision", rgb: "56,189,248", icon: "👁️", ready: true, sections: 4,
+      blurb: "Convolution arithmetic and modern CNNs, transfer learning and augmentation, object detection with IoU, NMS and mAP, segmentation, and deploying vision models from Python and Java." }
   ];
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.
-  var ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16].map(function (id) { return PHASES[id]; });
+  var ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18].map(function (id) { return PHASES[id]; });
   function neighbor(p, step) { var i = ORDER.indexOf(p); return i < 0 ? null : ORDER[i + step] || null; }
   function phaseLabel(p) { return p.label || String(p.id).padStart(2, "0"); }
   function phaseName(p) { return p.elective ? "Elective " + p.label.slice(1) : "Phase " + (p.capstone ? p.label : p.id); }
@@ -60,7 +62,7 @@
     { name: "Book III", realm: "Rivendell",          theme: "The Transformer",    phases: [5, 6],    line: "The council where the secret of attention is revealed." },
     { name: "Book IV",  realm: "The Forge",          theme: "Building with LLMs", phases: [7, 8, 9, 10, 11], line: "Where engineers forge real applications from raw model power." },
     { name: "Book V",   realm: "Minas Tirith",       theme: "Production",         phases: [12, 13, 17], line: "Defend the realm: evaluation, safety and running AI at scale. Then carry it all to Mount Doom: the capstones." },
-    { name: "Book VI",  realm: "The Grey Havens",    theme: "Electives",          phases: [14, 15, 16], elective: true, line: "Beyond the main road: specialist paths for when your work leads there. Take any, in any order." }
+    { name: "Book VI",  realm: "The Grey Havens",    theme: "Electives",          phases: [14, 15, 16, 18], elective: true, line: "Beyond the main road: specialist paths for when your work leads there. Take any, in any order." }
   ];
 
   /* ------------------------------------------------------------------
@@ -626,7 +628,7 @@
     function size() {
       var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       var w = cv.clientWidth || cv.parentNode.clientWidth;
-      var h = opts.aspect ? Math.round(w / opts.aspect) : (opts.height || 320);
+      var h = opts.aspect ? Math.round(w / opts.aspect) : (typeof opts.height === "function" ? opts.height(w) : (opts.height || 320));
       if (opts.maxHeight) h = Math.min(h, opts.maxHeight);
       if (opts.minHeight) h = Math.max(h, opts.minHeight);
       cv.style.height = h + "px";
