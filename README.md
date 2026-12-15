@@ -34,6 +34,7 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | E4 | Elective: computer vision in depth (CNNs, detection, segmentation, deployment) |
 | E5 | Elective: reinforcement learning (MDPs, Q-learning, policy gradients and PPO, bandits) |
 | E6 | Elective: causal inference (potential outcomes, causal graphs, A/B testing, observational methods, uplift) |
+| E7 | Elective: data engineering for ML (Parquet and table formats, point-in-time joins and leakage, feature stores, streaming features with Kafka Streams, data quality, MinHash deduplication, labels) |
 
 ## Structure
 

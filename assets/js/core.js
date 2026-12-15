@@ -52,10 +52,12 @@
     { id: 19, label: "E5", elective: true, file: "elective-05-reinforcement-learning.html", title: "Reinforcement Learning", short: "RL", rgb: "52,211,153", icon: "🕹️", ready: true, sections: 4,
       blurb: "Markov decision processes and the Bellman equations, Q-learning and SARSA, deep Q-networks, policy gradients and PPO, and production RL: bandits, Thompson sampling and off-policy evaluation." },
     { id: 20, label: "E6", elective: true, file: "elective-06-causal-inference.html", title: "Causal Inference", short: "Causal", rgb: "163,230,53", icon: "⚖️", ready: true, sections: 4,
-      blurb: "Potential outcomes and causal graphs, A/B tests done right (power, peeking, SRM, CUPED), propensity scores and doubly robust estimation, natural experiments and uplift modelling." }
+      blurb: "Potential outcomes and causal graphs, A/B tests done right (power, peeking, SRM, CUPED), propensity scores and doubly robust estimation, natural experiments and uplift modelling." },
+    { id: 21, label: "E7", elective: true, file: "elective-07-data-engineering.html", title: "Data Engineering for ML", short: "Data eng", rgb: "45,212,191", icon: "🛢️", ready: true, sections: 4,
+      blurb: "Parquet, table formats and pruning, point-in-time joins and leakage, feature stores and skew, streaming features with Kafka Streams, data quality, versioning, MinHash deduplication and labels." }
   ];
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.
-  var ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18, 19, 20].map(function (id) { return PHASES[id]; });
+  var ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18, 19, 20, 21].map(function (id) { return PHASES[id]; });
   function neighbor(p, step) { var i = ORDER.indexOf(p); return i < 0 ? null : ORDER[i + step] || null; }
   function phaseLabel(p) { return p.label || String(p.id).padStart(2, "0"); }
   function phaseName(p) { return p.elective ? "Elective " + p.label.slice(1) : "Phase " + (p.capstone ? p.label : p.id); }
@@ -66,7 +68,7 @@
     { name: "Book III", realm: "Rivendell",          theme: "The Transformer",    phases: [5, 6],    line: "The council where the secret of attention is revealed." },
     { name: "Book IV",  realm: "The Forge",          theme: "Building with LLMs", phases: [7, 8, 9, 10, 11], line: "Where engineers forge real applications from raw model power." },
     { name: "Book V",   realm: "Minas Tirith",       theme: "Production",         phases: [12, 13, 17], line: "Defend the realm: evaluation, safety and running AI at scale. Then carry it all to Mount Doom: the capstones." },
-    { name: "Book VI",  realm: "The Grey Havens",    theme: "Electives",          phases: [14, 15, 16, 18, 19, 20], elective: true, line: "Beyond the main road: specialist paths for when your work leads there. Take any, in any order." }
+    { name: "Book VI",  realm: "The Grey Havens",    theme: "Electives",          phases: [14, 15, 16, 18, 19, 20, 21], elective: true, line: "Beyond the main road: specialist paths for when your work leads there. Take any, in any order." }
   ];
 
   /* ------------------------------------------------------------------

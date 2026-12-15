@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elective 7 · Data Engineering for ML — The One Guide</title>
+<meta name="description" content="The data side of machine learning: columnar storage, Parquet and table formats, partitioning and pruning, point-in-time joins and leakage, feature stores and training-serving skew, streaming features with Kafka Streams, data quality and contracts, versioning, near-duplicate detection with MinHash, and label quality.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="21">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Elective 7 · Book VI · The Grey Havens</span>
+      <h1>Data Engineering <span class="accent">for ML</span></h1>
+      <p class="lede">Ask anyone who has shipped machine learning where the time went, and the answer is rarely the model. It went into getting the right data, at the right moment, in the right shape, and keeping it that way. This elective covers the data side of ML systems: <strong>how training data is stored and read efficiently</strong>, <strong>how features are joined without leaking the future</strong>, <strong>how fresh features are computed from Kafka streams</strong>, and <strong>how to keep datasets trustworthy</strong>: quality checks, versioning, deduplication and labels. If you have built Spring services, Kafka pipelines and databases, most of the machinery will be familiar; what is new is the set of ways it can quietly ruin a model.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>4</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Phases 1, 2, 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">E7</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this elective you will be able to</h4>
+    <ul>
+      <li>Explain how Parquet and table formats such as Iceberg and Delta Lake store data, and estimate how much of a table a query must read</li>
+      <li>Choose partitioning and sort orders for the queries you run, and avoid the small-files problem</li>
+      <li>Recognize the common forms of data leakage and build training sets with point-in-time joins, in Python or Java</li>
+      <li>Describe what a feature store does and how to prevent training–serving skew</li>
+      <li>Compute streaming features with event-time windows in Kafka Streams, and reason about late events, grace periods and exactly-once processing</li>
+      <li>Keep datasets trustworthy: quality checks, schema contracts, versioning, near-duplicate removal with MinHash, and label quality</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="storage">
+  <div class="section-head">
+    <span class="section-num">E7.1</span>
+    <div><h2>Storing Data for ML: Formats, Tables and Layout</h2><p>Where training data lives, and why the same query can read a hundred megabytes or a hundred kilobytes.</p></div>
+  </div>
+
+  <p class="lead-p">A model is trained on a few gigabytes; the tables it is drawn from hold terabytes. Every experiment, backfill and retraining job scans those tables, so the way they are laid out on disk decides whether an iteration takes a minute or an hour, and whether a month of experiments costs tens of dollars or thousands. The good news for a backend engineer is that the principles are the ones you already use for databases: read less, read sequentially, and let metadata answer questions before you touch the data.</p>
+
+  <h3 id="lifecycle">The data behind a model</h3>
+  <p>Figure E7.1 shows the typical path. Operational databases and application events are the <strong>sources</strong>. <strong>Ingestion</strong> copies them out, either in batches or continuously. A <strong>lakehouse</strong> (object storage such as S3 with a table format on top) keeps the raw copy and progressively cleaned versions; Databricks popularized the names <em>bronze</em> (raw, as ingested), <em>silver</em> (cleaned, deduplicated, conformed to shared keys) and <em>gold</em> (aggregates and features ready for use). Features flow to an <strong>offline store</strong> for building training sets and to an <strong>online store</strong> for low-latency serving. Around all of it sit the concerns of Section E7.4: quality checks, versioning, lineage and monitoring.</p>
+
+  <figure class="diagram" role="img" aria-label="The ML data lifecycle: sources flow through ingestion into lakehouse tables and stream processing, then to an offline store for training and an online store for serving, with quality, versioning and monitoring underneath"><svg viewBox="0 0 640 300"><defs><marker id="ah-e7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="30" width="120" height="36" rx="8" class="d-box"/><text x="70" y="52" class="d-t d-c">OLTP database</text>
+    <rect x="10" y="106" width="120" height="36" rx="8" class="d-box"/><text x="70" y="128" class="d-t d-c">app events</text>
+    <rect x="10" y="182" width="120" height="36" rx="8" class="d-box"/><text x="70" y="204" class="d-t d-c">files, APIs</text>
+    <rect x="165" y="30" width="120" height="36" rx="8" class="d-box"/><text x="225" y="52" class="d-t d-c">CDC (Debezium)</text>
+    <rect x="165" y="106" width="120" height="36" rx="8" class="d-acc"/><text x="225" y="128" class="d-t d-c">Kafka topics</text>
+    <rect x="165" y="182" width="120" height="36" rx="8" class="d-box"/><text x="225" y="204" class="d-t d-c">batch ELT</text>
+    <rect x="320" y="30" width="140" height="112" rx="8" class="d-acc"/><text x="390" y="50" class="d-t d-c">lakehouse tables</text><text x="390" y="76" class="d-s d-c">bronze · raw</text><text x="390" y="98" class="d-s d-c">silver · cleaned</text><text x="390" y="120" class="d-s d-c">gold · features</text>
+    <rect x="320" y="182" width="140" height="36" rx="8" class="d-box"/><text x="390" y="204" class="d-t d-c">stream processing</text>
+    <rect x="495" y="30" width="135" height="58" rx="8" class="d-ok"/><text x="562" y="52" class="d-t d-c">offline store</text><text x="562" y="72" class="d-s d-c">training sets</text>
+    <rect x="495" y="160" width="135" height="58" rx="8" class="d-ok"/><text x="562" y="182" class="d-t d-c">online store</text><text x="562" y="202" class="d-s d-c">model serving</text>
+    <rect x="10" y="250" width="620" height="36" rx="8" class="d-box"/><text x="320" y="272" class="d-s d-c">quality checks · schema contracts · versioning · lineage · monitoring</text>
+    <path d="M130,48 H163" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M225,66 V104" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M130,124 H163" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M130,200 H163" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M285,124 H318" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M285,195 L318,138" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M285,134 L318,192" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M460,60 H493" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M460,128 L493,168" class="d-arrow" marker-end="url(#ah-e7)"/>
+    <path d="M460,200 H493" class="d-arrow" marker-end="url(#ah-e7)"/>
+  </svg></figure>
+  <span class="fig-cap">Figure E7.1 · The data path of a typical ML system. Batch and streaming routes meet in the feature stores.</span>
+
+  <h3 id="ingestion">Batch, streams and change data capture</h3>
+  <p>There are two ways to get data out of a source system. <strong>Batch</strong> extraction copies a table or a day's files on a schedule. The older pattern was ETL (extract, transform, load: clean the data before loading it); with cheap storage and powerful warehouses, <strong>ELT</strong> is now the norm: load the raw data first, then transform it with SQL inside the warehouse (often with dbt), so the raw copy is always there to reprocess. <strong>Streaming</strong> ingestion delivers each change within seconds, usually through Kafka.</p>
+  <p>For operational databases, the robust way to stream is <strong>change data capture</strong> (CDC). Instead of polling with <code>SELECT ... WHERE updated_at &gt; ?</code>, which misses deletes and puts load on the database, a CDC connector such as Debezium reads the database's own transaction log (the MySQL binlog, PostgreSQL's write-ahead log through logical decoding) and publishes every insert, update and delete as an event, in commit order. For ML this matters twice. First, the change history is exactly what point-in-time features need (Section E7.2): a table that is updated in place forgets what a row looked like last month, but its CDC stream remembers. Second, when a service needs to publish events and update its database consistently, the <strong>outbox pattern</strong> (write the event to an outbox table in the same transaction, and let CDC publish it) avoids the dual-write problem you may know from microservices.</p>
+
+  <h3 id="columnar">Row stores, column stores and Parquet</h3>
+  <p>An OLTP database such as PostgreSQL stores each row's values together, which is ideal for "fetch order 4711 with all its fields". Analytical queries and ML feature pipelines do the opposite: they read a few columns across millions of rows. A <strong>columnar</strong> format stores each column's values together, so a query reads only the columns it needs, and similar values sit next to each other, which makes them compress well.</p>
+  <p><strong>Apache Parquet</strong>, created at Twitter and Cloudera in 2013 and modelled on the record format of Google's Dremel, is the standard columnar file format for data lakes. A Parquet file is organized in three levels:</p>
+  <div class="grid-3">
+    <div class="card"><h5><span class="ico">🧱</span>Row groups</h5><p>Horizontal slices of the table, typically tens of thousands to a million rows (pyarrow writes at most 1,048,576 rows per group by default; Java writers aim for about 128 MB). Each can be read independently.</p></div>
+    <div class="card"><h5><span class="ico">📏</span>Column chunks</h5><p>Inside a row group, one chunk per column, stored contiguously. A query that needs 3 columns of 40 reads 3 chunks per row group and seeks past the rest.</p></div>
+    <div class="card"><h5><span class="ico">📄</span>Pages</h5><p>Chunks are split into pages (around 1 MB), the unit of encoding and compression. Values are <strong>dictionary</strong>-encoded when they repeat, then <strong>run-length</strong> and bit-packed, then compressed (Snappy or ZSTD).</p></div>
+  </div>
+  <p>The <strong>footer</strong> at the end of each file holds the schema and, for every column chunk, statistics such as the minimum, maximum and null count. That enables two optimizations that every engine (Spark, Trino, DuckDB, pandas through pyarrow, BigQuery) applies automatically:</p>
+  <ul>
+    <li><strong>Projection pushdown:</strong> read only the column chunks the query uses.</li>
+    <li><strong>Predicate pushdown:</strong> for a filter such as <code>customer_id = 4711</code>, skip every row group whose min/max range cannot contain 4711. This only helps if the values are <em>clustered</em>: if every row group holds ids from 1 to 10,000, the statistics rule nothing out.</li>
+  </ul>
+  <div class="eq"><span class="eq-label">How much a query reads</span>
+    $$\text{bytes read} \approx \text{table size} \times f_{\text{partitions}} \times f_{\text{row groups}} \times f_{\text{columns}}$$
+    <dl class="eq-legend">
+      <dt>\( f_{\text{partitions}} \)</dt><dd>share of partitions (directories) the filter cannot rule out by name</dd>
+      <dt>\( f_{\text{row groups}} \)</dt><dd>share of row groups in those files whose statistics might match</dd>
+      <dt>\( f_{\text{columns}} \)</dt><dd>share of the (compressed) bytes in the columns the query reads</dd>
+    </dl>
+    <p class="eq-plain">Each factor is a separate design decision: partitioning, sort order and schema width. The factors multiply, which is why a well-laid-out table can answer a query by reading a thousandth of itself.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Estimating a scan</div><div class="w-body">
+    <p>A clickstream table holds one year of events: 10 million a day, 40 columns, about 8 bytes per value before compression. A feature job needs three columns for the last 7 days.</p>
+    <ol class="w-steps">
+      <li><strong>Raw size:</strong> \( 3.65 \times 10^9 \text{ rows} \times 40 \times 8 \text{ B} \approx 1.17 \text{ TB} \). With 4× compression in Parquet, about 292 GB on disk.</li>
+      <li><strong>Partitioned by date:</strong> \( f_{\text{partitions}} = 7/365 \): about 5.6 GB.</li>
+      <li><strong>Projection:</strong> \( f_{\text{columns}} = 3/40 \), assuming columns of similar size: about 420 MB.</li>
+      <li><strong>Without either</strong> (CSV, unpartitioned): the whole 1.17 TB is read and parsed as text.</li>
+    </ol>
+    <div class="answer">The well-laid-out table reads about 0.4 GB, roughly 1/700 of its compressed size and 1/2,800 of the uncompressed data. On a warehouse that bills by bytes scanned, that ratio is the bill; on your own cluster, it is the difference between a query in seconds and one that runs over lunch.</div>
+  </div></div>
+
+  <h3 id="table-formats">Table formats: Iceberg, Delta Lake and Hudi</h3>
+  <p>A directory of Parquet files is not yet a table. Writers can collide, a reader can see half of a job's output, listing millions of objects in S3 is slow, and renaming a column means rewriting everything. <strong>Open table formats</strong> add a metadata layer that fixes this: <strong>Apache Iceberg</strong> (from Netflix), <strong>Delta Lake</strong> (from Databricks) and <strong>Apache Hudi</strong> (from Uber). Their designs differ, but they share the essentials:</p>
+  <ul>
+    <li><strong>Snapshots and atomic commits.</strong> Each write produces a new snapshot: a list of the data files that make up the table at that moment. A commit swaps the current-snapshot pointer atomically, using optimistic concurrency, so readers see all of a write or none of it.</li>
+    <li><strong>Time travel.</strong> Old snapshots remain readable until they are expired: <code>SELECT ... FROM events VERSION AS OF 8121</code> or <code>TIMESTAMP AS OF '2026-11-30'</code>. For ML this is the cheapest form of dataset versioning: record the snapshot id next to the model, and the exact training data can be read again later.</li>
+    <li><strong>File-level statistics in metadata.</strong> Iceberg's manifests store min/max values for every data file, so a query planner can skip whole files without opening them, and without listing directories.</li>
+    <li><strong>Schema evolution.</strong> Columns are tracked by id, not by name or position, so adding, renaming or reordering columns does not rewrite data or break old files.</li>
+    <li><strong>Row-level changes.</strong> <code>MERGE</code>, <code>UPDATE</code> and <code>DELETE</code>, implemented either by rewriting affected files (copy-on-write) or by writing small delete files that readers apply (merge-on-read). Deletes matter for ML because of data-protection requests: removing a user's rows from training data must be possible.</li>
+  </ul>
+  <p>Iceberg also offers <strong>hidden partitioning</strong>: the table is declared as partitioned by <code>day(event_time)</code>, and a query filtering on <code>event_time</code> is pruned automatically, without users having to know about a separate <code>event_date</code> column.</p>
+
+  <h3 id="layout">Partitioning, sorting and the small-files problem</h3>
+  <p>Layout is chosen for the queries you actually run. The rules of thumb:</p>
+  <ul>
+    <li><strong>Partition by a low-cardinality column that almost every query filters on</strong>, almost always a date. Never partition by a high-cardinality key such as <code>customer_id</code>: a million partitions means a million tiny files.</li>
+    <li><strong>Sort (cluster) within partitions</strong> by the next most common filter, so row-group statistics become selective. Sorting by two columns at once is not possible in a simple sort; <strong>Z-ordering</strong> interleaves the bits of several columns so that each is partly clustered (Delta Lake's <code>OPTIMIZE ... ZORDER BY</code>, Iceberg's <code>rewrite_data_files</code> with a z-order strategy).</li>
+    <li><strong>Avoid small files.</strong> Streaming writers and over-partitioned tables produce thousands of files of a few kilobytes. Every file costs a footer read and a request to object storage, so the metadata work dominates. Aim for files of roughly 128 MB to 1 GB, and run regular <strong>compaction</strong> jobs that rewrite small files into large ones.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗂️</span><h4>Bytes-Scanned Lab: partitions, statistics and projection</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-scan"></div>
+  </div>
+  <p id="scan-notes">Start with the default: Parquet in arrival order, partitioned by date, the last 7 days, 3 columns. The date partitions limit the read to 7 of 90 files, but inside them every row group is read, because customer ids are spread evenly across all of them. Switch to <b>sorted by day, then customer</b>: now each day's file has about one row group whose min/max range contains customer 4711, and the read drops about fourfold. <b>Sorted by customer</b> without partitioning is even better for this query, and useless for one that only filters on dates: turn the customer filter off to see it read everything. Then try <b>CSV</b>, which can only skip whole partitions and must parse every column.</p>
+
+  <p>The script below measures the same three effects on a real Parquet dataset written with pyarrow: 3 million events over 30 days, partitioned by date, with 10,000-row groups. It counts the files and row groups that survive the filters and adds up the compressed bytes of the column chunks the query needs.</p>
+  <pre data-lang="python" data-title="parquet_pruning.py — partition pruning, row-group statistics and projection (pyarrow 21)"><code>"""How much of a Parquet table does a query read? Partition pruning,
+row-group statistics and column projection, measured with pyarrow."""
+import shutil
+from datetime import date
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.dataset as ds
+
+rng = np.random.default_rng(7)
+DAYS, PER_DAY = 30, 100_000
+n = DAYS * PER_DAY
+start = np.datetime64("2026-11-01")
+day = np.repeat(np.arange(DAYS), PER_DAY)
+table = pa.table({
+    "event_date": (start + day.astype("timedelta64[D]")).astype("datetime64[D]"),
+    "event_time": start + day.astype("timedelta64[D]") + rng.integers(0, 86_400, n).astype("timedelta64[s]"),
+    "customer_id": rng.integers(1, 50_001, n),
+    "event_type": pa.array(rng.choice(["view", "click", "cart", "buy"], n, p=[.7, .2, .07, .03])).dictionary_encode(),
+    "amount": np.round(rng.exponential(30, n), 2),
+    **{f"f{i}": rng.normal(size=n).astype("float32") for i in range(10)},
+})
+
+def write(t, path):
+    shutil.rmtree(path, ignore_errors=True)
+    ds.write_dataset(t, path, format="parquet", partitioning=["event_date"],
+                     partitioning_flavor="hive", max_rows_per_group=10_000,
+                     min_rows_per_group=10_000)
+    return ds.dataset(path, format="parquet", partitioning=ds.partitioning(
+        pa.schema([("event_date", pa.date32())]), flavor="hive"))
+
+layouts = {
+    "arrival order": write(table, "events_unsorted"),
+    "sorted by customer": write(table.sort_by([("event_date", "ascending"),
+                                               ("customer_id", "ascending")]), "events_sorted"),
+}
+
+query = ((pc.field("event_date") &gt;= date(2026, 11, 10))
+         &amp; (pc.field("event_date") &lt;= date(2026, 11, 12))
+         &amp; (pc.field("customer_id") == 4711))
+columns = ["customer_id", "event_type", "amount"]
+
+for name, dset in layouts.items():
+    all_frags = list(dset.get_fragments())
+    total_rg = sum(f.num_row_groups for f in all_frags)
+    total_bytes = sum(f.metadata.row_group(i).column(c).total_compressed_size
+                      for f in all_frags for i in range(f.num_row_groups)
+                      for c in range(f.metadata.num_columns))
+    files = list(dset.get_fragments(filter=query))          # partition pruning
+    groups = [g for f in files for g in f.split_by_row_group(filter=query, schema=dset.schema)]  # min/max stats
+    read = 0
+    for g in groups:
+        md = g.metadata
+        for rg in g.row_groups:
+            meta = md.row_group(rg.id)
+            for c in range(meta.num_columns):
+                if meta.column(c).path_in_schema in columns:  # column projection
+                    read += meta.column(c).total_compressed_size
+    rows = dset.to_table(columns=columns, filter=query).num_rows
+    print(f"{name:20s} files {len(files):2d}/{len(all_frags)}  row groups {len(groups):3d}/{total_rg}"
+          f"  bytes read {read / 1e6:6.2f} MB of {total_bytes / 1e6:6.1f} MB  rows {rows}")</code></pre>
+  <p>With pyarrow 21 it prints the following (sizes are compressed bytes on disk):</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Layout</th><th>Files kept</th><th>Row groups read</th><th>Bytes read</th><th>Rows returned</th></tr></thead>
+    <tbody>
+      <tr><td>arrival order</td><td>3 / 30</td><td>30 / 300</td><td>3.02 MB of 224.8 MB (1.3%)</td><td>5</td></tr>
+      <tr><td>sorted by customer within each day</td><td>3 / 30</td><td>5 / 300</td><td>0.39 MB of 217.9 MB (0.18%)</td><td>5</td></tr>
+    </tbody>
+  </table></div>
+  <p>Both layouts return the same five rows. Sorting cut the row groups read from 30 to 5 (one or two per day, depending on where customer 4711 falls relative to a row-group boundary) and the bytes by a factor of eight. The sorted table is also slightly smaller, because sorted ids compress better.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise E7.1</span>
+    <ol>
+      <li>A 2 TB Parquet table (compressed) is partitioned by day over 400 days and has 50 columns of similar size. Estimate the bytes read by a query over 30 days that reads 5 columns.</li>
+      <li>A team partitions a 50 GB table by <code>user_id</code> (2 million users). What goes wrong, and what would you do instead?</li>
+      <li>Why does sorting a table by <code>customer_id</code> help a query filtering on <code>customer_id = 42</code> but not one filtering on <code>customer_id IN (42, 9_000_000)</code> as much as you might hope? Think about what each row group's min/max range looks like.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 2 \text{ TB} \times 30/400 \times 5/50 = 2 \times 0.075 \times 0.1 = 0.015 \text{ TB} = 15 \text{ GB} \).</p>
+      <p><b>2.</b> Two million partitions of about 25 KB each: listing them is slow, every query that is not for one user opens millions of files, and each file is too small for Parquet's encodings to work well. Partition by date (or not at all, at 50 GB), sort by <code>user_id</code> within partitions so row-group statistics prune single-user queries, and compact into files of a few hundred megabytes.</p>
+      <p><b>3.</b> After sorting, each row group covers a narrow, contiguous id range, so each of the two ids is found in about one row group: two row groups instead of all of them. It still helps a lot. The limit appears with filters that touch many scattered values (say 10,000 random ids): almost every row group contains one of them, so statistics prune little, and a join or an index (or a bloom filter on the column, which Parquet supports) is the better tool.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Storage">
+    <div class="q" data-answer="1">
+      <div class="q-text">What makes predicate pushdown on <code>customer_id</code> effective in a Parquet file?</div>
+      <div class="q-opts"><button class="q-opt">Using Snappy instead of ZSTD</button><button class="q-opt">Rows sorted or clustered by customer_id, so each row group's min/max range is narrow</button><button class="q-opt">Partitioning by customer_id</button><button class="q-opt">Storing the file as CSV</button></div>
+      <div class="q-explain"><b>Statistics prune only clustered data.</b> If every row group spans all ids, nothing can be skipped. Partitioning by a high-cardinality id creates the small-files problem.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why is a table format's time travel useful for ML?</div>
+      <div class="q-opts"><button class="q-opt">It makes queries faster</button><button class="q-opt">It compresses old data</button><button class="q-opt">It removes duplicates</button><button class="q-opt">A training set can be re-read exactly as it was, by recording the snapshot id with the model</button></div>
+      <div class="q-explain"><b>Reproducibility.</b> Snapshots are a cheap form of dataset versioning, until they are expired.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why do CDC connectors read the database's transaction log instead of polling with <code>updated_at</code>?</div>
+      <div class="q-opts"><button class="q-opt">The log captures every change, including deletes, in commit order, without querying the tables</button><button class="q-opt">Polling is not allowed by SQL</button><button class="q-opt">The log is smaller than the table</button><button class="q-opt">Kafka requires it</button></div>
+      <div class="q-explain"><b>Complete and cheap.</b> Polling misses deletes and intermediate updates and loads the database.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="features">
+  <div class="section-head">
+    <span class="section-num">E7.2</span>
+    <div><h2>Features Without Leakage</h2><p>Point-in-time joins, feature stores and training–serving skew.</p></div>
+  </div>
+
+  <p class="lead-p">The most expensive bug in applied ML does not crash anything. A model is trained, the validation metrics are excellent, it ships, and it performs far worse than promised, because some feature in the training set contained information that would not have been available at prediction time. This is <strong>data leakage</strong>, and most of it comes from joins done without regard for time.</p>
+
+  <h3 id="leakage">Leakage: information from the future</h3>
+  <div class="defn"><span class="defn-term">Prediction time and availability time</span><p>Every training example has a <strong>prediction time</strong> \( t \): the moment at which, in production, the model would have been asked. A feature value may be used for that example only if it was <strong>available</strong> at \( t \): computed from events that happened before \( t \), <em>and</em> already landed in the system the model reads from. A value that exists only in hindsight is a leak.</p></div>
+  <p>Leaks rarely look like leaks. The usual suspects:</p>
+  <ul>
+    <li><strong>Joining on current values.</strong> A feature table that is updated in place (a customer's plan, status, number of tickets) holds today's values. Joined to label rows from last year, it hands the model the future. This is the leak in the lab below.</li>
+    <li><strong>Aggregates over the whole history.</strong> "Average order value" computed over all of a customer's orders, including those placed after the prediction time.</li>
+    <li><strong>Proxies of the label.</strong> A <code>cancellation_reason</code> column, a "closed" account status, a collections flag: fields that are filled in because the outcome happened.</li>
+    <li><strong>Ignoring ingestion delay.</strong> An event that happened at 09:00 may not reach the warehouse until the nightly batch. Using it for a 10:00 prediction is a leak, even though the event time is earlier. Keep two timestamps: when something happened and when it became known.</li>
+    <li><strong>Preprocessing fitted on all data.</strong> Scalers, target encoders and imputers fitted before the train/test split see the test set (Phase 1 discussed this). The effect is usually smaller, but it is the same mistake.</li>
+    <li><strong>Random splits of time-dependent data.</strong> If rows from the same customer, or from the same week, appear in both training and validation, the model can memorize rather than generalize. Split by time, and by entity where it matters.</li>
+  </ul>
+
+  <h3 id="pit-join">Point-in-time joins</h3>
+  <p>The fix for the first three leaks is to store feature <em>history</em>, as rows of (entity, timestamp, values), and to join each label row with the latest feature values recorded strictly before its prediction time. This is a <strong>point-in-time join</strong>, also called an <strong>as-of join</strong>.</p>
+  <div class="eq"><span class="eq-label">Point-in-time join</span>
+    $$\mathbf{x}_i = \mathbf{v}_{j^*}, \qquad j^* = \underset{j \,:\, e_j = e_i,\; t_j &lt; t_i,\; t_i - t_j \le \Delta}{\arg\max}\; t_j$$
+    <dl class="eq-legend">
+      <dt>\( e_i, t_i \)</dt><dd>entity and prediction time of label row \( i \)</dd>
+      <dt>\( e_j, t_j, \mathbf{v}_j \)</dt><dd>entity, timestamp and values of feature row \( j \)</dd>
+      <dt>\( \Delta \)</dt><dd>optional time-to-live: values older than this are treated as missing</dd>
+    </dl>
+    <p class="eq-plain">For each label row, take the most recent feature row for the same entity that is strictly older. If there is none (or it is too old), the feature is missing, which is the truth: at that time, nothing was known.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">An as-of join by hand</div><div class="w-body">
+    <p>A feature table records each customer's ticket count over the previous 30 days and their plan, whenever it changes. The label table holds the prediction times and whether the customer churned within the next 30 days.</p>
+    <div class="grid-2">
+      <div class="table-wrap"><table>
+        <thead><tr><th>customer</th><th>feature_time</th><th>tickets_30d</th><th>plan</th></tr></thead>
+        <tbody>
+          <tr><td>c1</td><td>2026-01-05</td><td>0</td><td>basic</td></tr>
+          <tr><td>c1</td><td>2026-02-10</td><td>2</td><td>basic</td></tr>
+          <tr><td>c1</td><td>2026-03-20</td><td>5</td><td>pro</td></tr>
+          <tr><td>c2</td><td>2026-01-15</td><td>1</td><td>pro</td></tr>
+          <tr><td>c2</td><td>2026-03-01</td><td>0</td><td>pro</td></tr>
+        </tbody>
+      </table></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>customer</th><th>label_time</th><th>churned_30d</th></tr></thead>
+        <tbody>
+          <tr><td>c1</td><td>2026-02-01</td><td>0</td></tr>
+          <tr><td>c1</td><td>2026-03-15</td><td>1</td></tr>
+          <tr><td>c2</td><td>2026-01-10</td><td>0</td></tr>
+          <tr><td>c2</td><td>2026-02-20</td><td>0</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <ol class="w-steps">
+      <li><strong>c1 at 2026-02-01:</strong> feature rows before that date: only 01-05. Features (0, basic), 27 days old.</li>
+      <li><strong>c1 at 2026-03-15:</strong> rows before: 01-05 and 02-10; the latest is 02-10. Features (2, basic), 33 days old. The 03-20 row (5 tickets, pro) is in the future and must not be used.</li>
+      <li><strong>c2 at 2026-01-10:</strong> no feature row before it. Features missing.</li>
+      <li><strong>c2 at 2026-02-20:</strong> latest earlier row 01-15. Features (1, pro), 36 days old.</li>
+    </ol>
+    <div class="answer">A naive join on the latest values would give c1 five tickets and the pro plan for both of its rows, including the row labelled 1. A model trained on that learns "pro customers with five tickets churn", from a value recorded five days <em>after</em> the prediction it is supposed to explain.</div>
+  </div></div>
+
+  <p>SQL engines such as DuckDB, Snowflake and ClickHouse have a dedicated <code>ASOF JOIN</code>; Spark users write it as a window function or use a feature store's join; pandas has <code>merge_asof</code>. The code below implements the worked example with DuckDB from Python or from Java over JDBC. Both print the table from the worked example, with the missing value for c2 on 2026-01-10. The Python version also checks the result against pandas and shows what the naive "latest values" join would have produced.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="pit_join.py — as-of join with DuckDB, checked with pandas (duckdb 1.4)"><code>"""Point-in-time (as-of) join: attach to every label row the latest feature
+values that existed strictly before the label's timestamp."""
+import duckdb
+import pandas as pd
+
+features = pd.DataFrame({
+    "customer_id":  ["c1", "c1", "c1", "c2", "c2"],
+    "feature_time": pd.to_datetime(["2026-01-05", "2026-02-10", "2026-03-20",
+                                    "2026-01-15", "2026-03-01"]),
+    "tickets_30d":  [0, 2, 5, 1, 0],
+    "plan":         ["basic", "basic", "pro", "pro", "pro"],
+})
+labels = pd.DataFrame({
+    "customer_id": ["c1", "c1", "c2", "c2"],
+    "label_time":  pd.to_datetime(["2026-02-01", "2026-03-15", "2026-02-20", "2026-01-10"]),
+    "churned_30d": [0, 1, 0, 0],
+})
+
+# DuckDB's ASOF JOIN picks, per label row, the single closest feature row that
+# satisfies the inequality. Strict "&gt;" means a feature stamped at exactly the
+# label time is not used: it may have been computed from that same moment's data.
+pit = duckdb.sql("""
+    SELECT l.customer_id, l.label_time, f.feature_time,
+           date_diff('day', f.feature_time, l.label_time) AS age_days,
+           f.tickets_30d, f.plan, l.churned_30d
+    FROM labels l
+    ASOF LEFT JOIN features f
+      ON l.customer_id = f.customer_id AND l.label_time &gt; f.feature_time
+    ORDER BY l.customer_id, l.label_time
+""").df()
+print(pit.to_string(index=False))
+
+# The same join in pandas, as a cross-check (both inputs must be sorted on time).
+check = pd.merge_asof(labels.sort_values("label_time"), features.sort_values("feature_time"),
+                      left_on="label_time", right_on="feature_time", by="customer_id",
+                      direction="backward", allow_exact_matches=False)
+check = check.sort_values(["customer_id", "label_time"]).reset_index(drop=True)
+assert check["tickets_30d"].fillna(-1).astype(int).tolist() == pit["tickets_30d"].fillna(-1).astype(int).tolist()
+
+# What a naive join on the latest values would have given every row instead:
+latest = features.sort_values("feature_time").groupby("customer_id").tail(1)
+print(labels.merge(latest, on="customer_id")[["customer_id", "label_time", "tickets_30d", "plan"]]
+      .sort_values(["customer_id", "label_time"]).to_string(index=False))</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="PitJoin.java — as-of join with DuckDB over JDBC (org.duckdb:duckdb_jdbc 2.0)"><code>import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+/** Point-in-time (as-of) join with DuckDB over JDBC (org.duckdb:duckdb_jdbc). */
+public class PitJoin {
+    public static void main(String[] args) throws SQLException {
+        try (Connection conn = DriverManager.getConnection("jdbc:duckdb:");  // in-memory database
+             Statement st = conn.createStatement()) {
+            // In a real pipeline these would be read_parquet('s3://.../features/*.parquet') etc.
+            st.execute("""
+                CREATE TABLE features AS SELECT * FROM (VALUES
+                  ('c1', TIMESTAMP '2026-01-05', 0, 'basic'),
+                  ('c1', TIMESTAMP '2026-02-10', 2, 'basic'),
+                  ('c1', TIMESTAMP '2026-03-20', 5, 'pro'),
+                  ('c2', TIMESTAMP '2026-01-15', 1, 'pro'),
+                  ('c2', TIMESTAMP '2026-03-01', 0, 'pro')
+                ) AS t(customer_id, feature_time, tickets_30d, plan)""");
+            st.execute("""
+                CREATE TABLE labels AS SELECT * FROM (VALUES
+                  ('c1', TIMESTAMP '2026-02-01', 0),
+                  ('c1', TIMESTAMP '2026-03-15', 1),
+                  ('c2', TIMESTAMP '2026-02-20', 0),
+                  ('c2', TIMESTAMP '2026-01-10', 0)
+                ) AS t(customer_id, label_time, churned_30d)""");
+
+            // Strict "&gt;": a feature stamped at exactly the label time is not used.
+            String sql = """
+                SELECT l.customer_id, l.label_time, f.feature_time,
+                       date_diff('day', f.feature_time, l.label_time) AS age_days,
+                       f.tickets_30d, f.plan, l.churned_30d
+                FROM labels l
+                ASOF LEFT JOIN features f
+                  ON l.customer_id = f.customer_id AND l.label_time &gt; f.feature_time
+                ORDER BY l.customer_id, l.label_time""";
+            try (ResultSet rs = st.executeQuery(sql)) {
+                System.out.printf("%-4s %-10s %-10s %4s %7s %-5s %s%n",
+                        "id", "label", "feature", "age", "tickets", "plan", "churned");
+                while (rs.next()) {
+                    System.out.printf("%-4s %-10s %-10s %4s %7s %-5s %d%n",
+                            rs.getString("customer_id"),
+                            rs.getTimestamp("label_time").toLocalDateTime().toLocalDate(),
+                            rs.getTimestamp("feature_time") == null ? "-"
+                                    : rs.getTimestamp("feature_time").toLocalDateTime().toLocalDate(),
+                            rs.getObject("age_days") == null ? "-" : rs.getLong("age_days"),
+                            rs.getObject("tickets_30d") == null ? "-" : rs.getInt("tickets_30d"),
+                            rs.getString("plan") == null ? "-" : rs.getString("plan"),
+                            rs.getInt("churned_30d"));
+                }
+            }
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
+  <p>Note the strict inequality <code>l.label_time &gt; f.feature_time</code>. A feature row stamped at exactly the prediction time is excluded, because it may have been computed from that same moment's events. Whether to use <code>&gt;</code> or <code>&gt;=</code> is a statement about when your feature pipeline's values become available, and is worth writing down.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔍</span><h4>Leakage Lab: point-in-time join versus latest values</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-leak"></div>
+  </div>
+  <p id="leak-notes">With the point-in-time join, the offline AUC (0.89) predicts the production AUC (0.91) well, and the model expects 76 churners on day 330 where 75 leave. Switch to <b>latest values</b>. Offline, the model looks far better: an AUC of 0.98. In production its AUC is 0.28, worse than guessing, and it expects no churners at all. Both features leaked, in different ways. In today's table, customers who left long ago have no recent tickets and a huge gap since their last login. The model learned "no tickets and a long absence mean churn", and the ticket half of that is the opposite of the truth at prediction time. Try <b>days since login only</b>: the ranking survives, because the leaked feature points the same way as the real one, but the probabilities are so miscalibrated that an alert threshold would never fire. Every one of these broken models passed its offline validation. A random split cannot detect leakage; only building the features as they would have been known can.</p>
+
+  <h3 id="feature-store">Feature stores</h3>
+  <p>A <strong>feature store</strong> is the infrastructure that makes point-in-time correctness and consistency the default rather than a discipline. Open-source Feast, commercial Tecton, and the feature stores built into Databricks, Vertex AI and SageMaker differ in detail but share four parts:</p>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">📜</span>Registry</h5><p>Feature definitions as code: the entity (customer), the source, the transformation, the timestamp column and the time-to-live. Versioned and reviewed like any other code.</p></div>
+    <div class="card"><h5><span class="ico">🗄️</span>Offline store</h5><p>The full feature history in the warehouse or lake. Building a training set is a point-in-time join of a label table against it (Feast calls this <code>get_historical_features</code>).</p></div>
+    <div class="card"><h5><span class="ico">⚡</span>Online store</h5><p>Only the latest value per entity, in a low-latency key-value store such as Redis, DynamoDB or Cassandra, read by the model server in a few milliseconds.</p></div>
+    <div class="card"><h5><span class="ico">🔄</span>Materialization</h5><p>Batch or streaming jobs that compute features once and write them to both stores, so training and serving see values produced by the same code.</p></div>
+  </div>
+  <p>You do not need a product to get the benefits. A feature history table written by one pipeline, an as-of join for training, and the same pipeline publishing latest values to Redis is a feature store. What matters is one definition per feature and history that is never overwritten.</p>
+
+  <h3 id="skew">Training–serving skew</h3>
+  <p><strong>Training–serving skew</strong> is any difference between the features a model was trained on and the features it receives in production. Leakage is one cause; the others are mundane:</p>
+  <ul>
+    <li><strong>Two implementations.</strong> The training pipeline computes "orders in the last 30 days" in SQL; the serving path recomputes it in Java. One counts cancelled orders and one does not, or one uses UTC days and the other local days.</li>
+    <li><strong>Different freshness.</strong> Training uses features as of the exact prediction time, but in production the batch features are up to 24 hours old. Train with the same staleness: join with the availability time, not the event time.</li>
+    <li><strong>Missing values and defaults.</strong> Training data had nulls filled with the median; the service fills them with 0.</li>
+    <li><strong>Upstream changes.</strong> A source team changes units, an enum gains a value, a tracking event is renamed. Section E7.4's contracts and checks catch these.</li>
+  </ul>
+  <p>Two practices remove most skew. First, <strong>share the transformation code</strong>: define each feature once and run the same definition in both paths. Second, <strong>log the features at serving time</strong> together with the request id, and build future training sets from those logs joined with the labels that arrive later. Logged features are exactly what the model saw, so they cannot be skewed, and comparing their distributions with the training data's is a direct skew monitor (Phase 13's drift checks apply unchanged).</p>
+
+  <div class="exercise"><span class="ex-title">Exercise E7.2</span>
+    <ol>
+      <li>In the worked example, add a time-to-live of 30 days. Which label rows now get missing features?</li>
+      <li>A fraud model is trained with the feature "number of chargebacks on this card", taken from the cards table. Chargebacks arrive weeks after the transaction. What is wrong, and how do you fix the feature?</li>
+      <li>A team validates a demand forecast with a random 80/20 split of daily rows and gets a MAPE of 4%. In production it is 11%. Name two likely causes.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> c1 on 2026-03-15 (latest row 33 days old) and c2 on 2026-02-20 (36 days old) become missing, as does c2 on 2026-01-10 (no row at all). Only c1 on 2026-02-01 (27 days) keeps its features. A time-to-live this short would suggest the pipeline should emit rows more often.</p>
+      <p><b>2.</b> The cards table holds the count as of today, which includes chargebacks filed after the transaction being scored, often the very chargeback that defines the fraud label. Use the chargeback history with the date each chargeback was <em>reported</em>, and count only those reported before the transaction time.</p>
+      <p><b>3.</b> A random split lets the model see the days around each validation day (and future days), so it interpolates rather than forecasts; use a time-based split or rolling-origin backtest (Elective 2). Also check for leaking features, such as a 7-day moving average centred on the day rather than ending before it, or same-day data that is only available after the forecast is made.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Features">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does a point-in-time join return for a label row at time t?</div>
+      <div class="q-opts"><button class="q-opt">The average of all feature values for the entity</button><button class="q-opt">The most recent feature values for the entity</button><button class="q-opt">The most recent feature values for the entity recorded before t</button><button class="q-opt">The feature values recorded closest to t, before or after</button></div>
+      <div class="q-explain"><b>Latest before t.</b> Anything recorded after t would not have been available.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why can't a random train/validation split detect leakage from joining on latest values?</div>
+      <div class="q-opts"><button class="q-opt">Random splits are too small</button><button class="q-opt">The validation rows were built by the same leaky join, so they contain the same future information</button><button class="q-opt">AUC cannot measure leakage</button><button class="q-opt">It can, if you use cross-validation</button></div>
+      <div class="q-explain"><b>Same pipeline, same leak.</b> Only features built as they would have been known, or a real production test, reveal it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which practice removes training–serving skew most directly?</div>
+      <div class="q-opts"><button class="q-opt">Training on more data</button><button class="q-opt">Using a bigger model</button><button class="q-opt">Retraining every day</button><button class="q-opt">Logging the features the model actually received and training on those logs</button></div>
+      <div class="q-explain"><b>Train on what you serve.</b> Logged features are, by construction, what production sees.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="streaming">
+  <div class="section-head">
+    <span class="section-num">E7.3</span>
+    <div><h2>Streaming Features with Kafka</h2><p>Event time, windows, late data and exactly-once processing.</p></div>
+  </div>
+
+  <p class="lead-p">Some features are only useful when they are fresh. A fraud model wants to know how many cards this device has tried in the last ten minutes; a recommender wants the items clicked in this session; a dispatch model wants current driver supply. Batch pipelines that run hourly cannot provide these, so they are computed from event streams. If you know Kafka, you know half of this; the other half is time.</p>
+
+  <h3 id="event-time">Event time, processing time and watermarks</h3>
+  <p>Every event has an <strong>event time</strong>, when it happened, and a <strong>processing time</strong>, when the pipeline sees it. They differ by network delay, retries, batching, and sometimes hours, when a phone that was offline reconnects. Events therefore arrive <strong>out of order</strong>. A feature such as "clicks between 10:00 and 10:05" must be computed on event time, or replaying the same data would give different answers, but then the pipeline needs to decide when it has seen enough of 10:00–10:05 to publish a result.</p>
+  <div class="defn"><span class="defn-term">Watermark</span><p>A <strong>watermark</strong> is the pipeline's assertion that it does not expect any more events with event time earlier than \( w \). When the watermark passes the end of a window, the window's result can be finalized. Apache Flink generates watermarks explicitly, typically as the largest event time seen minus a bound on out-of-orderness. Kafka Streams uses <strong>stream time</strong>, the largest record timestamp seen so far in a partition, and a per-window <strong>grace period</strong>: a window accepts records until stream time passes its end plus the grace period, and drops later ones.</p></div>
+  <p>The grace period is a trade-off with no free setting. Too short, and late events are dropped, so counts are too low, systematically for users on poor networks. Too long, and every result waits that long before it is final, and state for open windows grows. The Dataflow model (Akidau et al., 2015) framed this as balancing completeness, latency and cost; the lab below lets you feel it.</p>
+
+  <h3 id="windows">Windows</h3>
+  <div class="grid-2">
+    <div class="card"><h5><span class="ico">▭</span>Tumbling</h5><p>Fixed size, no overlap: [10:00, 10:05), [10:05, 10:10). Each event is in exactly one window. Good for periodic counts.</p></div>
+    <div class="card"><h5><span class="ico">▤</span>Hopping</h5><p>Fixed size, advancing by a smaller step: 10-minute windows every minute. Each event is in size ÷ advance windows. "Clicks in the last 10 minutes, updated every minute."</p></div>
+    <div class="card"><h5><span class="ico">↔</span>Sliding</h5><p>Windows defined relative to each event: all events within 10 minutes of each other (Kafka Streams' <code>SlidingWindows</code>). Exact "last N minutes" counts without a fixed grid.</p></div>
+    <div class="card"><h5><span class="ico">💬</span>Session</h5><p>Activity separated by gaps of inactivity: a session ends after 30 minutes without events. Size varies per user. Natural for user behaviour.</p></div>
+  </div>
+  <div class="eq"><span class="eq-label">Which hopping windows contain an event</span>
+    $$\{\, [kA,\; kA + S) \;:\; k \in \mathbb{Z},\; kA \le t &lt; kA + S \,\} \quad\Longrightarrow\quad k \in \left\{ \left\lfloor \tfrac{t - S}{A} \right\rfloor + 1, \dots, \left\lfloor \tfrac{t}{A} \right\rfloor \right\}$$
+    <p class="eq-plain">With window size \( S \) and advance \( A \), an event at time \( t \) belongs to \( S/A \) windows (when \( A \) divides \( S \)). Tumbling windows are the special case \( A = S \): exactly one window, \( k = \lfloor t/S \rfloor \).</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Grace periods by hand</div><div class="w-body">
+    <p>One-minute tumbling windows with a 30-second grace period. Events arrive in this order, labelled by event time:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Arrival</th><th>Event time</th><th>Stream time after it</th><th>Window</th><th>Outcome</th></tr></thead>
+      <tbody>
+        <tr><td>e1</td><td>10:00:05</td><td>10:00:05</td><td>10:00</td><td>counted</td></tr>
+        <tr><td>e2</td><td>10:00:40</td><td>10:00:40</td><td>10:00</td><td>counted</td></tr>
+        <tr><td>e3</td><td>10:01:10</td><td>10:01:10</td><td>10:01</td><td>counted</td></tr>
+        <tr><td>e4</td><td>10:00:50</td><td>10:01:10</td><td>10:00</td><td>late, but 10:01:10 − 30 s = 10:00:40 is before the window's end: counted</td></tr>
+        <tr><td>e5</td><td>10:01:35</td><td>10:01:35</td><td>10:01</td><td>counted; 10:01:35 − 30 s = 10:01:05 ≥ 10:01:00, so window 10:00 closes with count 3</td></tr>
+        <tr><td>e6</td><td>10:00:55</td><td>10:01:35</td><td>10:00</td><td>window already closed: dropped</td></tr>
+        <tr><td>e7</td><td>10:02:31</td><td>10:02:31</td><td>10:02</td><td>counted; window 10:01 closes with count 2</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">Window 10:00 reports 3 (e1, e2, e4), emitted when e5 arrives; e6 is lost. Window 10:01 reports 2 (e3, e5). With a 60-second grace period, e6 would have been counted, and window 10:00 would only have closed once stream time reached 10:02:00, when e7 arrived.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⏳</span><h4>Late Events Lab: grace periods and the cost of completeness</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-late"></div>
+  </div>
+  <p id="late-notes">At the defaults (5% of events from offline phones, a 30-second grace period), 78 events (4.3%) are dropped, and each minute's final count is ready about 32 seconds after the minute ends. Doubling the grace to 60 seconds still drops 65: offline phones can be up to five minutes late, so only a 300-second grace drops nothing, and then every count is five minutes stale, for a feature meant to describe the last minute. Set the offline share to zero and the grace to zero: 11 events (0.6%) are still dropped, because ordinary network jitter puts them a second or two out of order, which is why some grace is always needed. Then switch to <b>processing-time windows</b>: nothing is dropped and results are immediate, but 7.4% of events are counted in the wrong minute at the default settings, and 2.4% even with every phone online. For fraud features, a short grace period plus an alert on the dropped-records metric is the usual compromise; for anything audited, such as billing, late events must be reconciled by a batch job over the complete data.</p>
+
+  <h3 id="kafka-streams">Windowed features in Kafka Streams</h3>
+  <p><strong>Kafka Streams</strong> is a Java library, not a cluster: a streaming application is an ordinary JVM service (a Spring Boot app, if you like) that consumes from Kafka, keeps state in local RocksDB stores, and scales by running more instances, which share the input partitions. Each state store is backed by a <strong>changelog topic</strong> in Kafka, so a failed instance's state is rebuilt elsewhere by replaying it. The example computes clicks per user in five-minute tumbling windows with a one-minute grace period, and emits exactly one final count per window and user.</p>
+  <pre data-lang="java" data-title="ClickFeatures.java — event-time windows in Kafka Streams 4.4 (kafka-streams, kafka-streams-test-utils)"><code>import java.time.Duration;
+import java.time.Instant;
+import java.util.Properties;
+
+import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.StreamsBuilder;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.TestInputTopic;
+import org.apache.kafka.streams.TestOutputTopic;
+import org.apache.kafka.streams.Topology;
+import org.apache.kafka.streams.TopologyTestDriver;
+import org.apache.kafka.streams.kstream.Consumed;
+import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.Produced;
+import org.apache.kafka.streams.kstream.Suppressed;
+import org.apache.kafka.streams.kstream.TimeWindows;
+
+/** A streaming feature: clicks per user in 5-minute event-time windows. */
+public class ClickFeatures {
+
+    static Topology buildTopology() {
+        StreamsBuilder builder = new StreamsBuilder();
+        builder.stream("clicks", Consumed.with(Serdes.String(), Serdes.String()))  // key = user id
+               .groupByKey()
+               // Tumbling 5-minute windows on the record timestamp (event time),
+               // accepting records up to 1 minute after a window has ended.
+               .windowedBy(TimeWindows.ofSizeAndGrace(Duration.ofMinutes(5), Duration.ofMinutes(1)))
+               .count(Materialized.as("clicks-5m"))       // state store, backed by a changelog topic
+               // Emit one final count per window, once stream time passes end + grace.
+               .suppress(Suppressed.untilWindowCloses(Suppressed.BufferConfig.unbounded()))
+               .toStream()
+               .map((w, n) -&gt; KeyValue.pair(w.key() + "@" + w.window().startTime(), n))
+               .to("user-clicks-5m", Produced.with(Serdes.String(), Serdes.Long()));
+        return builder.build();
+    }
+
+    public static void main(String[] args) {
+        Properties props = new Properties();
+        props.put(StreamsConfig.APPLICATION_ID_CONFIG, "click-features");
+        props.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092");
+        // Against a real cluster: props.put(StreamsConfig.PROCESSING_GUARANTEE_CONFIG,
+        // StreamsConfig.EXACTLY_ONCE_V2); new KafkaStreams(buildTopology(), props).start();
+        // Here the TopologyTestDriver runs the same topology without a broker.
+        try (TopologyTestDriver driver = new TopologyTestDriver(buildTopology(), props)) {
+            TestInputTopic&lt;String, String&gt; clicks = driver.createInputTopic(
+                    "clicks", Serdes.String().serializer(), Serdes.String().serializer());
+            TestOutputTopic&lt;String, Long&gt; counts = driver.createOutputTopic(
+                    "user-clicks-5m", Serdes.String().deserializer(), Serdes.Long().deserializer());
+
+            Instant t0 = Instant.parse("2026-12-15T10:00:00Z");
+            clicks.pipeInput("ana", "p1", t0.plusSeconds(10));    // 10:00:10
+            clicks.pipeInput("ana", "p2", t0.plusSeconds(200));   // 10:03:20
+            clicks.pipeInput("ben", "p1", t0.plusSeconds(290));   // 10:04:50
+            clicks.pipeInput("ana", "p3", t0.plusSeconds(320));   // 10:05:20, next window
+            clicks.pipeInput("ana", "p4", t0.plusSeconds(250));   // 10:04:10, late but within grace
+            clicks.pipeInput("ben", "p2", t0.plusSeconds(370));   // 10:06:10: the 10:00 window closes
+            clicks.pipeInput("ben", "p5", t0.plusSeconds(100));   // 10:01:40, too late: dropped
+            clicks.pipeInput("ana", "p6", t0.plusSeconds(700));   // 10:11:40: the 10:05 window closes
+
+            counts.readKeyValuesToList().forEach(kv -&gt; System.out.println(kv.key + " -&gt; " + kv.value));
+            driver.metrics().forEach((name, metric) -&gt; {
+                if (name.name().equals("dropped-records-total") &amp;&amp; ((Number) metric.metricValue()).doubleValue() &gt; 0)
+                    System.out.println("dropped late records: " + metric.metricValue());
+            });
+        }
+    }
+}</code></pre>
+  <p>The <code>TopologyTestDriver</code> runs the topology in-process, without a broker, which is also how you unit-test streaming code. Running it prints the four final counts and one dropped record:</p>
+  <pre data-lang="bash" data-title="output"><code>ana@2026-12-15T10:00:00Z -> 3
+ben@2026-12-15T10:00:00Z -> 1
+ana@2026-12-15T10:05:00Z -> 1
+ben@2026-12-15T10:05:00Z -> 1
+dropped late records: 1.0</code></pre>
+  <p>Ana's late click at 10:04:10 arrived when stream time was 10:05:20, within the grace period, and was counted in the 10:00 window. Ben's click at 10:01:40 arrived after stream time had reached 10:06:10, so the 10:00 window had closed, and it was dropped (Kafka Streams records this in the <code>dropped-records-total</code> metric, which belongs on your dashboards). Without <code>suppress</code>, the topology would instead emit an updated count after every record, which suits a dashboard but not a feature that should be written once. For Python teams, the same ideas are available in Apache Flink (with PyFlink), Spark Structured Streaming and Python-native libraries such as Quix Streams and Bytewax.</p>
+
+  <h3 id="fresh-serving">From stream to online store</h3>
+  <p>Three more decisions turn a streaming job into a reliable feature pipeline:</p>
+  <ul>
+    <li><strong>Delivery guarantees.</strong> With <code>processing.guarantee=exactly_once_v2</code>, Kafka Streams commits consumed offsets, state-store changes and output records in one Kafka transaction, so a crash never double-counts. That guarantee ends at Kafka's boundary: writing to Redis is outside the transaction, so make the sink idempotent (write the full value keyed by entity and window, never "increment").</li>
+    <li><strong>Serving the latest value.</strong> Write the feature topic as a <strong>compacted</strong> topic keyed by entity, so it always holds the latest value per key, and have a connector or the model service keep Redis (or a local cache) in sync with it.</li>
+    <li><strong>Backfills and training data.</strong> Training needs months of history for a feature that has only just been written. Either replay the input topic from its earliest retained offset through the same topology (if retention allows), or compute the same windows in batch over the lake with the same logic. The architecture with separate batch and streaming paths is called <strong>lambda</strong>; replaying everything through one streaming path is <strong>kappa</strong>. Lambda is common and pragmatic, but it means two implementations to keep in agreement, the skew problem of Section E7.2. Whichever you choose, log streaming features at serving time, as described there, so that future training sets use exactly what the model saw.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Exercise E7.3</span>
+    <ol>
+      <li>An event at 10:07:30 is processed by 10-minute hopping windows advancing every 2 minutes. List the windows it belongs to.</li>
+      <li>In the worked example, which events would be dropped with a grace period of 0 seconds?</li>
+      <li>A fraud team wants "number of distinct cards used on this device in the last 24 hours, updated every minute" as hopping windows. How many windows is each event added to, and what does that suggest about the state size? What alternative would you consider?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( S = 10 \), \( A = 2 \) minutes, \( t = 7.5 \): \( k \) from \( \lfloor (7.5 - 10)/2 \rfloor + 1 = -2 + 1 = -1 \) to \( \lfloor 7.5/2 \rfloor = 3 \). Windows starting at 09:58, 10:00, 10:02, 10:04 and 10:06: five windows, as \( S/A = 5 \) predicts.</p>
+      <p><b>2.</b> With no grace, window 10:00 closes as soon as stream time reaches 10:01:00, which happens with e3 (10:01:10). So e4 (10:00:50) and e6 (10:00:55) are both dropped, and window 10:00 reports 2.</p>
+      <p><b>3.</b> \( 24 \times 60 / 1 = 1{,}440 \) windows per event, each holding a set of card ids: a lot of state and write amplification. Alternatives: a sliding window, or a per-device store of (card, last-seen time) pairs that is pruned of entries older than 24 hours and queried on demand, which stores each card once; or approximate distinct counts (HyperLogLog sketches per minute, merged over the last 1,440 minutes).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Streaming">
+    <div class="q" data-answer="0">
+      <div class="q-text">In Kafka Streams, when is a record for an event-time window dropped?</div>
+      <div class="q-opts"><button class="q-opt">When stream time has already passed the window's end plus the grace period</button><button class="q-opt">When it arrives more than one second late</button><button class="q-opt">When the partition is rebalanced</button><button class="q-opt">Never; Kafka Streams buffers everything</button></div>
+      <div class="q-explain"><b>Grace defines lateness.</b> Records within the grace period update the window; later ones are counted in a dropped-records metric.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What does a longer grace period cost?</div>
+      <div class="q-opts"><button class="q-opt">More dropped events</button><button class="q-opt">Less accurate counts</button><button class="q-opt">Final results arrive later, and more window state is kept</button><button class="q-opt">Nothing</button></div>
+      <div class="q-explain"><b>Completeness versus latency.</b> Fewer drops, staler features.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">With exactly-once processing enabled, why should the Redis sink still be idempotent?</div>
+      <div class="q-opts"><button class="q-opt">Redis does not support transactions</button><button class="q-opt">The Kafka transaction covers Kafka offsets, state and topics, not external systems, so writes there may be repeated after a failure</button><button class="q-opt">Exactly-once is only for tests</button><button class="q-opt">Idempotence makes Redis faster</button></div>
+      <div class="q-explain"><b>The guarantee stops at Kafka.</b> Write full values keyed by entity and window, so a repeat is harmless.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="datasets">
+  <div class="section-head">
+    <span class="section-num">E7.4</span>
+    <div><h2>Datasets You Can Trust</h2><p>Quality checks, schema contracts, versioning, deduplication and labels.</p></div>
+  </div>
+
+  <p class="lead-p">Code fails loudly; data fails quietly. A partner sends prices in cents instead of euros, a tracking event stops firing on one app version, a join duplicates a tenth of the rows, half the labels for a category were produced by a confused annotator. The model trains without complaint and gets worse. This section covers the habits that catch these problems before they reach a model.</p>
+
+  <h3 id="quality">Data quality checks and contracts</h3>
+  <p>Quality checks are assertions about data, run in the pipeline like unit tests, that stop a bad batch from propagating. They cover a handful of dimensions:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Dimension</th><th>Example check</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Schema</strong></td><td>Columns and types are as expected; no unexpected new values in an enum</td></tr>
+      <tr><td><strong>Completeness</strong></td><td>Null rate of <code>country</code> below 1%; every expected partition present</td></tr>
+      <tr><td><strong>Validity</strong></td><td><code>amount</code> between 0 and 100,000; dates not in the future</td></tr>
+      <tr><td><strong>Uniqueness</strong></td><td><code>order_id</code> unique; row count unchanged by a join that should be one-to-one</td></tr>
+      <tr><td><strong>Freshness and volume</strong></td><td>Latest event less than 2 hours old; today's row count within 30% of the same weekday last week</td></tr>
+      <tr><td><strong>Distribution</strong></td><td>Mean, quantiles or PSI of key features close to a reference window (Phase 13)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Tools include dbt tests, Great Expectations, Soda and pandera in Python, and Amazon's Deequ on Spark. Whatever the tool, the policy matters more: which checks <em>block</em> the pipeline and which only <em>warn</em>, and who is paged.</p>
+  <p>Many breakages start upstream, in a team that did not know an ML model depended on their data. A <strong>data contract</strong> makes that dependency explicit: the producing team owns a versioned schema, the meaning of each field, and service levels (freshness, completeness), and changes go through review and automated compatibility checks, just like a public API. In a Kafka shop, the schema registry is the natural enforcement point: Confluent Schema Registry rejects a new Avro, Protobuf or JSON Schema version that violates the subject's compatibility mode.</p>
+  <div class="worked"><div class="w-head">Which schema changes are safe?</div><div class="w-body">
+    <p>An Avro schema for <code>Order</code> has fields <code>id</code> (string), <code>amount</code> (int) and <code>coupon</code> (nullable string, default null). <strong>BACKWARD</strong> compatibility (the registry's default) means consumers using the <em>new</em> schema can read data written with the old one, so consumers are upgraded first. <strong>FORWARD</strong> means consumers still on the old schema can read data written with the new one, so producers can go first. <strong>FULL</strong> means both.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Change</th><th>BACKWARD</th><th>FORWARD</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Add <code>country</code> with default "unknown"</td><td>✓</td><td>✓</td><td>New readers fill the default for old data; old readers ignore the new field</td></tr>
+        <tr><td>Add <code>country</code> with no default</td><td>✗</td><td>✓</td><td>A new reader has no value to use for old records</td></tr>
+        <tr><td>Remove <code>coupon</code> (it had a default)</td><td>✓</td><td>✓</td><td>New readers ignore it in old data; old readers use the default when it is missing</td></tr>
+        <tr><td>Rename <code>amount</code> to <code>total</code>, no alias</td><td>✗</td><td>✗</td><td>To Avro this is removing one required field and adding another</td></tr>
+        <tr><td>Change <code>amount</code> from int to long</td><td>✓</td><td>✗</td><td>Avro promotes int to long when reading, but not long to int</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">The first and third changes are FULL-compatible and safe in any deployment order. A rename needs an alias in the new reader schema (which makes it backward compatible) or, more simply, a new field added alongside the old one and a migration period. The int-to-long change requires upgrading every consumer before any producer writes the new schema.</div>
+  </div></div>
+
+  <h3 id="versioning">Versioning, lineage and reproducibility</h3>
+  <p>A model is reproducible only if you can recover the exact code, configuration, environment <em>and data</em> it was trained on. Code has git; data needs its own mechanism:</p>
+  <ul>
+    <li><strong>Table snapshots.</strong> With Iceberg or Delta Lake, record the snapshot id (or commit timestamp) of every input table with the model, and set snapshot retention long enough to cover the models you may need to audit or retrain.</li>
+    <li><strong>Content-addressed files.</strong> DVC stores large files in object storage under their hash and keeps small pointer files in git, so a git commit pins the data too. lakeFS gives an object store git-like branches and commits.</li>
+    <li><strong>Experiment tracking.</strong> MLflow (Phase 11 and Phase 13) can log the datasets a run used, with their source and digest, next to its parameters and metrics.</li>
+  </ul>
+  <p><strong>Lineage</strong> answers the reverse question: which tables, jobs and models depend on this column? When a source turns out to be corrupted for a week, lineage tells you which features, training sets and models to rebuild. OpenLineage is an open standard for emitting lineage events from Spark, Airflow, dbt and Flink jobs, so the graph is collected automatically rather than drawn by hand.</p>
+
+  <h3 id="splits">Splitting without leakage</h3>
+  <p>How you split data into training, validation and test sets is part of the data pipeline, and it can leak just like a join:</p>
+  <ul>
+    <li><strong>Split by time</strong> whenever the model will predict the future: train on the past, validate on a later period. Random splits measure interpolation, not forecasting.</li>
+    <li><strong>Split by entity</strong> (group split) when the same user, patient or device produces many rows; otherwise the model is tested on people it has already seen. scikit-learn's <code>GroupKFold</code> does this.</li>
+    <li><strong>Deduplicate across splits.</strong> Near-identical items (the same product listed twice, a reposted article, a question copied into a benchmark) in both training and test inflate the test score. For language models this is <em>benchmark contamination</em>, and the tool to find it is the next topic.</li>
+  </ul>
+
+  <h3 id="dedup">Near-duplicates: MinHash and LSH</h3>
+  <p>Exact duplicates are easy: hash each document and group by hash. <em>Near</em>-duplicates (the same page with a different date, a support answer with "24 hours" changed to "48 hours") need a similarity measure. Represent each document as a set of <strong>shingles</strong> (overlapping character or word \( k \)-grams) and compare sets with the <strong>Jaccard similarity</strong> \( J(A, B) = |A \cap B| / |A \cup B| \). Comparing every pair is impossible at scale (a billion documents make \( 5 \times 10^{17} \) pairs), so two tricks are combined.</p>
+  <div class="eq"><span class="eq-label">MinHash</span>
+    $$P\big[\min_{x \in A} h(x) = \min_{x \in B} h(x)\big] = J(A, B)$$
+    <p class="eq-plain">For a random hash function \( h \), the element of \( A \cup B \) with the smallest hash is equally likely to be any of them, and the two minima agree exactly when that element is in both sets. So with \( n \) independent hash functions, the fraction of agreeing minima estimates \( J \). Each document is reduced to a fixed-size <strong>signature</strong> of \( n \) numbers, however long it is.</p>
+  </div>
+  <div class="eq"><span class="eq-label">Locality-sensitive hashing by banding</span>
+    $$P(\text{candidate pair}) = 1 - \left(1 - s^{\,r}\right)^{b}, \qquad \text{threshold} \approx \left(1/b\right)^{1/r}$$
+    <p class="eq-plain">Split the signature into \( b \) bands of \( r \) values and hash each band into buckets. Two documents with similarity \( s \) agree on a whole band with probability \( s^r \), and become a candidate pair if they agree on at least one of the \( b \) bands. Only candidate pairs are compared exactly. The probability rises steeply, in an S-curve, around the threshold.</p>
+  </div>
+  <div class="worked"><div class="w-head">Tuning the bands</div><div class="w-body">
+    <p>Signatures of 100 hashes, split as \( b = 20 \) bands of \( r = 5 \).</p>
+    <ol class="w-steps">
+      <li><strong>Threshold:</strong> \( (1/20)^{1/5} = 0.0500^{0.2} \approx 0.549 \).</li>
+      <li><strong>A near-duplicate pair, \( s = 0.8 \):</strong> \( s^5 = 0.328 \); \( (1 - 0.328)^{20} = 0.672^{20} \approx 0.00036 \); found with probability 99.96%.</li>
+      <li><strong>An unrelated-but-similar pair, \( s = 0.3 \):</strong> \( s^5 = 0.00243 \); \( 1 - (1 - 0.00243)^{20} \approx 0.047 \): about 1 in 21 such pairs is compared exactly.</li>
+      <li><strong>At the threshold, \( s = 0.5 \):</strong> \( 1 - (1 - 0.03125)^{20} \approx 0.47 \).</li>
+    </ol>
+    <div class="answer">To catch pairs above about 0.55 while comparing few pairs below it, 20 × 5 works well. To move the threshold up to about 0.8, use fewer, longer bands: \( b = 10, r = 10 \) gives \( 0.1^{0.1} \approx 0.79 \).</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧬</span><h4>MinHash LSH Lab: tuning bands and rows</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-lsh"></div>
+  </div>
+  <p id="lsh-notes">At the defaults (20 bands of 5 rows), the curve crosses one half near 0.55. Every measured pair at 0.8 and above became a candidate, and 3 of the 40 pairs at 0.3 did (7.5%, against 4.7% in theory; with 40 pairs per point, one or two pairs either way is noise). Now try 10 bands of 10 rows: the same 100 hashes move the threshold to 0.79, and about a third of the pairs at 0.8 are missed. Try 40 × 2 for a threshold so low that almost every pair at 0.3 is compared, and 5 × 2, only 10 hashes, to see how a short signature gives a shallow curve that separates nothing cleanly.</p>
+
+  <p>In practice you rarely implement MinHash yourself. The Python library datasketch provides MinHash signatures and an LSH index; Spark ML has <code>MinHashLSH</code> (the GPT-3 paper reports deduplicating its training data with it); Java has implementations such as the java-LSH library. The script below finds near-duplicates in five short support answers.</p>
+  <pre data-lang="python" data-title="near_dup.py — MinHash and LSH with datasketch 1.9"><code>"""Find near-duplicate documents with MinHash and LSH banding (datasketch)."""
+import re
+from itertools import combinations
+from datasketch import MinHash, MinHashLSH
+
+docs = {
+    "a": "To reset your password, open Settings, choose Security and click Reset password. "
+         "We will email you a link that is valid for 24 hours.",
+    "b": "To reset your password, open Settings, choose Security and click Reset password. "
+         "We will email you a link that is valid for 48 hours.",
+    "c": "To reset your password open settings, choose security, and click reset password; "
+         "we'll email you a link valid for 24 hours.",
+    "d": "To change your email address, open Settings, choose Account and click Edit. "
+         "We will send a confirmation link to the new address.",
+    "e": "Refunds are issued to the original payment method within 5 to 10 business days "
+         "after we receive the returned item.",
+}
+
+def shingles(text, k=5):
+    """Character k-grams of the normalized text."""
+    t = re.sub(r"[^a-z0-9 ]", "", text.lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    return {t[i:i + k] for i in range(len(t) - k + 1)}
+
+def jaccard(x, y):
+    return len(x &amp; y) / len(x | y)
+
+S = {k: shingles(v) for k, v in docs.items()}
+lsh = MinHashLSH(num_perm=100, params=(20, 5))   # b = 20 bands of r = 5 rows
+sigs = {}
+for key, sh in S.items():
+    m = MinHash(num_perm=100, seed=1)
+    for s in sh:
+        m.update(s.encode("utf8"))
+    sigs[key] = m
+    lsh.insert(key, m)
+
+candidates = {tuple(sorted((k, c))) for k in docs for c in lsh.query(sigs[k]) if c != k}
+print("pair  true J  MinHash est.  LSH candidate")
+for x, y in combinations(sorted(docs), 2):
+    print(f"{x}-{y}   {jaccard(S[x], S[y]):.2f}       {sigs[x].jaccard(sigs[y]):.2f}       "
+          f"{'yes' if (x, y) in candidates else 'no'}")
+
+# LSH is probabilistic: group candidate pairs into clusters (connected components),
+# then keep one document per cluster.
+parent = {k: k for k in docs}
+def find(k):
+    while parent[k] != k:
+        k = parent[k]
+    return k
+for x, y in candidates:
+    parent[find(x)] = find(y)
+clusters = {}
+for k in docs:
+    clusters.setdefault(find(k), []).append(k)
+print("clusters:", sorted(sorted(c) for c in clusters.values()))</code></pre>
+  <p>It prints the true Jaccard similarity of each pair, the MinHash estimate, and whether LSH proposed the pair. Pairs a–b (0.90) and a–c (0.80) are found. Pair b–c (true similarity 0.71, MinHash estimate 0.64) is <em>not</em>: the curve gives about 98% at 0.71, and this pair fell in the unlucky 2%. That is why near-duplicate detection ends with <strong>connected components</strong>: b and c both match a, so all three end up in one cluster, <code>[['a', 'b', 'c'], ['d'], ['e']]</code>, and one representative is kept. The password-reset and email-change answers (d, similarity 0.20) stay separate, as they should.</p>
+  <p>Deduplication is now a standard step in preparing LLM training data: Lee et al. (2022) found that models trained on deduplicated corpora emit memorized training text about ten times less often and reach the same accuracy in fewer training steps.</p>
+
+  <h3 id="labels">Labels: quality, agreement and delay</h3>
+  <p>Labels are the other half of every supervised dataset, and they are produced by pipelines too: human annotators, business events (a chargeback, a cancellation) or heuristics. Each source has characteristic failures.</p>
+  <ul>
+    <li><strong>Delayed labels.</strong> Many outcomes arrive late: chargebacks can take weeks or months, churn is known 30 days after the prediction. Training on recent data before its labels have matured treats "not yet" as "no". Wait for the maturity window, or model the delay.</li>
+    <li><strong>Human disagreement.</strong> Annotation guidelines are never complete. Measure agreement on a shared sample before trusting the labels, and resolve disagreements by refining the guidelines, not just by majority vote.</li>
+    <li><strong>Weak supervision.</strong> When hand-labelling is too slow, write <em>labelling functions</em> (heuristics, patterns, existing models) and combine their noisy votes statistically, as in Snorkel (Ratner et al., 2017). LLMs are now common annotators too; Phase 12's advice on LLM judges applies: check them against a human-labelled sample.</li>
+    <li><strong>Label noise.</strong> Some labels are simply wrong. Training examples with high loss under a cross-validated model are good candidates for review (the idea behind "confident learning" and the cleanlab library).</li>
+  </ul>
+  <div class="eq"><span class="eq-label">Cohen's kappa</span>
+    $$\kappa = \frac{p_o - p_e}{1 - p_e}$$
+    <dl class="eq-legend">
+      <dt>\( p_o \)</dt><dd>observed agreement: the share of items both annotators labelled the same</dd>
+      <dt>\( p_e \)</dt><dd>agreement expected by chance, from each annotator's label frequencies</dd>
+    </dl>
+    <p class="eq-plain">\( \kappa = 1 \) is perfect agreement and \( \kappa = 0 \) is no better than chance. Raw agreement is misleading when one label dominates: two annotators who both say "not spam" 95% of the time agree at least 90% of the time without reading anything.</p>
+  </div>
+  <div class="worked"><div class="w-head">Agreement between two annotators</div><div class="w-body">
+    <p>Two annotators label 100 support tickets as "urgent" or not. Both say urgent on 40, both say not urgent on 35; A says urgent and B not on 15; A not and B urgent on 10.</p>
+    <ol class="w-steps">
+      <li><strong>Observed agreement:</strong> \( p_o = (40 + 35)/100 = 0.75 \).</li>
+      <li><strong>Label frequencies:</strong> A says urgent on \( (40 + 15)/100 = 0.55 \); B on \( (40 + 10)/100 = 0.50 \).</li>
+      <li><strong>Chance agreement:</strong> \( p_e = 0.55 \times 0.50 + 0.45 \times 0.50 = 0.275 + 0.225 = 0.50 \).</li>
+      <li><strong>Kappa:</strong> \( (0.75 - 0.50)/(1 - 0.50) = 0.50 \).</li>
+    </ol>
+    <div class="answer">75% raw agreement sounds acceptable, but half of it is what two people guessing at their own rates would achieve. A kappa of 0.5 is usually described as moderate agreement: the guideline for "urgent" needs work before these labels train a model, and the 25 disagreements are the best place to start.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise E7.4</span>
+    <ol>
+      <li>With 120 hashes, compare \( b = 24, r = 5 \) with \( b = 12, r = 10 \): compute each threshold and the probability that a pair with similarity 0.7 becomes a candidate.</li>
+      <li>A new producer version will add a required field <code>channel</code> with no default to an Avro topic in BACKWARD mode. Will the registry accept it? Propose a change that will be accepted and still lets the field be required in practice.</li>
+      <li>Two annotators agree on 90 of 100 items. Each labels 90% of items as negative. Compute \( \kappa \) and interpret it.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( b = 24, r = 5 \): threshold \( (1/24)^{0.2} \approx 0.53 \); \( 0.7^5 = 0.168 \), \( 1 - 0.832^{24} \approx 0.988 \). \( b = 12, r = 10 \): threshold \( (1/12)^{0.1} \approx 0.78 \); \( 0.7^{10} = 0.0282 \), \( 1 - 0.9718^{12} \approx 0.29 \). The first finds pairs at 0.7 almost surely; the second mostly ignores them, which is right if only near-copies (above 0.8) should be removed.</p>
+      <p><b>2.</b> No: a new field without a default is not backward compatible (new readers cannot read old records). Add <code>channel</code> with a default (for example "unknown"), validate in the producer that real values are always set, and treat "unknown" as a data-quality alert downstream.</p>
+      <p><b>3.</b> \( p_o = 0.90 \); \( p_e = 0.9 \times 0.9 + 0.1 \times 0.1 = 0.82 \); \( \kappa = (0.90 - 0.82)/(1 - 0.82) = 0.08/0.18 \approx 0.44 \). The 90% agreement is mostly the shared majority class; on the rare positive class they agree far less, which is exactly where the model needs good labels.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Datasets">
+    <div class="q" data-answer="3">
+      <div class="q-text">With MinHash, what is the probability that two sets have the same minimum hash under one random hash function?</div>
+      <div class="q-opts"><button class="q-opt">1 / (number of elements)</button><button class="q-opt">0.5</button><button class="q-opt">Their cosine similarity</button><button class="q-opt">Their Jaccard similarity</button></div>
+      <div class="q-explain"><b>The MinHash property.</b> The smallest-hash element of the union lies in the intersection with probability J.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">How do you raise the similarity threshold of LSH banding with a fixed number of hashes?</div>
+      <div class="q-opts"><button class="q-opt">More bands with fewer rows each</button><button class="q-opt">Fewer bands with more rows each</button><button class="q-opt">Shorter shingles</button><button class="q-opt">It cannot be changed</button></div>
+      <div class="q-explain"><b>(1/b)^(1/r) grows as r grows and b shrinks.</b> Each band becomes harder to match.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can 90% raw agreement between annotators still be poor?</div>
+      <div class="q-opts"><button class="q-opt">If one label dominates, chance alone produces high agreement; kappa corrects for it</button><button class="q-opt">Because 90% is below the usual 95% standard</button><button class="q-opt">Because agreement should be measured with AUC</button><button class="q-opt">It cannot be poor</button></div>
+      <div class="q-explain"><b>Correct for chance.</b> Kappa compares observed agreement with what the label frequencies alone would give.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pull the whole elective together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper or in a notebook before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A 600 GB (compressed) Parquet table covers 300 days, partitioned by day, with 60 columns of similar size. A query reads 6 columns over 10 days and filters on a column by which the data is sorted within each day, so that 1 row group in 20 survives. Estimate the bytes read.</li>
+      <li><span class="lvl e">warm-up</span>MinHash LSH with \( b = 25 \) bands of \( r = 4 \). Compute the threshold and the probability of becoming a candidate at \( s = 0.5 \) and \( s = 0.8 \).</li>
+      <li><span class="lvl m">core</span>Label rows: (u1, 2026-04-10), (u1, 2026-05-02), (u2, 2026-04-20). Feature rows (entity, time, value): (u1, 04-01, 3), (u1, 04-10, 7), (u1, 04-28, 4), (u2, 04-25, 9). Give the as-of join result with strict inequality, and then with <code>&gt;=</code>. Which would you use for a feature computed in a nightly batch that finishes at 02:00, and why?</li>
+      <li><span class="lvl m">core</span>Five-minute tumbling windows, grace period 2 minutes. Events arrive with event times 10:01, 10:04, 10:06, 10:03, 10:12, 10:04, 10:09. Which windows are emitted, when, with what counts, and which events are dropped?</li>
+      <li><span class="lvl m">core</span>A churn model's offline AUC is 0.94; in its first month in production it is 0.71. List the investigation you would run, in order, to find out whether this is leakage, training–serving skew or genuine drift.</li>
+      <li><span class="lvl h">challenge</span>Design the data platform for a card-fraud model that scores each transaction within 50 ms. It needs batch features (the customer's 90-day spending profile), streaming features (transactions on this card in the last 10 minutes, distinct merchants in the last hour) and labels from chargebacks that arrive up to 90 days later. Cover ingestion, storage, feature computation in both paths, training-set construction, serving, label maturity, and monitoring. Point out where skew and leakage could enter, and how you prevent them.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( 600 \text{ GB} \times 10/300 \times 1/20 \times 6/60 = 600 \times 0.0333 \times 0.05 \times 0.1 = 0.1 \text{ GB} \): about 100 MB.</p>
+      <p><b>2.</b> Threshold \( (1/25)^{1/4} = 0.04^{0.25} \approx 0.447 \). At \( s = 0.5 \): \( s^4 = 0.0625 \), \( 1 - 0.9375^{25} \approx 1 - 0.199 = 0.80 \). At \( s = 0.8 \): \( s^4 = 0.4096 \), \( 1 - 0.5904^{25} \approx 1 - 0.0000019 \approx 1.0 \).</p>
+      <p><b>3.</b> Strict: u1 at 04-10 → row 04-01 (3); u1 at 05-02 → 04-28 (4); u2 at 04-20 → none (missing). With <code>&gt;=</code>: u1 at 04-10 → 04-10 (7); the others are unchanged. For a nightly batch that finishes at 02:00, a value stamped with day D is computed from data up to the end of D−1 (or D) and is not available until 02:00 the next morning; the safest join is on the <em>availability</em> timestamp with strict inequality, which can only make features slightly staler, never leaky.</p>
+      <p><b>4.</b> Stream time after each arrival: 10:01, 10:04, 10:06, 10:06, 10:12, 10:12, 10:12. Window [10:00, 10:05) closes when stream time reaches 10:07, which first happens at the 10:12 arrival. Before that, 10:01, 10:04 and the late 10:03 (arriving at stream time 10:06, which is within grace) are counted; at 10:12 the window is emitted with count 3. The second 10:04 event arrives after that close: dropped. Window [10:05, 10:10) closes at stream time 10:12 too (10:10 + 2 min): it is emitted at the same arrival with count 1 (10:06). The 10:09 event, arriving after that, is dropped. Window [10:10, 10:15) holds 10:12 and is still open. Result: 10:00 → 3, 10:05 → 1, two events dropped.</p>
+      <p><b>5.</b> (a) Recompute the offline evaluation on a strictly later time period with features rebuilt by point-in-time join; if AUC falls toward 0.71, the original evaluation leaked or used a random split. (b) Compare per-feature distributions between the training set and logged production features for the same period; large differences in some features point to skew (different code, freshness, defaults), which you confirm by recomputing a sample of production requests with the training pipeline. (c) Check calibration and label maturity: are production labels complete for the month? (d) If features and evaluation are clean, compare feature and label distributions over time to quantify genuine drift, and test retraining on recent data.</p>
+      <p><b>6.</b> One sound design. <em>Ingestion:</em> transactions are published to Kafka by the payment service (outbox pattern); customer and card tables flow through CDC; chargebacks arrive as events with both transaction id and report date. <em>Storage:</em> raw topics land in Iceberg tables (bronze), cleaned and deduplicated in silver, features in gold, all partitioned by day. <em>Streaming features:</em> Kafka Streams (or Flink) computes 10-minute card counts and 1-hour distinct merchants (sliding windows or per-card stores with expiry; HyperLogLog for distinct counts if cardinality is large), with a short grace period, since freshness matters more than the rare late event, and writes them to Redis keyed by card, idempotently. <em>Batch features:</em> a daily job computes 90-day profiles and writes history to the offline store and latest values to Redis. <em>Serving:</em> the scoring service reads both from Redis within a few milliseconds and <strong>logs the exact feature vector</strong> with the transaction id. <em>Training sets:</em> built from the logged features joined with chargeback labels by transaction id, using only transactions older than 90 days (label maturity), so "no chargeback yet" is not mistaken for "legitimate"; for history older than the logs, use point-in-time joins on availability time, and replay the streaming logic in batch over the raw events. <em>Leakage risks:</em> chargeback counts from the current card table, any field updated after investigation (blocked status), random splits; prevent them with time-based splits and availability timestamps. <em>Skew risks:</em> batch reimplementation of streaming windows, stale batch features at serving time; prevent them with logged features and a nightly job comparing logged and recomputed values. <em>Monitoring:</em> freshness and volume checks on every topic and table, distribution checks on features, the dropped-records metric of the streaming job, score distribution and alert rate, and model metrics once labels mature.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Designing Data-Intensive Applications</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Storage engines, encoding and schema evolution, replication, batch and stream processing: the foundations behind every tool in this elective.</span></li>
+    <li><span class="rl-title">Fundamentals of Data Engineering</span><span class="rl-meta">Reis &amp; Housley · O'Reilly, 2022</span><span class="rl-why">The data engineering lifecycle, from ingestion to serving, without tying it to one vendor.</span></li>
+    <li><span class="rl-title">Designing Machine Learning Systems</span><span class="rl-meta">Huyen · O'Reilly, 2022</span><span class="rl-why">Training data, feature engineering, leakage, distribution shift and the infrastructure around models.</span></li>
+    <li><span class="rl-title">Streaming Systems</span><span class="rl-meta">Akidau, Chernyak &amp; Lax · O'Reilly, 2018</span><span class="rl-why">Event time, watermarks, windows and triggers, explained by the designers of the Dataflow model.</span></li>
+    <li><span class="rl-title">The Dataflow Model</span><span class="rl-meta">Akidau et al. · VLDB, 2015</span><span class="rl-why">The paper that framed streaming as a trade-off between correctness, latency and cost.</span></li>
+    <li><span class="rl-title">Dremel: Interactive Analysis of Web-Scale Datasets</span><span class="rl-meta">Melnik et al. · VLDB, 2010</span><span class="rl-why">The columnar nested-record format that Parquet adopted.</span></li>
+    <li><span class="rl-title">Hidden Technical Debt in Machine Learning Systems</span><span class="rl-meta">Sculley et al. · NeurIPS, 2015</span><span class="rl-why">Why the data and glue around a model, not the model, dominate long-term cost.</span></li>
+    <li><span class="rl-title">Mining of Massive Datasets, chapter 3</span><span class="rl-meta">Leskovec, Rajaraman &amp; Ullman · Cambridge University Press (free online)</span><span class="rl-why">Shingling, MinHash and LSH banding, with proofs and exercises.</span></li>
+    <li><span class="rl-title">Deduplicating Training Data Makes Language Models Better</span><span class="rl-meta">Lee et al. · ACL, 2022</span><span class="rl-why">Near-duplicate removal at web scale and its effect on memorization.</span></li>
+    <li><span class="rl-title">Kafka: The Definitive Guide, 2nd edition</span><span class="rl-meta">Shapira, Palino, Sivaram &amp; Petty · O'Reilly, 2021</span><span class="rl-why">Exactly-once semantics, Kafka Streams and operating Kafka, for the streaming half of a feature platform.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Right data, right moment, right shape.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Bytes read">Table size × share of partitions kept × share of row groups kept × share of columns read.</div>
+    <div class="flash" data-front="Parquet layout">Files → row groups → column chunks → pages; a footer with schema and min/max statistics per column chunk.</div>
+    <div class="flash" data-front="Predicate pushdown">Skip row groups whose min/max cannot match the filter. Works only if the data is clustered on that column.</div>
+    <div class="flash" data-front="Table formats">Iceberg, Delta, Hudi: snapshots with atomic commits, time travel, file statistics, schema evolution, row-level deletes.</div>
+    <div class="flash" data-front="Partitioning rule">Partition by a low-cardinality column most queries filter on (date); sort within partitions by the next filter; avoid small files.</div>
+    <div class="flash" data-front="CDC">Read the database's transaction log (Debezium) to stream every insert, update and delete in commit order.</div>
+    <div class="flash" data-front="Data leakage">Features that use information not available at prediction time. Offline metrics look great; production does not.</div>
+    <div class="flash" data-front="Point-in-time join">For each label row, the latest feature row for the same entity strictly before the prediction time (optionally within a TTL).</div>
+    <div class="flash" data-front="Feature store">Registry + offline history + online latest values + materialization from one definition.</div>
+    <div class="flash" data-front="Training–serving skew">Features differ between training and serving. Fix: one definition, and train on features logged at serving time.</div>
+    <div class="flash" data-front="Event time vs processing time">When it happened vs when the pipeline saw it. Windows on event time are reproducible but need a policy for late data.</div>
+    <div class="flash" data-front="Grace period">A window accepts records until stream time passes its end plus the grace. Longer grace: fewer drops, later results.</div>
+    <div class="flash" data-front="Exactly-once in Kafka Streams">exactly_once_v2 commits offsets, state and outputs atomically, inside Kafka only. Make external sinks idempotent.</div>
+    <div class="flash" data-front="Schema compatibility">BACKWARD: new readers read old data (add fields with defaults). FORWARD: old readers read new data. FULL: both.</div>
+    <div class="flash" data-front="MinHash LSH">P(same min-hash) = Jaccard. Banding: P(candidate) = 1 − (1 − s^r)^b, threshold ≈ (1/b)^(1/r).</div>
+    <div class="flash" data-front="Cohen's kappa">(p_o − p_e)/(1 − p_e): agreement beyond chance. Raw agreement misleads when one label dominates.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Run <code>parquet_pruning.py</code>, then change the row-group size to 100,000 and to 1,000 and explain the change in bytes read and in file-footer size.</li>
+      <li>Find one feature in a model you know that is computed from a table updated in place. Write down its availability time, and the as-of join that would build it correctly.</li>
+      <li>Add a unit test to <code>ClickFeatures</code> with the <code>TopologyTestDriver</code> for the grace-period worked example of Section E7.3, and check that your counts match the table.</li>
+      <li>Deduplicate a few thousand of your own documents (support answers, product descriptions, tickets) with <code>near_dup.py</code> and inspect the clusters at two different thresholds.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Phase navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/elective-07.js"></script>
+</body>
+</html>
