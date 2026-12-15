@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>System Design 5 · Case Studies and Method — The One Guide</title>
+<meta name="description" content="A repeatable system design method (requirements, estimates, interfaces, high-level design, deep dives, failure and evolution, architecture decision records) applied to four complete designs: a URL shortener with short-code generation and Snowflake ids, a news feed with fan-out on write, on read and hybrid, a chat system with WebSocket gateways and per-conversation ordering, and an LLM serving platform with token quotas, routing, continuous batching and autoscaling.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="26">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">System Design · Chapter 5 · The One Guide Library</span>
+      <h1>Case Studies <span class="accent">and Method</span></h1>
+      <p class="lede">The first four chapters gave you the parts: estimates, scaling and caching, storage, and resilience. This chapter is about putting them together. It starts with a <strong>method</strong>, a fixed sequence of questions that turns a vague request into a defensible design, and then applies it to four systems that each stress a different part of the toolkit: a <strong>URL shortener</strong> (key generation and read-heavy caching), a <strong>news feed</strong> (fan-out and skew), a <strong>chat system</strong> (long-lived connections and ordering) and an <strong>LLM serving platform</strong> (GPU capacity, streaming and quotas, building on Phase 13). Each design is worked through with numbers, and each choice is stated with what it costs.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–4, Phase 13, E7</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="210" cy="110" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">SD5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Run a design from requirements to failure modes with a repeatable six-step method, and record decisions as architecture decision records</li>
+      <li>Design a URL shortener: estimate it, choose a short-code scheme from collision arithmetic, implement Snowflake ids, and pick redirect semantics</li>
+      <li>Choose between fan-out on write, on read and a hybrid for a news feed, from the follower distribution</li>
+      <li>Design a chat system: connection gateways, a session registry, per-conversation ordering, offline delivery, storage and presence</li>
+      <li>Design an LLM serving platform: token-based quotas, routing, continuous batching, streaming, autoscaling and capacity from Little's law</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="method">
+  <div class="section-head">
+    <span class="section-num">SD5.1</span>
+    <div><h2>A Design Method</h2><p>A fixed order of questions, so that numbers come before boxes and trade-offs are stated, not discovered.</p></div>
+  </div>
+
+  <p class="lead-p">Most weak designs fail in one of three ways: they solve a problem nobody asked for, because requirements were never pinned down; they choose an architecture before knowing whether the load is ten requests a second or a million; or they spend all their depth on easy parts and none on the one component that will actually break. A method does not make you creative, but it prevents all three. The one below works for a 45-minute interview and for a two-week design document; only the depth changes.</p>
+
+  <h3 id="six-steps">Six steps</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Step</th><th>Questions to answer</th><th>What you produce</th><th>In a 45-minute interview</th></tr></thead>
+    <tbody>
+      <tr><td><b>1. Requirements</b></td><td>Who uses it, for what? Which 3–5 use cases matter most? What are the latency, availability, consistency and durability needs? What is explicitly out of scope?</td><td>Functional and non-functional requirements, each with a number where possible (Chapter 1)</td><td>~5 min</td></tr>
+      <tr><td><b>2. Estimates</b></td><td>Requests per second, average and peak; read-to-write ratio; data size over the retention period; bandwidth; the working set worth caching</td><td>The few numbers that decide the architecture</td><td>~5 min</td></tr>
+      <tr><td><b>3. Interfaces and data</b></td><td>What are the API calls and events? What entities exist, and what are their access patterns: which keys, which ranges, which joins?</td><td>An API sketch and a data model designed from the access patterns (Chapter 3)</td><td>~5 min</td></tr>
+      <tr><td><b>4. High-level design</b></td><td>Which components serve the main write path and the main read path? Where does state live?</td><td>One diagram with the request flows</td><td>~10 min</td></tr>
+      <tr><td><b>5. Deep dives</b></td><td>Which two or three parts are hardest at this scale? What are the alternatives, and what does each cost?</td><td>Decisions with stated trade-offs</td><td>~15 min</td></tr>
+      <tr><td><b>6. Failure and evolution</b></td><td>What fails, how is it detected, how does the system degrade? What breaks first at 10× the load?</td><td>A failure table, the key metrics and alerts, a growth path</td><td>~5 min</td></tr>
+    </tbody>
+  </table></div>
+  <p>Some principles keep the steps honest:</p>
+  <ul>
+    <li><strong>Numbers before boxes.</strong> Whether a single PostgreSQL instance suffices or a partitioned store is needed is a question about gigabytes and queries per second, not taste. Chapter 1's estimates take five minutes and settle most of the arguments in advance.</li>
+    <li><strong>Find the hard part.</strong> Every system on this page has one or two components where the real difficulty lives: key generation for the shortener, fan-out for the feed, connection state for chat, GPU capacity for LLM serving. The estimate usually points at it. Spend your depth there.</li>
+    <li><strong>Data model from access patterns.</strong> List the queries first, then choose keys, indexes and partitioning that make each one a lookup or a short range scan.</li>
+    <li><strong>Name what you give up.</strong> "We use fan-out on write" is half a decision. "We use fan-out on write, which costs 46,000 timeline writes per second and makes celebrity posts slow to deliver, so we pull for accounts above 100,000 followers" is a whole one.</li>
+    <li><strong>Start simple and show the path.</strong> A design that runs on three machines today and says what changes at 10× is better than one built for 1,000× on day one: it is cheaper, has fewer failure modes and is easier to change once real traffic shows where the load actually is.</li>
+  </ul>
+
+  <h3 id="adr">Recording decisions</h3>
+  <p>A design's decisions outlive the meeting in which they were made. An <strong>architecture decision record</strong> (ADR), as proposed by Michael Nygard in 2011, is a short document, one per decision, kept in the repository next to the code. Its sections are fixed: <em>Title</em>, <em>Status</em> (proposed, accepted, superseded by ADR-n), <em>Context</em> (the forces at play, including the numbers), <em>Decision</em> (in full sentences: "We will…") and <em>Consequences</em> (what becomes easier, what becomes harder, what we must now watch). An ADR is never edited after acceptance; a changed decision gets a new ADR that supersedes the old one, so the history of why the system looks as it does survives the people who built it.</p>
+
+  <div class="worked"><div class="w-head">An ADR for short-code generation</div><div class="w-body">
+    <p>The decision made in Section SD5.2, written as it would be committed to <code>docs/adr/0007-short-codes.md</code>:</p>
+    <ol class="w-steps">
+      <li><strong>Title and status:</strong> ADR-0007, "Generate short codes from counter blocks"; accepted.</li>
+      <li><strong>Context:</strong> We expect about 6 billion links over five years, 120 creations per second at peak. Codes must be short (7 characters or fewer), unique and not trivially enumerable. Random 7-character base62 codes would collide about 5 million times over that volume, requiring a uniqueness check and retry on every insert.</li>
+      <li><strong>Decision:</strong> We will allocate ids from a database sequence in blocks of 10,000 per application instance, and turn each id into a code by a fixed bijective scrambling of the 7-character base62 space followed by base62 encoding.</li>
+      <li><strong>Consequences:</strong> No collisions and no retries; codes stay 7 characters until 3.5 trillion links. A crashed instance loses up to 10,000 unused ids, which is harmless. Codes are not sequential, but the scrambling is not cryptographic: a determined attacker who recovers it can enumerate links, so private links must not rely on the code for secrecy. The sequence is a single point of failure for creation, mitigated by the block size (even a single instance taking all 120 creations per second would need a new block only every 83 seconds). Redirects do not depend on it.</li>
+    </ol>
+    <div class="answer">Half a page, written once, answers the question every new engineer will ask ("why not just random codes?") with the numbers that justified the choice, and states the risk (enumeration) that a future feature, such as private links, must take into account.</div>
+  </div></div>
+
+  <h3 id="checklist">A review checklist</h3>
+  <p>Before calling a design finished, walk through the non-functional concerns. Each line should have an answer, even if the answer is "not needed, because…".</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Concern</th><th>Questions</th><th>Chapter</th></tr></thead>
+    <tbody>
+      <tr><td>Load</td><td>Peak rate, growth, read/write ratio, burstiness; what is the bottleneck at 10×?</td><td>1, 2</td></tr>
+      <tr><td>Latency</td><td>p99 target per path; fan-out; synchronous calls on the critical path</td><td>1, 4</td></tr>
+      <tr><td>Data</td><td>Size, retention, access patterns, consistency required per operation, partition key, hot keys</td><td>3</td></tr>
+      <tr><td>Availability</td><td>SLO; dependency chain; failure domains (instance, zone, region); what is degraded when each dependency fails</td><td>1, 4</td></tr>
+      <tr><td>Overload</td><td>Rate limits, load shedding, backpressure, queue bounds</td><td>4</td></tr>
+      <tr><td>Retries</td><td>Which calls are retried, where, with what budget; which operations are idempotent and how</td><td>4</td></tr>
+      <tr><td>Security and abuse</td><td>Authentication and authorization; abuse cases (spam, scraping, enumeration); personal data and its deletion</td><td>—</td></tr>
+      <tr><td>Observability</td><td>SLIs that match the SLOs; tracing across services; alerts on symptoms, not causes</td><td>1, Phase 13</td></tr>
+      <tr><td>Operations</td><td>Deployments, schema migrations, backfills, capacity planning, on-call runbooks</td><td>3, E7</td></tr>
+      <tr><td>Cost</td><td>The two or three largest line items, and the lever that reduces each</td><td>1</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD5.1</span>
+    <ol>
+      <li>A product manager asks for "a leaderboard for our mobile game". List the questions you would ask in step 1, and for each, say how the answer would change the design.</li>
+      <li>Write an ADR (title, context, decision, consequences) for a decision from your own work, such as choosing Kafka over RabbitMQ or adding a Redis cache. What was in the context that a newcomer would not know today?</li>
+      <li>A design review shows a service that calls four dependencies synchronously, retries each call three times, and stores sessions in local memory. Which checklist lines does it fail, and what would you ask for?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Global or per region, per friend group, per time window (daily, weekly, all-time)? Each window is a separate ranking to maintain. How many players and score updates per second? This decides whether a single Redis sorted set (<code>ZADD</code>, <code>ZREVRANGE</code>, <code>ZREVRANK</code>, all logarithmic) is enough, or the board must be partitioned, with an approximate global rank. Must a player see their exact rank, or only the top 100 and "top 5%"? Exact ranks across hundreds of millions of players are much harder than approximate ones. How fresh must it be: real time, or updated every minute? Batching updates reduces write load. Are scores ever reverted (cheating)? Then the board must be rebuildable from a durable score log. Ties: broken by time? Then encode time in the score.</p>
+      <p><b>2.</b> A good ADR's context records the forces at the time: load ("200 events/s, three consumers, replay needed for backfills"), constraints ("the team already runs Kafka"), and rejected alternatives with the reason. Those are exactly the parts that are lost when people move on, and the parts that tell a future engineer whether the decision still holds.</p>
+      <p><b>3.</b> Availability: four synchronous dependencies in series multiply their unavailability (Chapter 1); which are hard dependencies, and what is the fallback for the others? Retries: three retries at this layer may compound with retries elsewhere; where is the retry budget, and are the calls idempotent? Load and operations: sessions in local memory make the service stateful, so instances cannot be replaced or scaled freely and a deployment logs users out (Chapter 2); move sessions to a shared store or signed tokens. Observability: are there timeouts and per-dependency metrics?</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Method">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why do estimates come before the high-level design?</div>
+      <div class="q-opts"><button class="q-opt">Because interviewers expect it</button><button class="q-opt">Because estimates are always accurate</button><button class="q-opt">Because the load and data size decide which architectures are even candidates, and point at the component that will be hardest</button><button class="q-opt">Because the diagram depends on the number of servers</button></div>
+      <div class="q-explain"><b>Numbers select the architecture.</b> 50 writes per second and 3 TB lead to a very different design from 500,000 per second and 3 PB.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A team decides to replace an accepted ADR's decision. What should they do with the old ADR?</div>
+      <div class="q-opts"><button class="q-opt">Leave it unchanged, mark it superseded, and write a new ADR that references it</button><button class="q-opt">Edit it to describe the new decision</button><button class="q-opt">Delete it to avoid confusion</button><button class="q-opt">Move it to a wiki</button></div>
+      <div class="q-explain"><b>ADRs are a log.</b> The value is the history of why, including decisions that were later reversed.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which is a complete statement of a design decision?</div>
+      <div class="q-opts"><button class="q-opt">"We use Cassandra."</button><button class="q-opt">"We use Cassandra because it is web-scale."</button><button class="q-opt">"We use Cassandra or DynamoDB."</button><button class="q-opt">"We use Cassandra, partitioned by conversation and time bucket, because every read is a recent range of one conversation; we give up joins and strong consistency, which no query needs."</button></div>
+      <div class="q-explain"><b>Choice, reason from access patterns, and the cost.</b> The last part is what makes a decision reviewable.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="url-shortener">
+  <div class="section-head">
+    <span class="section-num">SD5.2</span>
+    <div><h2>Case Study: A URL Shortener</h2><p>A read-heavy key-value service whose interesting problem is generating short, unique keys.</p></div>
+  </div>
+
+  <p class="lead-p">A URL shortener maps a long URL to a short code (<code>https://sho.rt/9KQ0Uj</code>) and redirects anyone who visits the code. It looks trivial, and the read path is: one key lookup. The design questions are how to generate codes that are short and unique without coordination becoming a bottleneck, how to make redirects fast and always available, and how to count clicks without slowing redirects down.</p>
+
+  <h3 id="url-requirements">Requirements and estimates</h3>
+  <p><em>Functional:</em> create a short link for a long URL, optionally with a custom alias and an expiry date; redirect a code to its URL; show click counts per link per day. <em>Non-functional:</em> redirects in under 20 ms at p99 inside our network, 99.99% availability for redirects (a broken short link is broken in every email and printed poster that contains it), links never change their target, creation can be less available (99.9%). <em>Out of scope:</em> link editing, user accounts beyond an API key.</p>
+
+  <div class="worked"><div class="w-head">The estimate</div><div class="w-body">
+    <p>Assume 100 million new links a month, 100 redirects per link created (reads dominate), kept for five years, about 500 bytes per link (the URL, the code, metadata and index overhead).</p>
+    <ol class="w-steps">
+      <li><strong>Writes:</strong> \( 10^8 / (30 \times 86{,}400) \approx 39 \) links/s on average; with a peak factor of 3, about 120/s.</li>
+      <li><strong>Reads:</strong> 100 times more: about 3,900 redirects/s on average, 12,000/s at peak.</li>
+      <li><strong>Links stored:</strong> \( 10^8 \times 60 \) months \( = 6 \times 10^9 \) links in five years.</li>
+      <li><strong>Storage:</strong> \( 6 \times 10^9 \times 500 \text{ B} = 3 \text{ TB} \); 9 TB with three replicas.</li>
+      <li><strong>Cache:</strong> clicks are extremely skewed: most links are clicked a few times in their first days, a few go viral. If the hottest 1% of links (60 million) take most clicks, they need \( 6 \times 10^7 \times 500 \text{ B} = 30 \text{ GB} \): one Redis node, or a small cluster for availability. The hottest few hundred thousand also fit in each redirect instance's memory.</li>
+      <li><strong>Bandwidth:</strong> a redirect response is a few hundred bytes: \( 12{,}000 \times 500 \text{ B} = 6 \text{ MB/s} \). Negligible.</li>
+    </ol>
+    <div class="answer">The load is modest: 120 writes and 12,000 reads per second can be served by a handful of instances. The numbers that matter are 6 billion (it decides the code length) and the read/write asymmetry (it decides that the read path must be cached and independent of the write path). The hard part is key generation.</div>
+  </div></div>
+
+  <h3 id="short-codes">Generating short codes</h3>
+  <p>With an alphabet of \( A \) characters and codes of length \( L \), there are \( N = A^L \) possible codes. Base62 (digits, upper and lower case letters) gives \( 62^6 = 56.8 \) billion six-character codes and \( 62^7 = 3.52 \) trillion seven-character codes, far more than 6 billion links. The question is how to choose codes so that two links never get the same one. Four common schemes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Scheme</th><th>How</th><th>Strengths</th><th>Weaknesses</th></tr></thead>
+    <tbody>
+      <tr><td>Hash of the URL</td><td>Take the first 7 base62 characters of a hash (MD5, SHA-256) of the long URL</td><td>The same URL always gets the same code, so duplicates are free</td><td>Truncated hashes collide exactly like random codes; on a collision you must perturb the input and retry. Two users shortening the same URL share a code, and its click counts</td></tr>
+      <tr><td>Random code</td><td>Draw 7 random base62 characters; insert under a unique constraint; on conflict, draw again</td><td>No coordination between instances; codes are not guessable</td><td>Collisions grow with the number of links (the demo below); every insert is a conditional write</td></tr>
+      <tr><td>Counter</td><td>A global sequence, handed out in blocks to each instance; encode the number in base62</td><td>No collisions, shortest possible codes (6 characters for 6 billion links)</td><td>Sequential codes are enumerable: anyone can walk the whole link space. Mitigate by scrambling with a bijection (a multiplication modulo \( 62^7 \) or a small Feistel network) before encoding</td></tr>
+      <tr><td>Unique-id generator</td><td>A Snowflake-style 64-bit id (time, machine, sequence) per link</td><td>No coordination at all, time-ordered, unique by construction</td><td>64-bit ids are 10–11 base62 characters: too long for a "short" link, ideal as an internal id</td></tr>
+    </tbody>
+  </table></div>
+  <p>How bad are collisions for random codes? This is the <strong>birthday problem</strong>. Among \( n \) random codes from \( N \) possibilities there are \( n(n-1)/2 \) pairs, and each pair collides with probability \( 1/N \), so:</p>
+  <div class="eq"><span class="eq-label">Birthday bound</span>
+    $$\mathbb{E}[\text{colliding pairs}] \approx \frac{n^2}{2N} \qquad P(\text{at least one collision}) \approx 1 - e^{-n^2/2N} \qquad P(\text{next code is taken}) = \frac{n}{N}$$
+    <dl class="eq-legend">
+      <dt>\( n \)</dt><dd>codes already issued</dd>
+      <dt>\( N = A^L \)</dt><dd>possible codes: alphabet size to the power of the code length</dd>
+    </dl>
+    <p class="eq-plain">A collision becomes likely once \( n \) is around \( \sqrt{N} \), far below \( N \): for seven base62 characters, \( \sqrt{N} \approx 1.9 \) million. What matters in practice is the last formula, the fraction of inserts that hit an existing code and must retry.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔑</span><h4>Short-Code Lab: length, alphabet and collisions</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ids"></div>
+  </div>
+  <p id="ids-notes">At the defaults (base62, 7 characters, 6.03 billion codes, five years of 100 million links a month), there are 3.52 trillion possible codes, yet random codes produce about 5.15 million colliding pairs, and at least one collision is certain. That sounds alarming but is cheap to handle: the chance that the next random code is already taken is 0.171%, so about one insert in 580 needs a second attempt. Move <em>n</em> down to a million and the probability of any collision at all is still 13.2%: unique constraints are needed from the first day, not just at scale. Lengthen the code to 8 characters and the expected collisions over five years drop to 83.1 thousand; at 10, to 22; at 11, to 0.35, which is still a 29.5% chance of at least one. Random codes never get you to "no collisions"; they get you to "rare enough that a retry is cheap". A counter, by contrast, needs only 6 characters for the same 6 billion links, and never collides. Switch to hex to see how much a small alphabet costs: a counter needs 9 characters, and 12 random hex characters still collide about 64.5 thousand times.</p>
+
+  <p>The counter scheme needs a sequence that does not become a bottleneck. The standard trick is <strong>block allocation</strong>: each instance reserves a block of, say, 10,000 numbers with one atomic update (<code>UPDATE id_blocks SET next = next + 10000 RETURNING next</code>, or a PostgreSQL sequence with <code>INCREMENT BY 10000</code>) and hands them out from memory. At 120 creations per second spread over several instances, each instance touches the database once every few minutes. A crashed instance loses the rest of its block, leaving a gap, which does no harm.</p>
+  <p>When there is no central database to allocate from, or ids must be generated in many places at once (posts, messages, orders), use a <strong>Snowflake</strong> id, introduced by Twitter in 2010. A 64-bit integer is split into 41 bits of milliseconds since a custom epoch, 10 bits of machine id and 12 bits of sequence within the millisecond. Each machine generates up to 4,096 ids per millisecond without talking to anyone, the ids are unique as long as machine ids are, and they sort by creation time, which keeps B-tree inserts at the right-hand edge of the index (Chapter 3) and makes "newer than id X" a valid pagination cursor. Instagram's variant (2012) uses 13 bits for a logical shard and 10 for the sequence, generated inside PostgreSQL. UUIDv7 (RFC 9562, 2024) applies the same idea to 128-bit UUIDs: a 48-bit millisecond timestamp followed by random bits.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="snowflake.py — Snowflake ids and base62 codes (Python 3.9+)"><code>"""Snowflake-style 64-bit ids (41 bits time, 10 bits machine, 12 bits sequence) and base62 codes."""
+import threading
+from datetime import datetime, timezone
+
+EPOCH_MS = 1_735_689_600_000            # custom epoch: 2025-01-01T00:00:00Z
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+class Snowflake:
+    def __init__(self, machine_id):
+        assert 0 &lt;= machine_id &lt; 1024
+        self.machine_id, self.last_ms, self.seq = machine_id, -1, 0
+        self.lock = threading.Lock()
+
+    def next_id(self, now_ms):
+        with self.lock:
+            if now_ms &lt; self.last_ms:
+                raise RuntimeError("clock moved backwards")   # never hand out duplicate ids
+            if now_ms == self.last_ms:
+                self.seq = (self.seq + 1) &amp; 0xFFF               # 4,096 ids per millisecond
+                if self.seq == 0:
+                    now_ms = self.last_ms + 1                   # sequence exhausted: use the next ms
+            else:
+                self.seq = 0
+            self.last_ms = now_ms
+            return ((now_ms - EPOCH_MS) &lt;&lt; 22) | (self.machine_id &lt;&lt; 12) | self.seq
+
+
+def decode(i):
+    ms = (i &gt;&gt; 22) + EPOCH_MS
+    when = datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return when, (i &gt;&gt; 12) &amp; 0x3FF, i &amp; 0xFFF
+
+
+def base62(n):
+    s = ""
+    while True:
+        n, r = divmod(n, 62)
+        s = ALPHABET[r] + s
+        if n == 0:
+            return s
+
+
+gen = Snowflake(machine_id=42)
+t = 1_765_800_000_000                    # a fixed clock reading: 2025-12-15T12:00:00Z
+for now in (t, t, t, t + 1, t + 2):
+    i = gen.next_id(now)
+    when, machine, seq = decode(i)
+    print(f"{i:20d}  {base62(i):&gt;11s}  {when}  machine {machine}  seq {seq}")
+print("max 41-bit timestamp lasts", round((1 &lt;&lt; 41) / 1000 / 86400 / 365.25, 1), "years")
+print("base62 of a counter at 3.5 trillion:", base62(3_500_000_000_000), "(7 characters)")</code></pre>
+    <pre data-lang="text" data-title="output"><code>  126292171161772032   9KQ0UjL46K  2025-12-15T12:00:00.000Z  machine 42  seq 0
+  126292171161772033   9KQ0UjL46L  2025-12-15T12:00:00.000Z  machine 42  seq 1
+  126292171161772034   9KQ0UjL46M  2025-12-15T12:00:00.000Z  machine 42  seq 2
+  126292171165966336   9KQ0UjcfEO  2025-12-15T12:00:00.001Z  machine 42  seq 0
+  126292171170160640   9KQ0UjuGMS  2025-12-15T12:00:00.002Z  machine 42  seq 0
+max 41-bit timestamp lasts 69.7 years
+base62 of a counter at 3.5 trillion: zcPDJXE (7 characters)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Snowflake.java — Snowflake ids and base62 codes (Java 17)"><code>import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+/** Snowflake-style 64-bit ids (41 bits time, 10 bits machine, 12 bits sequence) and base62 codes. */
+public class Snowflake {
+    static final long EPOCH_MS = 1_735_689_600_000L;           // custom epoch: 2025-01-01T00:00:00Z
+    static final String ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+    private final long machineId;
+    private long lastMs = -1;
+    private long seq = 0;
+
+    Snowflake(long machineId) {
+        if (machineId &lt; 0 || machineId &gt;= 1024) throw new IllegalArgumentException("machine id must fit in 10 bits");
+        this.machineId = machineId;
+    }
+
+    /** In production, pass System.currentTimeMillis(). */
+    synchronized long nextId(long nowMs) {
+        if (nowMs &lt; lastMs) throw new IllegalStateException("clock moved backwards");   // never hand out duplicates
+        if (nowMs == lastMs) {
+            seq = (seq + 1) &amp; 0xFFF;                                 // 4,096 ids per millisecond
+            if (seq == 0) nowMs = lastMs + 1;                        // sequence exhausted: use the next ms
+        } else {
+            seq = 0;
+        }
+        lastMs = nowMs;
+        return ((nowMs - EPOCH_MS) &lt;&lt; 22) | (machineId &lt;&lt; 12) | seq;
+    }
+
+    static String base62(long n) {
+        StringBuilder s = new StringBuilder();
+        do {
+            s.append(ALPHABET.charAt((int) (n % 62)));
+            n /= 62;
+        } while (n &gt; 0);
+        return s.reverse().toString();
+    }
+
+    static final DateTimeFormatter ISO_MS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+
+    public static void main(String[] args) {
+        Snowflake gen = new Snowflake(42);
+        long t = 1_765_800_000_000L;                                  // a fixed clock reading: 2025-12-15T12:00:00Z
+        for (long now : new long[] {t, t, t, t + 1, t + 2}) {
+            long id = gen.nextId(now);
+            String when = ISO_MS.format(Instant.ofEpochMilli((id &gt;&gt; 22) + EPOCH_MS));
+            System.out.printf("%20d  %11s  %s  machine %d  seq %d%n", id, base62(id), when, (id &gt;&gt; 12) &amp; 0x3FF, id &amp; 0xFFF);
+        }
+        System.out.println("max 41-bit timestamp lasts " + Math.round((1L &lt;&lt; 41) / 1000.0 / 86400 / 365.25 * 10) / 10.0 + " years");
+        System.out.println("base62 of a counter at 3.5 trillion: " + base62(3_500_000_000_000L) + " (7 characters)");
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>  126292171161772032   9KQ0UjL46K  2025-12-15T12:00:00.000Z  machine 42  seq 0
+  126292171161772033   9KQ0UjL46L  2025-12-15T12:00:00.000Z  machine 42  seq 1
+  126292171161772034   9KQ0UjL46M  2025-12-15T12:00:00.000Z  machine 42  seq 2
+  126292171165966336   9KQ0UjcfEO  2025-12-15T12:00:00.001Z  machine 42  seq 0
+  126292171170160640   9KQ0UjuGMS  2025-12-15T12:00:00.002Z  machine 42  seq 0
+max 41-bit timestamp lasts 69.7 years
+base62 of a counter at 3.5 trillion: zcPDJXE (7 characters)</code></pre>
+    </div>
+  </div>
+  <p>Both programs print the same ids. Three ids in the same millisecond differ only in the sequence; the next millisecond adds \( 2^{22} = 4{,}194{,}304 \) to the id. The base62 form is 10 characters today and becomes 11 about 6.3 years after the epoch, when the id passes \( 62^{10} \): fine for an internal id, too long for a short link. The generator refuses to run if the clock moves backwards, because reusing a millisecond could repeat an id; production generators wait out small backward steps (from NTP corrections) and alert on large ones. The last line shows why 7 characters suffice for a counter: 3.5 trillion is <code>zcPDJXE</code>.</p>
+
+  <h3 id="redirects">Redirects, caching and analytics</h3>
+  <figure class="diagram" role="img" aria-label="Clients create links through a create API that takes ids from counter blocks and writes to a links store partitioned by code. Redirects go to a redirect service with an in-process cache, then Redis, then the links store on a miss. The redirect service publishes click events to Kafka, which feeds an aggregation job and an analytics store"><svg viewBox="0 0 640 275"><defs><marker id="ah-sd5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="110" width="90" height="44" rx="8" class="d-box"/><text x="55" y="137" class="d-t d-c">clients</text>
+    <rect x="150" y="20" width="140" height="44" rx="8" class="d-box"/><text x="220" y="39" class="d-t d-c">create API</text><text x="220" y="55" class="d-s d-c">POST /links</text>
+    <rect x="335" y="20" width="140" height="40" rx="8" class="d-box"/><text x="405" y="38" class="d-t d-c">id blocks</text><text x="405" y="52" class="d-s d-c">10,000 per call</text>
+    <rect x="150" y="160" width="140" height="48" rx="8" class="d-acc"/><text x="220" y="180" class="d-t d-c">redirect service</text><text x="220" y="196" class="d-s d-c">GET /{code} · Caffeine</text>
+    <rect x="335" y="120" width="140" height="44" rx="8" class="d-ok"/><text x="405" y="139" class="d-t d-c">Redis</text><text x="405" y="155" class="d-s d-c">hot links</text>
+    <rect x="505" y="76" width="125" height="48" rx="8" class="d-box"/><text x="567" y="96" class="d-t d-c">links store</text><text x="567" y="112" class="d-s d-c">partitioned by code</text>
+    <rect x="335" y="222" width="140" height="40" rx="8" class="d-box"/><text x="405" y="240" class="d-t d-c">Kafka</text><text x="405" y="254" class="d-s d-c">click events</text>
+    <rect x="505" y="222" width="125" height="40" rx="8" class="d-box"/><text x="567" y="240" class="d-t d-c">aggregation</text><text x="567" y="254" class="d-s d-c">counts per day</text>
+    <path d="M100,124 L148,52" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M100,142 L148,180" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M290,40 H333" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M290,58 L503,92" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M290,176 L333,150" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M475,138 L503,116" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <text x="490" y="146" class="d-s">miss</text>
+    <path d="M290,200 L333,236" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+    <path d="M475,242 H503" class="d-arrow" marker-end="url(#ah-sd5a)"/>
+  </svg></figure>
+  <p class="fig-cap">Figure SD5.1 · The URL shortener. The write path (top) and the read path (middle) share only the links store; click counting (bottom) is asynchronous and cannot slow a redirect down.</p>
+  <p>The redirect service is stateless and replicated across zones. It looks a code up in an in-process cache (Caffeine, Chapter 2), then Redis, then the links store, and fills the caches on the way back. Because links never change their target, cached entries never go stale, the simplest caching situation there is; only expiry and takedowns (malware, abuse) need an explicit invalidation. Unknown codes are cached too, as <strong>negative entries</strong> with a short time-to-live, so that a scanner trying random codes is answered from memory instead of reaching the database.</p>
+  <p>Every access is a lookup by code, so the links store can be a key-value store partitioned by a hash of the code (DynamoDB, Cassandra) or PostgreSQL with the code as primary key. At 3 TB a single PostgreSQL primary with read replicas could still serve this load; the key-value store is the easier path to 10× growth, because no query needs anything but the key.</p>
+  <p>The redirect itself is an HTTP status with a <code>Location</code> header, and the choice of status matters:</p>
+  <ul>
+    <li><strong>301 Moved Permanently</strong> (or 308): browsers and proxies may cache it, so repeat visits from the same browser never reach you. Less load, but those clicks are invisible.</li>
+    <li><strong>302 Found</strong> (or 307): not cached by default, so every click reaches the redirect service. This is what click analytics needs, at the cost of serving every repeat visit. Add <code>Cache-Control: private, max-age=0</code> to be explicit.</li>
+  </ul>
+  <p>Analytics must not slow redirects. The redirect service publishes a small event per click (code, timestamp, referrer, country from the IP, user agent) to Kafka without waiting for the result, and returns the redirect. A stream job (Kafka Streams or Flink, E7) aggregates clicks per code per hour and writes them to an analytics store (ClickHouse, Druid), where the "clicks per day" query reads a few pre-aggregated rows instead of millions of events. If Kafka is unavailable, the redirect still succeeds and the event is dropped or buffered locally: availability of redirects matters more than the exactness of counts, which is a decision to write down in an ADR.</p>
+  <p>Finally, <strong>abuse</strong> is part of the design, not an afterthought: shorteners hide phishing and malware links. Limit creation per API key with a token bucket (Chapter 4), check new URLs against a malicious-URL list asynchronously and disable links that fail, and keep custom aliases in a separate namespace from generated codes (for example, generated codes are exactly 7 characters, custom aliases must be at least 8 or contain a hyphen), so the two can never collide.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD5.2</span>
+    <ol>
+      <li>Twenty redirect-and-create instances each take blocks of 10,000 ids. At the peak creation rate of 120 links/s, how often does the block table receive an update? What is the largest gap in the id sequence if every instance crashes once?</li>
+      <li>A marketing team wants accurate click counts per campaign, and a user complains that a link they updated still redirects to the old URL. Which redirect status explains the second issue, and what would you choose?</li>
+      <li>You need 8-character random codes for a service that will issue 100 billion codes. Using the birthday bound, estimate the expected number of collisions and the fraction of inserts that would need a retry by the end. Is that acceptable?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 10,000 ids last one instance \( 10{,}000 / (120/20) \approx 1{,}670 \) s, so each instance updates the block table about every 28 minutes, and the table receives about \( 20 / 1{,}670 \approx 0.012 \) updates per second: nothing. Each crash loses at most the unused part of one block, so 20 crashes lose at most 200,000 ids, out of 3.5 trillion.</p>
+      <p><b>2.</b> A 301 was cached by the user's browser, which no longer asks the server. (Our design does not allow changing a link's target, which avoids the problem; if editing were a feature, 301 would be the wrong choice.) For campaign analytics, use 302 so that every click reaches the service.</p>
+      <p><b>3.</b> \( N = 62^8 = 2.18 \times 10^{14} \). Expected colliding pairs \( n^2 / 2N = 10^{22} / (4.37 \times 10^{14}) \approx 2.3 \times 10^7 \): about 23 million. The fraction of inserts that hit an existing code at the end is \( n / N = 10^{11} / 2.18 \times 10^{14} \approx 0.046\% \). The collisions themselves are harmless as long as each insert is conditional and retried; 0.05% retries cost nothing. What is not acceptable is assuming collisions will not happen and writing without a uniqueness check.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · URL shortener">
+    <div class="q" data-answer="1">
+      <div class="q-text">A shortener uses random 7-character base62 codes and will issue 6 billion links. What follows?</div>
+      <div class="q-opts"><button class="q-opt">Collisions are impossible: there are 3.5 trillion codes</button><button class="q-opt">Millions of collisions will occur, so every insert needs a uniqueness check and retry, but only about 0.17% of inserts retry</button><button class="q-opt">The code length must be increased to 12</button><button class="q-opt">Half of all inserts will collide</button></div>
+      <div class="q-explain"><b>Birthday bound.</b> \( n^2 / 2N \approx 5 \) million pairs, but the chance any single insert collides is only \( n / N \).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why does a 302 redirect suit click analytics better than a 301?</div>
+      <div class="q-opts"><button class="q-opt">It is faster</button><button class="q-opt">Search engines prefer it</button><button class="q-opt">Browsers do not cache it by default, so every click reaches the service and can be counted</button><button class="q-opt">It carries the click count in a header</button></div>
+      <div class="q-explain"><b>301 responses may be cached</b> by the browser, so repeat clicks bypass you entirely.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does a Snowflake id's layout (time, machine, sequence) give you?</div>
+      <div class="q-opts"><button class="q-opt">Unique ids without coordination, sorted by creation time, which keeps index inserts at the end and allows time-based cursors</button><button class="q-opt">Cryptographically unguessable ids</button><button class="q-opt">Ids that never exceed 7 characters</button><button class="q-opt">Ids that survive the clock moving backwards</button></div>
+      <div class="q-explain"><b>Uniqueness comes from the machine id and sequence; order from the timestamp.</b> They are predictable, and clock regressions must be handled explicitly.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="news-feed">
+  <div class="section-head">
+    <span class="section-num">SD5.3</span>
+    <div><h2>Case Study: A News Feed</h2><p>Where to do the work of fan-out, and why the answer depends on the shape of the follower distribution.</p></div>
+  </div>
+
+  <p class="lead-p">A user of a social network opens the app and sees the recent posts of everyone they follow. The read is frequent and must be fast; the data it needs is scattered across hundreds of authors. There are two places to do the gathering: when a post is written, copying it into the stored feed of every follower (<strong>fan-out on write</strong>, or push), or when a feed is read, fetching recent posts from every followed account and merging them (<strong>fan-out on read</strong>, or pull). Both work for typical users. What breaks each of them is the skew in follower counts: a few accounts have millions of followers, and most have very few.</p>
+
+  <h3 id="feed-requirements">Requirements and the two extremes</h3>
+  <p><em>Functional:</em> post; follow and unfollow; read the home feed, newest first (ranking is discussed below), paginated. <em>Non-functional:</em> feed loads in under 200 ms at p99; a new post appears in followers' feeds within a few seconds (eventual consistency is acceptable); 10 million daily users, each following 200 accounts on average, posting twice and opening the feed 20 times a day.</p>
+  <p>From those numbers: \( 10^7 \times 20 / 86{,}400 \approx 2{,}300 \) feed loads per second and \( 10^7 \times 2 / 86{,}400 \approx 230 \) posts per second on average. With pure push, each post is copied to all its author's followers: on average 200, so \( 230 \times 200 \approx 46{,}000 \) timeline writes per second, and a feed load reads one precomputed list. With pure pull, there are no timeline writes, but each feed load queries 200 authors' recent posts: \( 2{,}300 \times 200 \approx 460{,}000 \) post lookups per second, each feed load a scatter-gather whose latency is that of its slowest part (Chapter 1's fan-out tail). Averages favour push. The problem is the maximum.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📰</span><h4>Feed Fan-out Lab: push, pull or hybrid</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-feed"></div>
+  </div>
+  <p id="feed-notes">Under <b>pure push</b>, the averages look fine: 46 thousand timeline writes per second, and every feed load reads a single source, 2.3 thousand reads per second. But with follower counts skewed as in real networks (skew 0.9), the most popular account has 5.2 million followers, and each of its posts triggers 5.2 million timeline writes, 5.2 seconds of a fan-out tier that does a million writes per second, during which every other post waits. <b>Pure pull</b> has no write amplification at all, but every feed load merges 200 sources: 463 thousand post lookups per second. The <b>hybrid</b>, with the default threshold of 100,000 followers, pulls only for the 1,043 accounts above it: each feed load adds 43.3 pulled sources on average, post reads drop to 103 thousand per second, writes to 36 thousand per second, and no single post fans out to more than 100 thousand timelines. Move the threshold to see the trade: at 10,000 followers, 29 thousand writes per second but 75 sources per load; at a million, 21 sources but one post can cause 998 thousand writes. Skew decides how much the hybrid helps: at skew 0.6 almost nobody is above the threshold (2.5 sources per load); at 1.1, popular accounts take so many of the follows that even the hybrid merges 101 sources and reads 234 thousand posts per second.</p>
+
+  <h3 id="hybrid-feed">The hybrid design</h3>
+  <figure class="diagram" role="img" aria-label="Posts by ordinary accounts go through a fan-out service into each follower's timeline in Redis. Posts by very popular accounts are only written to the posts store. A feed request reads the user's timeline, pulls recent posts from the popular accounts they follow, then merges, hydrates and ranks"><svg viewBox="0 0 640 250"><defs><marker id="ah-sd5b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="20" width="160" height="44" rx="8" class="d-box"/><text x="90" y="39" class="d-t d-c">post, ordinary author</text><text x="90" y="55" class="d-s d-c">below the threshold</text>
+    <rect x="210" y="20" width="140" height="44" rx="8" class="d-acc"/><text x="280" y="39" class="d-t d-c">fan-out service</text><text x="280" y="55" class="d-s d-c">async, via a queue</text>
+    <rect x="390" y="20" width="240" height="44" rx="8" class="d-ok"/><text x="510" y="39" class="d-t d-c">follower timelines</text><text x="510" y="55" class="d-s d-c">Redis lists of post ids, ~800 each</text>
+    <rect x="10" y="98" width="160" height="44" rx="8" class="d-bad"/><text x="90" y="117" class="d-t d-c">post, popular author</text><text x="90" y="133" class="d-s d-c">above the threshold</text>
+    <rect x="210" y="98" width="140" height="44" rx="8" class="d-box"/><text x="280" y="117" class="d-t d-c">posts store</text><text x="280" y="133" class="d-s d-c">+ post cache</text>
+    <rect x="10" y="190" width="160" height="44" rx="8" class="d-box"/><text x="90" y="216" class="d-t d-c">feed request</text>
+    <rect x="390" y="190" width="240" height="44" rx="8" class="d-acc"/><text x="510" y="209" class="d-t d-c">feed service</text><text x="510" y="225" class="d-s d-c">merge · hydrate · rank</text>
+    <path d="M170,42 H208" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <path d="M350,42 H388" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <path d="M170,120 H208" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <path d="M170,212 H388" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <path d="M510,64 V188" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <text x="518" y="130" class="d-s">1. read own timeline</text>
+    <path d="M350,132 L440,188" class="d-arrow" marker-end="url(#ah-sd5b)"/>
+    <text x="180" y="166" class="d-s">2. pull popular authors' posts</text>
+  </svg></figure>
+  <p class="fig-cap">Figure SD5.2 · The hybrid feed. Ordinary posts are pushed into stored timelines; posts by accounts above the threshold are pulled at read time and merged. All posts are also written to the posts store (not drawn).</p>
+  <p>This is the design Twitter described publicly in 2012: home timelines were lists of tweet ids in a replicated Redis cluster, capped at about 800 entries per user, filled by an asynchronous fan-out service, while tweets from accounts with very many followers were merged in at read time. The details that make it work:</p>
+  <ul>
+    <li><strong>Store ids, not posts.</strong> A timeline entry is a post id and author id, about 16 bytes. Rendering the feed <em>hydrates</em> the ids with a multi-get from the post cache, so an edited or deleted post is fixed in one place, not in millions of timelines.</li>
+    <li><strong>Cap and trim.</strong> Nobody scrolls back 10,000 posts. Keep the most recent few hundred ids per user; older pages are rebuilt by pull if ever requested.</li>
+    <li><strong>Skip inactive users.</strong> Fanning out to users who have not opened the app in a month wastes most of the writes. Skip them, and rebuild their timeline by pull when they return.</li>
+    <li><strong>Fan out asynchronously.</strong> The post request returns once the post is stored; the fan-out runs from a queue (Chapter 4), partitioned so that one huge fan-out cannot stall the rest.</li>
+    <li><strong>Paginate with a cursor.</strong> Time-ordered ids (Section SD5.2) make "posts older than id X" a stable cursor, unlike offsets, which shift as new posts arrive.</li>
+    <li><strong>Handle unfollows and deletes lazily.</strong> Filter at read time (is the author still followed? is the post still visible?) and clean timelines asynchronously.</li>
+  </ul>
+  <p>Ranking replaces "newest first" with "most relevant first". It does not change the fan-out problem: the timeline (pushed and pulled) becomes the <em>candidate set</em>, a few hundred posts, and a ranking model scores them at read time with features such as the reader's past interactions with the author, the post's early engagement and its age. That is the two-stage retrieve-then-rank pattern of recommender systems, and it adds a model call to the read path's latency budget.</p>
+
+  <div class="worked"><div class="w-head">Sizing the timeline cache</div><div class="w-body">
+    <p>10 million users, timelines capped at 800 entries of 16 bytes, stored twice (a primary and a replica).</p>
+    <ol class="w-steps">
+      <li><strong>Raw size:</strong> \( 10^7 \times 800 \times 16 \text{ B} = 1.28 \times 10^{11} \text{ B} = 128 \text{ GB} \).</li>
+      <li><strong>Overhead:</strong> Redis stores small lists compactly, but per-key and allocator overhead typically adds 30–100%: plan for about 250 GB.</li>
+      <li><strong>Replicas:</strong> about 500 GB of memory across the cluster, for example 16 nodes with 32 GB each, partitioned by user id.</li>
+      <li><strong>Skipping inactive users:</strong> if a third of users have been inactive for a month, their timelines can be dropped and rebuilt on return: about a third less memory.</li>
+    </ol>
+    <div class="answer">Half a terabyte of RAM is a real but ordinary cost at this scale. The write rate (36,000–46,000 small writes per second) is easily handled by such a cluster; the danger was never the average but the single 5-million-follower fan-out, which the hybrid removes.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD5.3</span>
+    <ol>
+      <li>A user follows 300 ordinary accounts and 2 accounts above the threshold. Describe, step by step, what the feed service does for their first page of 20 posts.</li>
+      <li>An account with 50,000 followers deletes a post one minute after a push fan-out. How does the post disappear from its followers' feeds?</li>
+      <li>An account crosses the threshold, from 99,000 to 101,000 followers. What must change, and what could go wrong during the switch?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Read the user's timeline list (the first page of ids, plus a few extra in case some are filtered out). In parallel, fetch the recent post ids of the 2 popular accounts (from their recent-posts lists in the post cache). Merge by id, which is by time, and take the top 20 (or, with ranking, score the merged candidates). Filter out posts that are deleted or from accounts no longer followed. Hydrate the 20 ids with a multi-get from the post cache. Return them with a cursor: the id of the oldest post returned.</p>
+      <p><b>2.</b> The post is marked deleted in the posts store and the post cache is invalidated. Feed reads filter deleted posts during hydration, so it disappears immediately for everyone, even though its id still sits in 50,000 timelines. An asynchronous job may remove the ids from those timelines later, but correctness does not depend on it.</p>
+      <p><b>3.</b> Its future posts must stop being pushed and start being pulled, so the feed service must know that the account is now "popular" (a flag in the account record, cached). Its existing posts are already in followers' timelines, and its new posts will be pulled; during the switch a post could be both pushed and pulled (shown twice: deduplicate by id when merging) or neither (if the flag changes between the fan-out decision and the read path's check: fan out using the flag at the time of posting and have readers pull posts newer than the switch time). Use hysteresis, for example switching to pull above 100,000 and back to push below 80,000, so that accounts near the threshold do not flip back and forth.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · News feed">
+    <div class="q" data-answer="3">
+      <div class="q-text">What is the main weakness of pure fan-out on write?</div>
+      <div class="q-opts"><button class="q-opt">Feed loads are slow</button><button class="q-opt">It cannot be paginated</button><button class="q-opt">It requires strong consistency</button><button class="q-opt">A post by an account with millions of followers requires millions of timeline writes, delaying delivery and other fan-outs</button></div>
+      <div class="q-explain"><b>The skew, not the average, breaks push.</b> The average fan-out is 200; the maximum is millions.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why do timelines store post ids instead of post contents?</div>
+      <div class="q-opts"><button class="q-opt">Ids compress better</button><button class="q-opt">Each entry stays small, and edits and deletions are applied once, in the post store, instead of in every timeline</button><button class="q-opt">Redis cannot store text</button><button class="q-opt">To hide posts from unauthorized users</button></div>
+      <div class="q-explain"><b>Hydrate at read time</b> with a multi-get from the post cache.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the hybrid design, raising the threshold (pushing for more accounts) does what?</div>
+      <div class="q-opts"><button class="q-opt">Fewer sources are merged per feed load, at the cost of larger worst-case fan-outs and more timeline writes</button><button class="q-opt">Reduces both writes and reads</button><button class="q-opt">Has no effect on the worst-case fan-out</button><button class="q-opt">Makes feeds strongly consistent</button></div>
+      <div class="q-explain"><b>The threshold moves work between write time and read time.</b> In the demo: from 44 sources and 100 thousand maximum writes at 100,000 to 21 sources and 998 thousand at a million.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="chat-llm">
+  <div class="section-head">
+    <span class="section-num">SD5.4</span>
+    <div><h2>Case Studies: Chat and an LLM Serving Platform</h2><p>Two systems built around long-lived connections: one carries messages between people, the other streams tokens from GPUs.</p></div>
+  </div>
+
+  <p class="lead-p">The first two case studies were request-response systems. Chat and LLM serving are not: a chat client keeps a connection open for hours so that messages can be pushed to it, and an LLM response streams for many seconds, token by token. Long-lived connections change the capacity unit from requests per second to <em>concurrent connections</em>, make the connection-holding tier stateful, and turn every deployment and failure into a reconnection event. The tools are the same as before, applied to a different shape of load.</p>
+
+  <h3 id="chat">A chat system</h3>
+  <p><em>Requirements:</em> one-to-one and group conversations (up to a few hundred members); messages delivered to online recipients in under 500 ms; offline recipients receive them on reconnection, and through a push notification; messages in a conversation appear in the same order for everyone; history is kept and searchable by conversation; several devices per user; presence ("online", "last seen"). <em>Scale:</em> 50 million daily users, 40 messages sent per user per day, 10 million connected at peak.</p>
+  <p>The architecture has four parts:</p>
+  <ul>
+    <li><strong>Connection gateways.</strong> Each client holds a WebSocket to one gateway instance; the protocol is bidirectional, so the server can push without the client polling. (Server-sent events push in one direction only; long polling works everywhere but costs a request per message.) Gateways are deliberately thin: they authenticate the connection, forward client messages to the chat service and push messages down. A mostly idle connection costs memory, not CPU, so one server can hold a very large number of them: WhatsApp reported over 2 million concurrent connections on a single server in 2012, using Erlang on FreeBSD.</li>
+    <li><strong>A session registry.</strong> To deliver a message to Bob, the system must know which gateway holds Bob's connections. Each gateway records <code>user → gateway</code> entries in a shared store (Redis) with a time-to-live that its heartbeats refresh, so entries of a crashed gateway expire by themselves.</li>
+    <li><strong>The chat service.</strong> On each incoming message it assigns the next <strong>sequence number in the conversation</strong>, stores the message, acknowledges the sender, and only then delivers it: it looks up each recipient's gateways and pushes the message, or sends a push notification (APNs, FCM) to recipients who are offline. Per-conversation sequence numbers give everyone the same order without any global clock, and let a reconnecting device ask "send me everything in conversation C after sequence 1,042".</li>
+    <li><strong>Message storage.</strong> Every read is "the most recent messages of one conversation", so partition by conversation and cluster by message id, newest first. A wide-column store fits: Discord described in 2017 storing messages in Cassandra, partitioned by channel and a fixed time bucket (about ten days) so that busy channels do not grow unbounded partitions, and in 2023 its move to ScyllaDB, with a service layer that coalesces identical concurrent reads of a hot channel into one database query (the stampede protection of Chapter 2).</li>
+  </ul>
+  <p>Delivery is at least once by construction: a client resends a message if it does not see the acknowledgement, and a recipient's device may receive a message both by push and during a resync. So each message carries a <strong>client-generated id</strong>, an idempotency key (Chapter 4): the chat service ignores a message whose id it has already stored, and devices drop duplicates. Groups are delivered by the same path, with the chat service fanning out to each member's gateways; for very large channels it is cheaper to notify connected clients that the channel has new messages and let them pull, the same push-versus-pull trade as the news feed. <strong>Presence</strong> is the surprisingly expensive feature: every status change would fan out to every contact. Send presence only to contacts who are online and currently looking at the user, batch changes, and let "last seen" be computed lazily from the last heartbeat.</p>
+
+  <div class="worked"><div class="w-head">Sizing the chat system</div><div class="w-body">
+    <ol class="w-steps">
+      <li><strong>Messages:</strong> \( 5 \times 10^7 \times 40 = 2 \times 10^9 \) a day, about 23,000/s on average, about 70,000/s at a peak factor of 3.</li>
+      <li><strong>Gateways:</strong> plan for 500,000 connections per instance, well below what is possible, to leave memory and CPU headroom: \( 10^7 / 5 \times 10^5 = 20 \) instances at peak. Add enough spare capacity that losing an instance, or a whole zone, does not overload the rest: about 30 instances over three zones.</li>
+      <li><strong>Reconnection storms:</strong> when an instance dies, its 500,000 clients reconnect at once. With clients retrying immediately, the surviving gateways and the authentication service receive half a million handshakes within a second. Clients must reconnect with exponential backoff and jitter (Chapter 4), spreading the storm over tens of seconds, and gateways must shed handshakes they cannot serve.</li>
+      <li><strong>Storage:</strong> about 200 bytes per message: \( 2 \times 10^9 \times 200 \text{ B} = 400 \text{ GB} \) a day, about 146 TB a year, 440 TB with three replicas.</li>
+    </ol>
+    <div class="answer">The message rate is moderate; the scale is in connections and in storage. Graceful gateway restarts (drain connections slowly before deploying, as Kubernetes' termination grace period allows) and jittered reconnection matter as much as raw capacity, because every deployment of the gateway tier is a planned reconnection storm.</div>
+  </div></div>
+
+  <h3 id="llm-platform">An LLM serving platform</h3>
+  <p>Phase 13 covered serving one model well: <a href="phase-13-llmops.html#batching">continuous batching</a>, latency metrics, caching and observability. Here the question is one level up: a platform through which many teams in a company call LLMs, both self-hosted open models and external providers. <em>Requirements:</em> one API (OpenAI-compatible, so existing clients work), streaming responses, per-team quotas and cost attribution in tokens, routing to the right model and provider, latency targets (time to first token p95 under 1 s, at least 20 output tokens per second per stream), and failover when a provider or GPU pool is down.</p>
+  <figure class="diagram" role="img" aria-label="Teams call an API gateway that authenticates, enforces token quotas and streams responses. A router sends each request to a self-hosted vLLM pool for model A or model B, or to an external provider as a fallback. The gateway publishes usage events to Kafka for metering and cost attribution"><svg viewBox="0 0 640 270"><defs><marker id="ah-sd5c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="100" width="95" height="50" rx="8" class="d-box"/><text x="57" y="122" class="d-t d-c">teams'</text><text x="57" y="138" class="d-t d-c">services</text>
+    <rect x="145" y="95" width="130" height="60" rx="8" class="d-acc"/><text x="210" y="116" class="d-t d-c">API gateway</text><text x="210" y="132" class="d-s d-c">auth · token quotas</text><text x="210" y="146" class="d-s d-c">SSE streaming</text>
+    <rect x="315" y="95" width="115" height="60" rx="8" class="d-acc"/><text x="372" y="116" class="d-t d-c">router</text><text x="372" y="132" class="d-s d-c">by model, prefix</text><text x="372" y="146" class="d-s d-c">and load</text>
+    <rect x="470" y="14" width="160" height="48" rx="8" class="d-ok"/><text x="550" y="34" class="d-t d-c">vLLM pool · model A</text><text x="550" y="50" class="d-s d-c">continuous batching</text>
+    <rect x="470" y="76" width="160" height="48" rx="8" class="d-ok"/><text x="550" y="96" class="d-t d-c">vLLM pool · model B</text><text x="550" y="112" class="d-s d-c">autoscaled on queue</text>
+    <rect x="470" y="138" width="160" height="48" rx="8" class="d-box"/><text x="550" y="158" class="d-t d-c">external provider</text><text x="550" y="174" class="d-s d-c">fallback · overflow</text>
+    <rect x="315" y="212" width="115" height="44" rx="8" class="d-box"/><text x="372" y="231" class="d-t d-c">Kafka</text><text x="372" y="247" class="d-s d-c">usage events</text>
+    <rect x="470" y="212" width="160" height="44" rx="8" class="d-box"/><text x="550" y="231" class="d-t d-c">metering</text><text x="550" y="247" class="d-s d-c">cost per team</text>
+    <path d="M105,125 H143" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M275,125 H313" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M430,112 L468,40" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M430,122 L468,100" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M430,140 L468,160" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M230,155 L313,230" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+    <path d="M430,234 H468" class="d-arrow" marker-end="url(#ah-sd5c)"/>
+  </svg></figure>
+  <p class="fig-cap">Figure SD5.3 · An LLM serving platform. The gateway owns identity, quotas and streaming; the router owns placement; GPU pools scale on their queues; usage flows asynchronously to metering.</p>
+  <p>Each component applies an earlier chapter to a new unit of work, the token:</p>
+  <ul>
+    <li><strong>Quotas in tokens, not requests.</strong> One request may cost 50 tokens or 50,000. The gateway keeps a token bucket (Chapter 4) per team, denominated in tokens. Since the output length is unknown at admission, it <em>reserves</em> the prompt tokens plus the request's <code>max_tokens</code>, and refunds the unused part when the response ends, like a card pre-authorization. Separate limits on concurrent streams per team protect GPU capacity from one team's batch job.</li>
+    <li><strong>Routing.</strong> The router maps the requested model to a pool, sends simple requests to a cheaper model when the caller allows it (<a href="phase-13-llmops.html#routing">Phase 13's routing</a>), and overflows to an external provider when a pool is saturated. Within a pool it prefers the replica that already holds the request's prompt prefix in its KV cache (vLLM's prefix caching): requests that share a long system prompt are routed by a hash of the prefix, consistent-hashing style (Chapter 2), and fall back to the least-loaded replica when the preferred one is busy.</li>
+    <li><strong>Continuous batching.</strong> A GPU is efficient only when it serves many sequences at once. vLLM (PagedAttention, 2023) adds and removes sequences from the running batch at every decoding step, iteration-level scheduling as introduced by Orca (2022), so a short request does not wait for a long one to finish. A replica's capacity is therefore a number of concurrent sequences, limited by KV-cache memory.</li>
+    <li><strong>Streaming.</strong> Responses are streamed to the client as server-sent events (<code>text/event-stream</code>). Every proxy on the path must stream instead of buffering, and every hop must have an idle timeout longer than the gap between tokens but a total timeout suited to long generations. Retries are safe only before the first token is sent; after that, a failure becomes an error event, because the client has already shown part of an answer.</li>
+    <li><strong>Autoscaling on the right signal.</strong> GPU utilization is near 100% whenever there is any load, so it says nothing about headroom. Scale on the number of waiting requests per replica and on KV-cache usage, both exported by vLLM. New replicas take minutes to start (a 70-billion-parameter model is 140 GB of weights in 16-bit precision), so scale early, keep a warm buffer, and use the daily traffic pattern to scale ahead of the peak.</li>
+    <li><strong>Metering.</strong> The gateway knows the exact prompt and output tokens of every request. It publishes a usage event to Kafka and never waits for billing; a stream job aggregates usage per team, model and hour (E7) for cost attribution and quota reports.</li>
+    <li><strong>Resilience.</strong> A circuit breaker per external provider and per pool (Chapter 4), fallbacks between equivalent models, and load shedding by priority: interactive traffic first, batch jobs queued for off-peak hours.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">GPU capacity from Little's law</div><div class="w-body">
+    <p>Chapter 1's Problem 6 estimated a chat assistant with 700 messages per second at peak and 300 output tokens per answer, served by replicas that sustain 2,500 output tokens per second across their batch at a per-user speed of 20 tokens per second. Here is the same answer derived from concurrency.</p>
+    <ol class="w-steps">
+      <li><strong>Duration of a stream:</strong> 300 tokens at 20 tokens/s: 15 s (ignoring the time to first token).</li>
+      <li><strong>Concurrent streams</strong> by Little's law, \( L = \lambda W \): \( 700 \times 15 = 10{,}500 \) streams in flight at peak.</li>
+      <li><strong>Streams per replica:</strong> \( 2{,}500 / 20 = 125 \) concurrent sequences, which the replica's KV-cache memory must be able to hold.</li>
+      <li><strong>Replicas:</strong> \( 10{,}500 / 125 = 84 \) at 100% utilization; at a 70% target, \( 84 / 0.7 = 120 \), the same answer as Chapter 1's tokens-per-second calculation.</li>
+      <li><strong>Gateway:</strong> the gateway tier must hold 10,500 open streams at peak, plus the clients waiting in queue: a connection-holding tier like the chat gateways, sized and deployed with the same care.</li>
+    </ol>
+    <div class="answer">Two views of the same capacity: tokens per second for cost, concurrent sequences for memory. If prompts are long, the KV cache per sequence grows and fewer sequences fit per replica, so concurrency, not token throughput, becomes the limit: measure both with realistic prompts before ordering GPUs.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD5.4</span>
+    <ol>
+      <li>Alice sends "are you coming?" and, a moment later, Bob sends "on my way" in the same conversation, through different gateways. Explain how both devices end up showing the messages in the same order, and what each device does if it was offline during the exchange.</li>
+      <li>A team's quota is 600,000 tokens per minute. A request arrives with a 2,000-token prompt and <code>max_tokens</code> of 1,000, and produces 250 output tokens. What is reserved at admission, and what is charged at the end? Why not simply charge after the response?</li>
+      <li>At peak, a vLLM pool's waiting-request count rises steadily while GPU utilization stays at 98% and the time to first token climbs from 0.6 s to 4 s. What is happening, and what should the autoscaler and the router do?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Both messages go to the chat service, which assigns per-conversation sequence numbers in the order it receives them, say 1,043 for Alice's and 1,044 for Bob's (a single writer per conversation, or a conditional increment, makes this consistent). Devices display messages by sequence number, not by arrival time, so a device that receives 1,044 before 1,043 inserts 1,043 above it when it arrives. An offline device keeps the last sequence number it has seen per conversation; on reconnection it asks for everything after it and receives both, in order. Duplicates (a message received by push and again by resync) are dropped by message id.</p>
+      <p><b>2.</b> Reserved: \( 2{,}000 + 1{,}000 = 3{,}000 \) tokens. Charged: \( 2{,}000 + 250 = 2{,}250 \), and 750 are refunded to the bucket. Charging only afterwards would let a team start 500 large requests in the same second, all admitted because nothing has been charged yet, exceeding the quota many times over; reserving bounds the worst case at admission.</p>
+      <p><b>3.</b> The pool is saturated: every replica's batch is full (KV-cache memory is used up), so new requests wait in the queue, and the time to first token grows with the queue, as Chapter 1's queueing curve predicts. GPU utilization was never a useful signal. The autoscaler should add replicas based on waiting requests per replica (and ideally earlier, from the daily pattern, since replicas take minutes to start). Meanwhile, the router should send overflow to another pool or an external provider if allowed, and the gateway should shed or defer low-priority traffic (batch jobs) and return a clear error with <code>Retry-After</code> rather than letting the queue grow without bound.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Chat and LLM serving">
+    <div class="q" data-answer="1">
+      <div class="q-text">How does a chat system give all participants the same message order without a global clock?</div>
+      <div class="q-opts"><button class="q-opt">By using the senders' device timestamps</button><button class="q-opt">By assigning each message the next sequence number in its conversation when it is stored, and ordering by that number</button><button class="q-opt">By delivering messages through a single global queue</button><button class="q-opt">By using TCP, which preserves order</button></div>
+      <div class="q-explain"><b>Order per conversation is all that is needed</b>, and one sequence per conversation is cheap. Device clocks disagree; TCP orders only one connection.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why should an LLM pool autoscale on waiting requests rather than GPU utilization?</div>
+      <div class="q-opts"><button class="q-opt">GPU utilization is not exported by vLLM</button><button class="q-opt">Waiting requests are cheaper to measure</button><button class="q-opt">With continuous batching, utilization is high at any load, so it cannot show saturation; the queue grows exactly when capacity is short</button><button class="q-opt">Autoscalers cannot read GPU metrics</button></div>
+      <div class="q-explain"><b>Scale on the symptom of saturation.</b> A growing queue means rising time to first token.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">An LLM response fails after 120 tokens have been streamed to the client. What should the gateway do?</div>
+      <div class="q-opts"><button class="q-opt">Send an error event and end the stream; retrying silently would restart an answer the client has already partly shown</button><button class="q-opt">Retry the request and stream the new answer after the 120 tokens</button><button class="q-opt">Retry three times with jitter</button><button class="q-opt">Wait for the replica to recover</button></div>
+      <div class="q-explain"><b>Retries are safe only before the first token.</b> After that, the client must decide, for example by offering to regenerate.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Full designs, worked with the method.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A counter-based shortener will reach 100 billion links. How many base62 characters does a code need? How many in base36?</li>
+      <li><span class="lvl e">warm-up</span>A network with 50 million users keeps timelines of 500 entries of 16 bytes, with one replica. How much memory do the timelines need before overhead? If 40% of users are inactive and skipped, how much is saved?</li>
+      <li><span class="lvl m">core</span>Design a pastebin: users upload text of up to 1 MB and get a short link; pastes expire after a chosen time; 1 million new pastes a day, 10 reads per paste. Give the estimate, the storage design for contents and metadata, and how expired pastes are removed.</li>
+      <li><span class="lvl m">core</span>A chat user reconnects after three days offline, with 40 conversations that have new messages, two of them busy group chats with thousands of new messages each. Design the sync: what the client sends, what the server returns first, and how it avoids sending everything at once.</li>
+      <li><span class="lvl m">core</span>An LLM platform's gateway reserves <code>prompt + max_tokens</code> per request. Teams start sending <code>max_tokens = 32,000</code> on every request "to be safe", and their quotas run out while actual usage is low. Why, and what would you change?</li>
+      <li><span class="lvl h">challenge</span>Design a notification service for 100 million users that sends push, email and SMS for many product teams: user preferences and quiet hours, per-user rate limits, priorities (security alerts before marketing), retries without duplicates, templates, and delivery analytics. Follow the six steps and write one ADR.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Base62: \( 62^6 = 5.68 \times 10^{10} &lt; 10^{11} \le 62^7 = 3.52 \times 10^{12} \), so 7 characters. Base36: \( 36^7 = 7.84 \times 10^{10} &lt; 10^{11} \le 36^8 = 2.82 \times 10^{12} \), so 8 characters.</p>
+      <p><b>2.</b> \( 5 \times 10^7 \times 500 \times 16 \text{ B} = 4 \times 10^{11} \text{ B} = 400 \text{ GB} \), 800 GB with the replica. Skipping 40% saves 320 GB, leaving 480 GB.</p>
+      <p><b>3.</b> <em>Estimate:</em> 1 million pastes a day is about 12/s (36/s at peak); 10 million reads a day, about 120/s (350/s at peak). If the average paste is 10 KB, 10 GB a day, 3.65 TB a year. <em>Storage:</em> contents in object storage (S3), keyed by the code, because they are large and immutable; metadata (code, object key, owner, size, created, expires) in a database with the code as primary key. Reads go through a CDN or cache, since pastes never change; the redirect-style lookup is the same as the shortener's. <em>Codes:</em> counter blocks or random codes with a uniqueness check, as in SD5.2; private pastes need unguessable codes, so random 10+ characters. <em>Expiry:</em> object storage lifecycle rules delete objects after a time (or put pastes in buckets per expiry class), metadata rows carry <code>expires_at</code>, reads check it (so an expired paste disappears exactly on time), and a background job deletes expired rows in batches.</p>
+      <p><b>4.</b> The client sends, per conversation, the last sequence number it has (or one "last sync" token for the account). The server first returns a summary: each conversation with new messages, its newest message and the unread count, so the conversation list renders immediately. Messages are then fetched per conversation on demand, newest first, in pages ("50 messages before sequence S"), starting with the conversation the user opens. Busy groups are not downloaded in full: the client fetches the latest page and loads older pages as the user scrolls, possibly leaving a visible gap marker. This bounds the reconnection cost at a few kilobytes per conversation, instead of everything missed.</p>
+      <p><b>5.</b> Reservations are sized by <code>max_tokens</code>, and a 32,000-token reservation for a response that uses 300 locks up the quota until the response ends, so concurrent requests are refused even though little is actually consumed. Options: reserve a smaller amount based on the team's observed output length (for example the p95 per route) and settle the difference afterwards, allowing a small, bounded overdraft; cap <code>max_tokens</code> per route; and show teams their reserved-versus-used ratio. Underneath, the gateway is trading the precision of the quota against how much capacity sits idle in reservations; state the trade in an ADR.</p>
+      <p><b>6.</b> One design. <em>Requirements:</em> send API for product teams (user, template, channel preferences, priority, idempotency key); user preferences and quiet hours; per-user limits (for example at most 3 marketing pushes a day); delivery within seconds for security alerts, minutes for marketing; at most one delivery per idempotency key. <em>Estimate:</em> 100 million users × 5 notifications a day = 500 million a day, about 6,000/s on average, with campaign bursts far above that, so queues absorb bursts. <em>Design:</em> an API that validates, deduplicates on the idempotency key (unique constraint, Chapter 4) and writes to Kafka topics per priority; a preference-and-limit stage (preferences cached, per-user counters in Redis, quiet hours delay non-urgent messages); per-channel workers that render templates and call providers (APNs/FCM, email and SMS providers) with timeouts, circuit breakers and retries with backoff, idempotent per message id; dead-letter queues; delivery and open events back to Kafka, aggregated for analytics (E7). Priority isolation: separate topics and worker pools (bulkheads), so a marketing campaign of 50 million messages cannot delay a password-reset code. <em>Failure:</em> a provider outage opens its breaker and backs messages up in the queue (security alerts fail over to SMS); duplicates on retry are prevented by the message id at the provider where supported, and accepted as rare otherwise. <em>ADR:</em> for example, "Separate Kafka topics and consumer pools per priority, rather than one prioritized queue", with the campaign-burst arithmetic as its context.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Designing Data-Intensive Applications</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">The best single book behind all five chapters; chapter 1 uses Twitter's home timeline to show how to describe load and why fan-out choices depend on it.</span></li>
+    <li><span class="rl-title">System Design Interview: An Insider's Guide, volumes 1 and 2</span><span class="rl-meta">Xu (and Lam, vol. 2) · Byte Code LLC, 2020 and 2022</span><span class="rl-why">Many worked designs (URL shortener, news feed, chat, notifications, rate limiter) in the step-by-step format of this chapter.</span></li>
+    <li><span class="rl-title">Documenting Architecture Decisions</span><span class="rl-meta">Nygard · Cognitect blog, 2011</span><span class="rl-why">The original short proposal for ADRs: title, status, context, decision, consequences.</span></li>
+    <li><span class="rl-title">Announcing Snowflake</span><span class="rl-meta">King · Twitter Engineering blog, 2010</span><span class="rl-why">Why Twitter needed roughly time-ordered, uncoordinated 64-bit ids, and the layout it chose.</span></li>
+    <li><span class="rl-title">Sharding &amp; IDs at Instagram</span><span class="rl-meta">Instagram Engineering blog, 2012</span><span class="rl-why">Snowflake-style ids generated inside PostgreSQL, with logical shards.</span></li>
+    <li><span class="rl-title">Timelines at Scale</span><span class="rl-meta">Krikorian · QCon San Francisco, 2012 (InfoQ video)</span><span class="rl-why">Twitter's hybrid fan-out: Redis timelines, asynchronous fan-out, and read-time merging for accounts with many followers.</span></li>
+    <li><span class="rl-title">How Discord Stores Billions of Messages; How Discord Stores Trillions of Messages</span><span class="rl-meta">Vishnevskiy, 2017; Ingram, 2023 · Discord engineering blog</span><span class="rl-why">Message storage partitioned by channel and time bucket, hot partitions, and the move from Cassandra to ScyllaDB with request coalescing.</span></li>
+    <li><span class="rl-title">1 million is so 2011</span><span class="rl-meta">WhatsApp blog, 2012</span><span class="rl-why">Two million concurrent connections on one server, and what was tuned to get there.</span></li>
+    <li><span class="rl-title">Orca: A Distributed Serving System for Transformer-Based Generative Models</span><span class="rl-meta">Yu et al. · OSDI, 2022</span><span class="rl-why">Iteration-level scheduling, the idea behind continuous batching.</span></li>
+    <li><span class="rl-title">Efficient Memory Management for Large Language Model Serving with PagedAttention</span><span class="rl-meta">Kwon et al. · SOSP, 2023</span><span class="rl-why">The vLLM paper: KV-cache paging, why memory limits batch size, and prefix sharing.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Numbers first, find the hard part, name what you give up.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="The six steps">Requirements → estimates → interfaces and data → high-level design → deep dives → failure and evolution.</div>
+    <div class="flash" data-front="ADR">Title, status, context, decision, consequences. Never edited after acceptance; superseded by a new ADR.</div>
+    <div class="flash" data-front="Birthday bound">Expected colliding pairs ≈ n²/2N; P(next code taken) = n/N. Collisions start near √N.</div>
+    <div class="flash" data-front="Short-code schemes">Hash (dedup, collides), random (no coordination, collides), counter blocks (no collisions, enumerable unless scrambled), Snowflake (too long for short links).</div>
+    <div class="flash" data-front="Snowflake id">41 bits ms since epoch, 10 bits machine, 12 bits sequence: 4,096 ids/ms per machine, time-ordered, about 70 years.</div>
+    <div class="flash" data-front="301 vs 302">301 may be cached by browsers (less load, invisible clicks); 302 reaches the server every time (analytics).</div>
+    <div class="flash" data-front="Negative caching">Cache "not found" briefly so scans of random codes do not reach the database.</div>
+    <div class="flash" data-front="Fan-out on write">Copy post ids into followers' timelines. Cheap reads; a celebrity post costs millions of writes.</div>
+    <div class="flash" data-front="Fan-out on read">Gather from followed accounts at read time. No write amplification; every read is a scatter-gather.</div>
+    <div class="flash" data-front="Hybrid feed">Push below a follower threshold, pull above it; store ids, hydrate at read, skip inactive users.</div>
+    <div class="flash" data-front="Chat ordering">Per-conversation sequence numbers assigned at storage; devices sync "after sequence S"; dedupe by client message id.</div>
+    <div class="flash" data-front="Session registry">user → gateway with a TTL refreshed by heartbeats; entries of dead gateways expire by themselves.</div>
+    <div class="flash" data-front="Token quotas">Reserve prompt + max_tokens at admission, refund the rest at the end; also limit concurrent streams.</div>
+    <div class="flash" data-front="LLM capacity">Concurrent streams = rate × duration; replicas = streams ÷ sequences per replica ÷ target utilization.</div>
+    <div class="flash" data-front="LLM autoscaling">Scale on waiting requests and KV-cache use, not GPU utilization; start early, replicas take minutes.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice to finish the guide</span>
+    <ol>
+      <li>Pick a system you work on and write its one-page design with the six steps, from memory, then compare it with what was actually built. Where do they differ, and why?</li>
+      <li>Write two ADRs for decisions that already exist in your codebase but were never written down.</li>
+      <li>Extend <code>Snowflake.java</code> to wait out a clock that moves back by less than 10 ms instead of failing, and test it with a fake clock.</li>
+      <li>In the Feed Fan-out Lab, set the threshold to 200,000 followers and compare post reads per second and the number of pulled accounts at skews 0.8 and 1.0. Explain the difference.</li>
+      <li>Work Problem 6 as a mock interview: 45 minutes, a timer, and the method table on the screen.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-sd-05.js"></script>
+</body>
+</html>

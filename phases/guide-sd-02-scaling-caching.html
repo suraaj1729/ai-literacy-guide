@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>System Design 2 · Scaling and Caching — The One Guide</title>
+<meta name="description" content="Scaling services out: stateless design, L4 and L7 load balancers, balancing algorithms and the power of two choices, consistent hashing with virtual nodes, caching layers and patterns, invalidation races, eviction policies from LRU to W-TinyLFU, cache stampedes, hot keys and CDNs.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="23">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">System Design · Chapter 2 · The One Guide Library</span>
+      <h1>Scaling <span class="accent">and Caching</span></h1>
+      <p class="lede">Chapter 1 ended with numbers: tens of thousands of requests per second, a read path fifty times busier than the write path. This chapter is about the two tools that handle most of that load. The first is <strong>scaling out</strong>: running many identical, stateless copies of a service behind a load balancer, and spreading keys over many machines with <strong>consistent hashing</strong>. The second is <strong>caching</strong>: answering repeated reads from memory close to the user instead of from the database. Both are simple to start and full of traps at scale: uneven load, mass reshuffles when a node is added, stale data, stampedes on a single popular key. We will meet each trap with numbers.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~2.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapter 1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">SD2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain why scaling out needs stateless services, and where the state goes instead</li>
+      <li>Choose between L4 and L7 load balancing and between balancing algorithms, and explain the power of two choices</li>
+      <li>Explain how consistent hashing with virtual nodes limits data movement when nodes join or leave, and implement it in Java or Python</li>
+      <li>Pick a cache layer and pattern (cache-aside, read-through, write-through, write-behind) and reason about staleness and invalidation races</li>
+      <li>Predict how hit ratio depends on popularity skew, cache size and eviction policy</li>
+      <li>Prevent cache stampedes and handle hot keys, and use a CDN with the right cache headers</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="scale-out">
+  <div class="section-head">
+    <span class="section-num">SD2.1</span>
+    <div><h2>Scaling Out and Load Balancing</h2><p>Many identical copies of a service, and the component that spreads requests across them.</p></div>
+  </div>
+
+  <p class="lead-p">There are two ways to handle more load. <strong>Scaling up</strong> (vertical scaling) means a bigger machine: more cores, more memory, faster disks. It needs no change to the software and is the right first answer more often than people admit, since a single modern server is very large. But it has a ceiling, the price per unit of capacity rises near the top of the range, and one machine is one failure domain. <strong>Scaling out</strong> (horizontal scaling) means more machines of the same size, and it is how nearly every large system grows. It comes with one precondition.</p>
+
+  <h3 id="stateless">Stateless services</h3>
+  <p>A service can be copied freely only if any copy can handle any request. That means the copies must be <strong>stateless</strong>: nothing a later request depends on may live only in one instance's memory or on its local disk. The state moves to systems built to share it:</p>
+  <ul>
+    <li><strong>Data</strong> goes to a database or object store (Chapter 3).</li>
+    <li><strong>Sessions</strong> go to a shared store such as Redis (Spring Session does this transparently), or into the client as a signed token such as a JWT.</li>
+    <li><strong>Uploaded files</strong> go to object storage, not to the instance's disk.</li>
+    <li><strong>Caches</strong> may stay local to each instance, as long as a miss is merely slower, never wrong.</li>
+    <li><strong>Background work</strong> goes to a queue (Chapter 4), so any instance can pick it up.</li>
+  </ul>
+  <p>Once a service is stateless, scaling is a matter of starting more copies, which Kubernetes' Horizontal Pod Autoscaler or a cloud auto-scaling group can do automatically from CPU or request-rate metrics, and failures are a matter of stopping routing to the copy that failed.</p>
+
+  <h3 id="load-balancers">Load balancers: L4 and L7</h3>
+  <p>A load balancer gives clients one address and spreads their traffic over the copies behind it. Two families exist, named after the network layer at which they make decisions.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Layer 4 (transport)</th><th>Layer 7 (application)</th></tr></thead>
+    <tbody>
+      <tr><td>Sees</td><td>TCP or UDP connections: addresses and ports</td><td>HTTP requests: method, path, headers, cookies</td></tr>
+      <tr><td>Balances</td><td>Connections; every request on a connection goes to the same backend</td><td>Individual requests, even on one long-lived connection</td></tr>
+      <tr><td>Can do</td><td>Very high throughput at low cost, any protocol</td><td>Routing by path or header, TLS termination, retries, rate limits, canary splits, gRPC-aware balancing</td></tr>
+      <tr><td>Examples</td><td>AWS NLB, Linux IPVS, Kubernetes kube-proxy, Google's Maglev</td><td>NGINX, HAProxy, Envoy, AWS ALB, Kubernetes ingress and Gateway API controllers</td></tr>
+    </tbody>
+  </table></div>
+  <p>The difference matters most for long-lived connections. gRPC runs over HTTP/2, which multiplexes all of a client's requests over one connection. Behind an L4 balancer, each client is pinned to one backend for the life of that connection, so a few busy clients can overload a few backends while others idle, and new backends added by the autoscaler receive no traffic. The fixes are an L7 proxy that balances per request (Envoy, or a service mesh built on it) or client-side balancing, where the client keeps connections to all backends and picks one per request.</p>
+  <p>Load balancers also decide which backends are eligible. <strong>Active health checks</strong> probe each backend (in Spring Boot, the Actuator's liveness and readiness endpoints); <strong>passive health checks</strong>, or outlier detection, eject a backend that returns too many errors to real requests. During a deployment, <strong>connection draining</strong> stops new requests to an instance while letting in-flight ones finish, so that rolling restarts drop nothing.</p>
+
+  <h3 id="lb-algorithms">Choosing a backend</h3>
+  <ul>
+    <li><strong>Round robin</strong> takes the backends in turn. It is the default in many balancers, including Spring Cloud LoadBalancer. It is fair when requests cost the same and backends are identical, and neither is ever quite true.</li>
+    <li><strong>Weighted round robin</strong> gives larger machines more turns.</li>
+    <li><strong>Least connections</strong> (or least outstanding requests) sends each request to the backend with the fewest requests in flight. By Little's law, a slow backend accumulates requests in flight, so this naturally sends it less traffic.</li>
+    <li><strong>Random</strong> needs no shared state, which matters when there are many independent balancers; kube-proxy in its iptables mode picks backends at random.</li>
+    <li><strong>Power of two choices</strong> picks two backends at random and sends the request to the less loaded of the two. It needs only a local view of two backends' load, and is the default in Envoy's least-request balancer.</li>
+    <li><strong>Hashing</strong> on a key (user id, session id) sends the same key to the same backend, for cache affinity. Plain <code>hash mod N</code> reshuffles almost everything when N changes, which is the problem Section SD2.2 solves.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">How much two choices help</div><div class="w-body">
+    <p>Send 1,000 requests to 1,000 equal backends, each request choosing independently. How busy is the busiest backend? (A simulation in numpy, 200 trials.)</p>
+    <ol class="w-steps">
+      <li><strong>One random choice:</strong> the busiest backend receives 5.7 requests on average, and up to 8 in some trials, against a mean of 1. Probability theory gives the growth rate: about \( \ln n / \ln \ln n \) for \( n \) backends.</li>
+      <li><strong>Two random choices, keep the less loaded:</strong> the busiest backend receives exactly 3 in every trial. The theory (Azar, Broder, Karlin and Upfal, 1994; Mitzenmacher, 1996) gives \( \ln \ln n / \ln 2 + O(1) \): exponentially better.</li>
+      <li><strong>Three choices</strong> improve only the constant: \( \ln \ln n / \ln 3 \). The big gain is from one choice to two.</li>
+    </ol>
+    <div class="answer">Looking at just two backends nearly halves the worst-case load, with no global coordination. This is why power of two choices is a good default for a fleet of independent balancers, where "least loaded overall" would require every balancer to know every backend's load, and stale load information makes all balancers pile onto the same backend at once.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD2.1</span>
+    <ol>
+      <li>A Spring service stores each user's shopping cart in an in-memory <code>HashMap</code>. List what breaks when it is scaled from one instance to three behind a round-robin balancer, and two ways to fix it.</li>
+      <li>Twenty gRPC clients connect through an L4 load balancer to 10 backends. The autoscaler adds 10 more. Why do the new backends stay idle, and what would you change?</li>
+      <li>Why does least-outstanding-requests balancing automatically send less traffic to a backend that has become slow? Use Little's law.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Each request may land on a different instance, so a cart seems to lose items or contain only some of them; a restart or scale-down loses carts entirely. Fix by moving the cart to a shared store (Redis via Spring Session, or a database table), or into the client (a cookie or token for a small cart). Sticky sessions would hide the problem, but carts would still be lost when an instance dies, and load would be uneven.</p>
+      <p><b>2.</b> Each client holds one HTTP/2 connection, opened before the new backends existed; an L4 balancer only balances new connections. Use an L7 proxy that balances each request (such as Envoy), or client-side balancing; as a stopgap, limit connection age on the server so clients reconnect periodically and are spread over the new backends.</p>
+      <p><b>3.</b> \( L = \lambda W \): for a given request rate, a backend whose latency \( W \) has grown holds more requests in flight. The balancer sees that larger \( L \) and sends new requests elsewhere until the slow backend's in-flight count falls back in line, which means its arrival rate \( \lambda \) falls roughly in proportion to its slowdown.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Load balancing">
+    <div class="q" data-answer="2">
+      <div class="q-text">What must be true of a service before you can scale it out by adding identical instances?</div>
+      <div class="q-opts"><button class="q-opt">It must be written in a compiled language</button><button class="q-opt">It must use a NoSQL database</button><button class="q-opt">It must be stateless: no request may depend on data held only in one instance</button><button class="q-opt">It must use HTTP/2</button></div>
+      <div class="q-explain"><b>Any copy must be able to serve any request.</b> State moves to databases, caches, session stores and queues.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can an L4 load balancer spread gRPC traffic badly?</div>
+      <div class="q-opts"><button class="q-opt">It balances connections, and gRPC sends all of a client's requests over one long-lived HTTP/2 connection</button><button class="q-opt">It cannot handle encrypted traffic</button><button class="q-opt">gRPC uses UDP</button><button class="q-opt">It always uses round robin</button></div>
+      <div class="q-explain"><b>One connection, one backend.</b> Per-request balancing needs an L7 proxy or a client-side balancer.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does the power of two choices do?</div>
+      <div class="q-opts"><button class="q-opt">Sends each request to two backends and uses the faster answer</button><button class="q-opt">Uses two load balancers in series</button><button class="q-opt">Alternates between the two least loaded backends</button><button class="q-opt">Picks two backends at random and sends the request to the less loaded one</button></div>
+      <div class="q-explain"><b>Two random samples, keep the better.</b> It cuts the maximum load dramatically without global coordination. (Sending to two and using the faster is hedging, Chapter 1.)</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="consistent-hashing">
+  <div class="section-head">
+    <span class="section-num">SD2.2</span>
+    <div><h2>Partitioning with Consistent Hashing</h2><p>Assigning keys to nodes so that adding a node moves only the keys it should take.</p></div>
+  </div>
+
+  <p class="lead-p">Many systems must decide which of N nodes owns a key: which cache server holds <code>user:42</code>, which database shard stores an order, which backend keeps a user's session warm. The obvious rule, <code>hash(key) mod N</code>, spreads keys evenly. Its flaw appears the moment N changes.</p>
+
+  <h3 id="mod-n">The trouble with hash mod N</h3>
+  <div class="worked"><div class="w-head">Adding a sixth cache server</div><div class="w-body">
+    <p>Five cache servers hold keys assigned by <code>hash(key) mod 5</code>. A sixth is added and the rule becomes <code>hash(key) mod 6</code>. Which keys stay where they were?</p>
+    <ol class="w-steps">
+      <li>A key stays only if \( h \bmod 5 = h \bmod 6 \). Both remainders are determined by \( h \bmod 30 \), so check the 30 cases.</li>
+      <li>For \( r = h \bmod 30 \): if \( r &lt; 5 \), both remainders equal \( r \). For any other \( r \), the remainders differ (for example \( r = 7 \): \( 7 \bmod 5 = 2 \), \( 7 \bmod 6 = 1 \)).</li>
+      <li>So 5 of 30 residues stay: \( 1/6 \) of keys. In general, going from N to N + 1 keeps \( 1/(N+1) \) and moves \( N/(N+1) \).</li>
+    </ol>
+    <div class="answer">83% of keys change server. For a cache, that means 83% of the cache is suddenly useless and the database takes the misses, exactly when you added capacity because load was high. For a database, it means moving 83% of the data. The ideal would be to move only the \( 1/6 \) of keys the new server should own.</div>
+  </div></div>
+  <p>The same effect appears in Kafka: the default partitioner assigns a keyed record to <code>murmur2(key) mod partitions</code>, so adding partitions to a topic changes the partition of most keys and breaks per-key ordering across the change. Kafka avoids the problem by making partition counts fixed in practice (Guide 2 covers this in depth).</p>
+
+  <h3 id="ring">The hash ring</h3>
+  <p><strong>Consistent hashing</strong>, introduced by Karger and colleagues in 1997 for distributed web caching (the work behind Akamai), fixes this. Map both nodes and keys onto the same circle of hash values, say \( 0 \) to \( 2^{64} - 1 \). A key belongs to the first node found by walking clockwise from the key's position.</p>
+  <ul>
+    <li><strong>Adding a node</strong> places it at one point on the ring. It takes over only the keys between its predecessor and itself; every other key keeps its owner.</li>
+    <li><strong>Removing a node</strong> hands its keys to its clockwise successor; again, nobody else is affected.</li>
+  </ul>
+  <div class="eq"><span class="eq-label">Keys moved when a node joins</span>
+    $$\text{share moved} = \text{share of the ring owned by the new node} \;\approx\; \frac{1}{N+1}$$
+    <p class="eq-plain">The approximation holds only if every node owns about the same share of the ring, which a single random point per node does not give you.</p>
+  </div>
+  <p>With one point per node, the arcs between points have very unequal lengths: some nodes own several times their fair share, and a new node takes over whatever arc it happens to land in. The fix is <strong>virtual nodes</strong>: each physical node is placed at many points, for example by hashing <code>node-A#0</code>, <code>node-A#1</code>, and so on. Each node then owns many small arcs, whose total is close to the average. Virtual nodes have two further benefits: a heterogeneous fleet can give a larger machine more points, and when a node fails its many small arcs are inherited by many different successors, instead of all its load falling on one neighbour. Amazon's Dynamo used virtual nodes in this way (DeCandia et al., 2007), and Cassandra assigns each node a number of tokens on its ring for the same reason.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>💍</span><h4>Hash Ring: virtual nodes and rebalancing</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-ring"></div>
+  </div>
+  <p id="ring-notes">Start with one point per node. The five arcs are very unequal: the busiest node holds 1.47 times its fair share and the quietest 0.19 times. Press <b>Add a node</b>: the new node lands wherever its hash falls and takes over 26.1% of the keys, well above the fair 16.7%. (Set 10 nodes and the new node happens to land on a tiny arc and takes only 0.2%: a node that joins but does almost no work.) Now raise the virtual nodes to 200: loads tighten to between 0.93 and 1.05 times the mean, and adding a node moves 15.7% of the keys, close to the ideal. Throughout, <code>hash mod N</code> moves 83.7% (the theory says \( 5/6 = 83.3\% \); the difference is sampling noise over 20,000 keys).</p>
+
+  <p>The implementation is a sorted map from ring positions to nodes; a lookup is a "next larger key" search. Java's <code>TreeMap.higherEntry</code> and Python's <code>bisect</code> do it in \( O(\log V) \) for \( V \) points. Both versions below hash with MD5 (for spreading, not security) and treat the first 8 bytes as an unsigned 64-bit position, so they produce identical output.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="hash_ring.py — consistent hashing with virtual nodes (Python 3.9+)"><code>"""Consistent hashing with virtual nodes, compared with hash-mod-N."""
+import bisect
+import hashlib
+from collections import Counter
+
+
+def h(s: str) -&gt; int:
+    """64-bit position on the ring: the first 8 bytes of the MD5 digest."""
+    return int.from_bytes(hashlib.md5(s.encode()).digest()[:8], "big")
+
+
+class HashRing:
+    def __init__(self, nodes, vnodes):
+        self.vnodes = vnodes
+        self.hashes, self.owners = [], []          # sorted ring positions and their nodes
+        for node in nodes:
+            self.add(node)
+
+    def add(self, node):
+        for i in range(self.vnodes):
+            pos = h(f"{node}#{i}")
+            j = bisect.bisect(self.hashes, pos)
+            self.hashes.insert(j, pos)
+            self.owners.insert(j, node)
+
+    def lookup(self, key):
+        """The first virtual node clockwise from the key's position."""
+        j = bisect.bisect(self.hashes, h(key)) % len(self.hashes)
+        return self.owners[j]
+
+
+keys = [f"user:{i}" for i in range(100_000)]
+nodes = ["node-A", "node-B", "node-C", "node-D", "node-E"]
+
+for vnodes in (1, 10, 100, 1000):
+    ring = HashRing(nodes, vnodes)
+    before = {k: ring.lookup(k) for k in keys}
+    load = Counter(before.values())
+    ring.add("node-F")
+    moved = sum(before[k] != ring.lookup(k) for k in keys)
+    print(f"vnodes {vnodes:4d}: busiest node {max(load.values()) / (len(keys) / 5):.2f}x the mean, "
+          f"quietest {min(load.values()) / (len(keys) / 5):.2f}x; adding a 6th node moves {moved / len(keys):.1%} of keys")
+
+moved = sum(h(k) % 5 != h(k) % 6 for k in keys)
+print(f"hash mod N: adding a 6th node moves {moved / len(keys):.1%} of keys")</code></pre>
+    <pre data-lang="text" data-title="output"><code>vnodes    1: busiest node 2.20x the mean, quietest 0.08x; adding a 6th node moves 6.8% of keys
+vnodes   10: busiest node 1.60x the mean, quietest 0.57x; adding a 6th node moves 25.8% of keys
+vnodes  100: busiest node 1.22x the mean, quietest 0.91x; adding a 6th node moves 16.9% of keys
+vnodes 1000: busiest node 1.03x the mean, quietest 0.98x; adding a 6th node moves 16.8% of keys
+hash mod N: adding a 6th node moves 83.3% of keys</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="HashRing.java — consistent hashing with virtual nodes (Java 17)"><code>import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/** Consistent hashing with virtual nodes, compared with hash-mod-N. */
+public class HashRing {
+    // Positions are unsigned 64-bit values, so the ring is ordered with an unsigned comparator.
+    private final TreeMap&lt;Long, String&gt; ring = new TreeMap&lt;&gt;(Long::compareUnsigned);
+    private final int vnodes;
+
+    HashRing(List&lt;String&gt; nodes, int vnodes) {
+        this.vnodes = vnodes;
+        nodes.forEach(this::add);
+    }
+
+    /** 64-bit position on the ring: the first 8 bytes of the MD5 digest. */
+    static long hash(String s) {
+        try {
+            byte[] d = MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+            return ByteBuffer.wrap(d, 0, 8).getLong();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    void add(String node) {
+        for (int i = 0; i &lt; vnodes; i++) ring.put(hash(node + "#" + i), node);
+    }
+
+    /** The first virtual node clockwise from the key's position. */
+    String lookup(String key) {
+        Map.Entry&lt;Long, String&gt; e = ring.higherEntry(hash(key));
+        return (e != null ? e : ring.firstEntry()).getValue();   // wrap around the ring
+    }
+
+    public static void main(String[] args) {
+        int n = 100_000;
+        List&lt;String&gt; nodes = List.of("node-A", "node-B", "node-C", "node-D", "node-E");
+        for (int vnodes : new int[] {1, 10, 100, 1000}) {
+            HashRing ring = new HashRing(nodes, vnodes);
+            String[] before = new String[n];
+            Map&lt;String, Integer&gt; load = new HashMap&lt;&gt;();
+            for (int i = 0; i &lt; n; i++) {
+                before[i] = ring.lookup("user:" + i);
+                load.merge(before[i], 1, Integer::sum);
+            }
+            ring.add("node-F");
+            int moved = 0;
+            for (int i = 0; i &lt; n; i++) if (!before[i].equals(ring.lookup("user:" + i))) moved++;
+            double mean = n / 5.0;
+            System.out.printf("vnodes %4d: busiest node %.2fx the mean, quietest %.2fx; adding a 6th node moves %.1f%% of keys%n",
+                    vnodes, load.values().stream().mapToInt(x -&gt; x).max().getAsInt() / mean,
+                    load.values().stream().mapToInt(x -&gt; x).min().getAsInt() / mean, 100.0 * moved / n);
+        }
+        int moved = 0;
+        for (int i = 0; i &lt; n; i++) {
+            long h = hash("user:" + i);
+            if (Long.remainderUnsigned(h, 5) != Long.remainderUnsigned(h, 6)) moved++;
+        }
+        System.out.printf("hash mod N: adding a 6th node moves %.1f%% of keys%n", 100.0 * moved / n);
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>vnodes    1: busiest node 2.20x the mean, quietest 0.08x; adding a 6th node moves 6.8% of keys
+vnodes   10: busiest node 1.60x the mean, quietest 0.57x; adding a 6th node moves 25.8% of keys
+vnodes  100: busiest node 1.22x the mean, quietest 0.91x; adding a 6th node moves 16.9% of keys
+vnodes 1000: busiest node 1.03x the mean, quietest 0.98x; adding a 6th node moves 16.8% of keys
+hash mod N: adding a 6th node moves 83.3% of keys</code></pre>
+    </div>
+  </div>
+  <p>Read the output row by row. With one point per node, the busiest node holds 2.2 times its fair share and the quietest almost nothing, and the new node happens to land on a short arc and takes only 6.8% of the keys. Ten points per node are still uneven, and this time the new node overshoots (25.8%). From 100 points per node the ring behaves as the formula promises: about 1/6 of keys move, and node loads are within about 20% of each other; 1,000 points bring them within a few percent. Hash mod N moves 83.3%, as the worked example predicted.</p>
+
+  <h3 id="hash-alternatives">Other ways to hash consistently</h3>
+  <ul>
+    <li><strong>Rendezvous (highest random weight) hashing</strong> (Thaler and Ravishankar, 1998): for each key, compute <code>hash(key, node)</code> for every node and pick the highest. It is even and simple, and also minimizes movement, but each lookup costs O(N).</li>
+    <li><strong>Jump consistent hash</strong> (Lamping and Veach, Google, 2014): a few lines of arithmetic that map a key to one of N buckets with no memory and near-perfect balance. Buckets can only be added or removed at the end, so it suits numbered shards rather than arbitrary servers.</li>
+    <li><strong>Maglev hashing</strong> (Eisenbud et al., Google, 2016): a lookup table built so that each backend gets an almost equal share and changes disturb few entries; used in software load balancers, and available in Envoy alongside a classic ring hash.</li>
+  </ul>
+  <p>Consistent hashing decides <em>who owns</em> a key. It does not move the data: when ownership changes, a cache simply misses and refills, while a database must copy the affected range before switching ownership. Chapter 3 returns to that problem (resharding).</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD2.2</span>
+    <ol>
+      <li>A cache cluster grows from 9 to 10 nodes. What share of keys changes node with <code>hash mod N</code>? With a well-balanced consistent-hash ring?</li>
+      <li>A 4-node ring with many virtual nodes loses node C. Which keys move, and where to? Why is it better that C has 200 virtual nodes rather than 1?</li>
+      <li>A cluster has two node sizes: 16-core and 64-core. How would you use virtual nodes to send each machine load in proportion to its capacity?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Mod N: \( 9/10 = 90\% \) of keys move. Ring: about \( 1/10 = 10\% \), the share the new node takes over.</p>
+      <p><b>2.</b> Only C's keys move (about 25%), each to the next point clockwise from it. With one virtual node, all of C's keys land on a single successor, which suddenly carries twice its normal load; with 200, C's arcs are spread around the ring, so its keys are shared among A, B and D roughly equally, each taking about a third.</p>
+      <p><b>3.</b> Give each machine a number of points proportional to its capacity, for example 100 points for a 16-core node and 400 for a 64-core node. Each node's share of the ring, and therefore of the keys, is then proportional to its point count.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Consistent hashing">
+    <div class="q" data-answer="1">
+      <div class="q-text">With hash mod N, about what share of keys move when going from 5 to 6 nodes?</div>
+      <div class="q-opts"><button class="q-opt">1/6</button><button class="q-opt">5/6</button><button class="q-opt">1/5</button><button class="q-opt">None</button></div>
+      <div class="q-explain"><b>Only keys whose hash has the same remainder mod 5 and mod 6 stay</b>: 1 in 6. The other 5/6 move.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What do virtual nodes fix?</div>
+      <div class="q-opts"><button class="q-opt">Hash collisions between keys</button><button class="q-opt">The cost of a lookup</button><button class="q-opt">The need to copy data when ownership changes</button><button class="q-opt">Uneven arc lengths, so that load and moved keys are close to each node's fair share</button></div>
+      <div class="q-explain"><b>Many small arcs average out.</b> They also spread a failed node's load over many successors.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why does adding partitions to a Kafka topic break per-key ordering?</div>
+      <div class="q-opts"><button class="q-opt">The default partitioner uses hash mod partition count, so most keys map to a different partition afterwards</button><button class="q-opt">Kafka sorts records by key</button><button class="q-opt">New partitions are read first</button><button class="q-opt">Consumers rebalance alphabetically</button></div>
+      <div class="q-explain"><b>Mod N again.</b> A key's old records stay in the old partition while new ones go elsewhere.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="caching">
+  <div class="section-head">
+    <span class="section-num">SD2.3</span>
+    <div><h2>Caching</h2><p>Layers, patterns, staleness and eviction.</p></div>
+  </div>
+
+  <p class="lead-p">A cache keeps the answers to recent or popular questions somewhere faster or closer than their source. With the read-heavy, skewed workloads that most services have, it is the single most effective way to cut latency and protect a database. It is also where most consistency bugs in otherwise simple systems come from: a cache is a copy, and copies go stale.</p>
+
+  <h3 id="cache-layers">Where caches live</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Layer</th><th>Examples</th><th>Typical latency</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>Client</td><td>Browser cache, mobile app storage</td><td>0</td><td>Controlled by HTTP headers; cannot be purged once sent</td></tr>
+      <tr><td>CDN edge</td><td>Cloudflare, Akamai, CloudFront, Fastly</td><td>Tens of ms closer to the user</td><td>Static assets and cacheable responses, near users worldwide (Section SD2.4)</td></tr>
+      <tr><td>Reverse proxy</td><td>NGINX, Varnish</td><td>&lt; 1 ms</td><td>Caches whole HTTP responses in front of the application</td></tr>
+      <tr><td>In-process</td><td>Caffeine, Guava, Ehcache</td><td>~100 ns</td><td>Fastest; each instance has its own copy, so instances can disagree</td></tr>
+      <tr><td>Distributed</td><td>Redis, Memcached</td><td>0.2–1 ms (a network round trip)</td><td>Shared by all instances; scales by sharding (consistent hashing again)</td></tr>
+      <tr><td>Database</td><td>Buffer pool, query cache</td><td>Inside the query</td><td>Automatic; sized by the database's memory settings</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="eq"><span class="eq-label">What a cache buys</span>
+    $$\bar t = h\,t_{\text{cache}} + (1 - h)\,(t_{\text{cache}} + t_{\text{source}}) \qquad\qquad \text{load on the source} = (1 - h) \times \text{read QPS}$$
+    <dl class="eq-legend">
+      <dt>\( h \)</dt><dd>hit ratio: the share of reads answered by the cache</dd>
+      <dt>\( t_{\text{cache}}, t_{\text{source}} \)</dt><dd>latency of a cache lookup and of a read from the source (a miss pays both)</dd>
+    </dl>
+    <p class="eq-plain">The second formula matters more than the first: the source only sees the misses, so each step from 90% to 99% to 99.9% cuts its load tenfold.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A cache in front of the comments database</div><div class="w-body">
+    <p>From Chapter 1: about 35,400 requests/s at peak, almost all reads. A Redis lookup takes 0.5 ms; a database query takes 10 ms.</p>
+    <ol class="w-steps">
+      <li><strong>No cache:</strong> the database serves 35,000 reads/s; average read latency 10 ms.</li>
+      <li><strong>90% hit ratio:</strong> the database serves 3,500/s; \( \bar t = 0.5 + 0.1 \times 10 = 1.5 \) ms.</li>
+      <li><strong>99% hit ratio:</strong> 350/s; \( \bar t = 0.5 + 0.01 \times 10 = 0.6 \) ms.</li>
+    </ol>
+    <div class="answer">At 99% the database could be a single modest server instead of a cluster. But the system now depends on the hit ratio: if the cache is flushed, or a deployment restarts all in-process caches at once, the database suddenly receives 100 times its usual load. Plan for a cold cache, with warm-up, rate limits on the miss path, or both.</div>
+  </div></div>
+
+  <h3 id="cache-patterns">Read and write patterns</h3>
+  <ul>
+    <li><strong>Cache-aside</strong> (lazy loading): the application reads the cache; on a miss it reads the database and stores the result. On writes, it updates the database and <em>deletes</em> the cache entry. Simple and the most common, and the cache holds only what is actually read.</li>
+    <li><strong>Read-through</strong>: the cache itself loads missing entries through a loader you give it. Caffeine's <code>LoadingCache</code> and Spring's <code>@Cacheable</code> work this way; the code reads as if the cache were the data source.</li>
+    <li><strong>Write-through</strong>: every write goes to the cache and, synchronously, to the database. Reads after writes hit, at the cost of slower writes and caching data that may never be read.</li>
+    <li><strong>Write-behind</strong> (write-back): writes go to the cache and are flushed to the database later, in batches. Very fast writes, but data is lost if the cache fails before flushing; use it only where that is acceptable, such as counters.</li>
+    <li><strong>Write-around</strong>: writes go only to the database; the cache fills on reads. Useful when written data is rarely read soon after.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">The cache-aside race</div><div class="w-body">
+    <p>Cache-aside with "update the database, then delete the cache entry" looks safe. Here is an interleaving that leaves stale data in the cache:</p>
+    <ol class="w-steps">
+      <li><strong>Reader</strong> looks up <code>comment:7</code>: miss. It reads the database and gets version 1.</li>
+      <li><strong>Writer</strong> updates the database to version 2, then deletes <code>comment:7</code> from the cache (which is still empty).</li>
+      <li><strong>Reader</strong>, delayed by a GC pause or a slow network, now stores version 1 in the cache.</li>
+    </ol>
+    <div class="answer">The cache holds version 1 while the database holds version 2, and nothing will correct it until the entry expires. The defences, from simplest: always set a <strong>TTL</strong>, which bounds how long a stale entry can live; prefer <em>deleting</em> over <em>updating</em> entries on writes, since two concurrent updates can be applied in the wrong order; use <strong>leases</strong> as in Facebook's memcache, where a miss returns a token and a later <code>set</code> is rejected if the key was invalidated in between; or store a version number with the value and refuse to overwrite a newer version.</div>
+  </div></div>
+  <p>Stale data is a product decision as much as a technical one. "Comments may be a few seconds old" permits a TTL of a few seconds and makes most of these races harmless. "The account balance must be exact" means the balance is not served from a cache at all, or only from one updated in the same transaction as the database.</p>
+
+  <h3 id="eviction">Eviction and hit ratio</h3>
+  <p>A cache is smaller than its data, so it must choose what to evict. The hit ratio depends on three things: the policy, the cache size, and above all the <strong>skew</strong> of the workload. Real request popularity is heavily skewed: in a classic study of web proxy traces, Breslau and colleagues (1999) found request frequencies following a Zipf-like distribution, \( P(\text{rank } k) \propto 1/k^{s} \), with \( s \) between about 0.64 and 0.83. Skew is what makes caching work: a cache holding a few percent of the items can serve a large share of the requests.</p>
+  <ul>
+    <li><strong>LRU</strong> (least recently used) evicts the item untouched for longest. It adapts quickly to change but is fooled by scans: a burst of one-off requests pushes popular items out.</li>
+    <li><strong>LFU</strong> (least frequently used) evicts the item with the fewest accesses. It resists scans but, without ageing, clings to items that used to be popular.</li>
+    <li><strong>FIFO</strong> and <strong>random</strong> eviction are cheaper and do surprisingly well on skewed workloads, but trail LRU.</li>
+    <li><strong>W-TinyLFU</strong>, the policy in Java's Caffeine library (Einziger, Friedman and Manes, 2017), combines them: a small LRU "window" admits new items, and an item leaving the window enters the main cache only if a compact frequency sketch says it is more popular than the item it would evict. Counts are halved periodically, so it adapts. It approaches the best hit ratio across a wide range of workloads.</li>
+    <li><strong>Redis</strong> approximates LRU or LFU (<code>maxmemory-policy allkeys-lru</code> or <code>allkeys-lfu</code>) by sampling a few keys and evicting the best candidate among them, trading a little accuracy for no per-key bookkeeping.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗃️</span><h4>Cache Lab: skew, size and eviction policy</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-cache"></div>
+  </div>
+  <p id="cache-notes">With the defaults (skew 0.8, a cache holding 5% of the catalogue) the ideal is 47.6%. LFU (42.3%) and LRU with frequency-based admission (44.0%) come close, LRU reaches 32.8%, and FIFO and random eviction about 29%. Shrink the cache to 1%: the ideal is still 30%, a third of all requests served from a hundredth of the items, which is what skew buys. Flatten the skew to 0.6 and the same 5% cache can serve at most 28.8%. Now choose <b>plus one-off scans</b>. Nothing can hit the one-off 30% of requests, but LRU loses more than that share, falling from 32.8% to 19.4%, because each one-off item evicts a useful one; LFU and the admission filter lose only about the unavoidable 30%. Finally choose <b>popularity shift</b>: LFU drops to 25.5%, below FIFO, because the items popular in the first half keep their large counts; LRU is unaffected at 32.7%; and the admission policy, whose counts are halved periodically, still leads at 39.4%. Frequency to resist scans, recency and ageing to follow change: that is the combination W-TinyLFU is built from.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD2.3</span>
+    <ol>
+      <li>A service reads at 20,000 requests/s with a 95% cache hit ratio. A product change makes responses personalized, and the hit ratio falls to 60%. By what factor does database read load grow?</li>
+      <li>Which write pattern would you choose for (a) a product catalogue edited a few times a day and read constantly, (b) per-video view counters updated thousands of times a second, (c) a user's profile, which they often view right after editing?</li>
+      <li>A nightly batch job reads every product once through the same Redis cache (with LRU) that serves the website. What happens to the website's hit ratio during the job, and what would you change?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Misses go from 5% to 40% of 20,000: from 1,000/s to 8,000/s, eight times the load.</p>
+      <p><b>2.</b> (a) Cache-aside or read-through with a TTL, deleting entries when an edit happens. (b) Write-behind: accumulate counts in memory or Redis (<code>INCR</code>) and flush to the database periodically; losing a few seconds of counts in a failure is acceptable. (c) Write-through, or cache-aside with read-your-writes (delete on write, and the next read reloads), so that the user sees their own edit immediately.</p>
+      <p><b>3.</b> The scan touches every product once, so LRU evicts the popular entries to make room for items read once; the hit ratio collapses and the database takes the website's misses. Have the job bypass the cache (read the database or a replica directly), or use a scan-resistant policy (LFU, or an admission filter such as W-TinyLFU's).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Caching">
+    <div class="q" data-answer="2">
+      <div class="q-text">The hit ratio rises from 99% to 99.9%. What happens to the load on the database?</div>
+      <div class="q-opts"><button class="q-opt">It falls by 0.9%</button><button class="q-opt">It halves</button><button class="q-opt">It falls tenfold</button><button class="q-opt">It does not change</button></div>
+      <div class="q-explain"><b>The database sees only misses</b>: 1% of reads becomes 0.1%.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">In cache-aside, why delete the cache entry on a write instead of writing the new value into it?</div>
+      <div class="q-opts"><button class="q-opt">Deleting is faster than writing</button><button class="q-opt">Two concurrent writers can update the cache in the opposite order to the database, leaving a stale value; a delete just forces a reload</button><button class="q-opt">Redis cannot overwrite keys</button><button class="q-opt">To save memory</button></div>
+      <div class="q-explain"><b>Ordering.</b> Deletes are idempotent and order-insensitive; a stale value can still sneak in through a concurrent miss, which is why TTLs remain essential.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which policy is most easily fooled by a one-time scan over many items?</div>
+      <div class="q-opts"><button class="q-opt">LRU</button><button class="q-opt">LFU</button><button class="q-opt">W-TinyLFU</button><button class="q-opt">A cache that holds the most popular items</button></div>
+      <div class="q-explain"><b>Recency without frequency.</b> Every scanned item becomes "most recently used" and pushes out a popular one.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="hot-keys">
+  <div class="section-head">
+    <span class="section-num">SD2.4</span>
+    <div><h2>Stampedes, Hot Keys and CDNs</h2><p>When one key, one expiry or one edge location carries the whole load.</p></div>
+  </div>
+
+  <p class="lead-p">Averages hide the hardest caching problems. A cache with a 99% hit ratio can still take a database down, if the 1% of misses all arrive at the same moment for the same key. Skew helps the hit ratio and hurts the busiest key, so popular systems need explicit defences for both.</p>
+
+  <h3 id="stampede">Cache stampedes</h3>
+  <p>A <strong>cache stampede</strong> (or thundering herd, or dog-piling) happens when a popular entry expires or is evicted, and every request that arrives before it is reloaded misses and goes to the database for the same value.</p>
+  <div class="worked"><div class="w-head">One expiring key</div><div class="w-body">
+    <p>A breaking-news article's comments are read 10,000 times a second. Rebuilding the cached page of comments takes a 200 ms database query.</p>
+    <ol class="w-steps">
+      <li><strong>Without protection:</strong> during the 200 ms reload, \( 10{,}000 \times 0.2 = 2{,}000 \) requests miss and each runs the same query. The database, already busy, slows down, so the reload takes longer and even more requests pile up.</li>
+      <li><strong>With per-instance coalescing</strong> across 30 application instances: each instance runs the query once and the others wait for it, so 30 queries.</li>
+      <li><strong>With a distributed lock or lease</strong>: one query in total; other callers wait briefly or are served the stale value.</li>
+    </ol>
+    <div class="answer">From 2,000 identical queries to 30 or 1. Note the feedback loop in step 1: a stampede makes the database slower, which lengthens the window in which requests miss, which makes the stampede larger. This is how one expired key takes a site down.</div>
+  </div></div>
+  <p>The defences, which are usually combined:</p>
+  <ul>
+    <li><strong>Request coalescing</strong> (single flight): on a miss, the first caller loads the value and concurrent callers for the same key wait for that result. Caffeine's <code>cache.get(key, loader)</code> and <code>LoadingCache</code> do this per instance; Go's <code>singleflight</code> package is the same idea.</li>
+    <li><strong>Locks or leases</strong> in the shared cache: on a miss, a client tries to take a short lock (in Redis, <code>SET lock:key token NX PX 3000</code>); only the holder reloads, and the rest wait a moment and retry, or use a stale copy. Facebook's memcache issues a <em>lease</em> token on a miss, and hands out at most one token per key every few seconds, which both prevents herds and blocks stale sets (Nishtala et al., 2013).</li>
+    <li><strong>Serve stale while revalidating</strong>: keep the old value past its expiry and refresh it in the background, so no request waits. HTTP standardizes this for caches as <code>stale-while-revalidate</code> (RFC 5861).</li>
+    <li><strong>Refresh early, probabilistically</strong>: each reader may decide to refresh before expiry, with a probability that rises as expiry approaches, so that one reader refreshes the value before anyone misses.</li>
+    <li><strong>Jitter the TTLs</strong>: entries written at the same moment with the same TTL expire at the same moment. A TTL of 300 s ± 10% spreads the reloads over a minute.</li>
+  </ul>
+  <div class="eq"><span class="eq-label">Probabilistic early expiration (XFetch)</span>
+    $$\text{recompute now if}\quad t_{\text{now}} - \delta\,\beta \ln(u) \;\ge\; t_{\text{expiry}}, \qquad u \sim \text{Uniform}(0, 1]$$
+    <dl class="eq-legend">
+      <dt>\( \delta \)</dt><dd>how long the last recomputation took</dd>
+      <dt>\( \beta \)</dt><dd>eagerness, 1 by default; larger values refresh earlier</dd>
+    </dl>
+    <p class="eq-plain">Since \( -\ln u \) is a random positive number, each reader acts as if the clock were a little later than it is. Far from expiry almost nobody refreshes; within a few multiples of \( \delta \) of expiry, someone almost certainly does. Vattani, Chierichetti and Lowenstein (VLDB 2015) showed this exponential rule is optimal.</p>
+  </div>
+
+  <p>The code below runs 100 simultaneous requests for the same missing key against a naive cache-aside and against a coalescing cache. In Java, Caffeine does the coalescing for you; the Python version shows how it works inside, with a future per key in flight.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="stampede.py — request coalescing with a future per key (Python 3.9+)"><code>"""100 requests for the same missing key arrive at once: how many database loads?"""
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+
+loads = 0
+loads_lock = threading.Lock()
+
+
+def load_from_database(key):
+    global loads
+    with loads_lock:
+        loads += 1
+    time.sleep(0.2)
+    return f"comments for {key}"
+
+
+class NaiveCache:
+    """Cache-aside without coordination: every concurrent miss loads."""
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key, loader):
+        value = self.values.get(key)
+        if value is None:
+            value = loader(key)
+            self.values[key] = value
+        return value
+
+
+class SingleFlightCache:
+    """On a miss, the first caller loads; concurrent callers wait for its result."""
+    def __init__(self):
+        self.values, self.in_flight = {}, {}
+        self.lock = threading.Lock()
+
+    def get(self, key, loader):
+        with self.lock:
+            if key in self.values:
+                return self.values[key]
+            future = self.in_flight.get(key)
+            leader = future is None
+            if leader:
+                future = self.in_flight[key] = Future()
+        if leader:
+            try:
+                value = loader(key)
+                with self.lock:
+                    self.values[key] = value
+                future.set_result(value)
+            except Exception as e:
+                future.set_exception(e)
+            finally:
+                with self.lock:
+                    del self.in_flight[key]
+        return future.result()
+
+
+def run(name, cache, threads=100):
+    global loads
+    loads = 0
+    start = threading.Barrier(threads)
+
+    def request():
+        start.wait()
+        return cache.get("article:42", load_from_database)
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(threads) as pool:
+        for _ in range(threads):
+            pool.submit(request)
+    print(f"{name:32s} database loads: {loads:3d}, time: {(time.perf_counter() - t0) * 1000:3.0f} ms")
+
+
+run("naive get-then-put", NaiveCache())
+run("single-flight get(key, loader)", SingleFlightCache())</code></pre>
+    <pre data-lang="text" data-title="output (times vary by machine)"><code>naive get-then-put               database loads: 100, time: 250 ms
+single-flight get(key, loader)   database loads:   1, time: 251 ms</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Stampede.java — Caffeine coalesces concurrent loads (Java 17, Caffeine 3.3)"><code>import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+
+/** 100 requests for the same missing key arrive at once: how many database loads? */
+public class Stampede {
+    static final AtomicInteger loads = new AtomicInteger();
+
+    static String loadFromDatabase(String key) {
+        loads.incrementAndGet();
+        try { Thread.sleep(200); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return "comments for " + key;
+    }
+
+    /** Runs 100 concurrent gets through the given cache function and reports the loads. */
+    static void run(String name, Function&lt;String, String&gt; get) throws Exception {
+        loads.set(0);
+        int threads = 100;
+        CyclicBarrier start = new CyclicBarrier(threads);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        long t0 = System.nanoTime();
+        for (int i = 0; i &lt; threads; i++) {
+            pool.submit(() -&gt; { start.await(); return get.apply("article:42"); });
+        }
+        pool.shutdown();
+        pool.awaitTermination(10, TimeUnit.SECONDS);
+        System.out.printf("%-32s database loads: %3d, time: %3d ms%n", name, loads.get(), (System.nanoTime() - t0) / 1_000_000);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // Naive cache-aside: check, and on a miss load and put. Every concurrent miss loads.
+        Map&lt;String, String&gt; map = new ConcurrentHashMap&lt;&gt;();
+        run("naive get-then-put", key -&gt; {
+            String v = map.get(key);
+            if (v == null) { v = loadFromDatabase(key); map.put(key, v); }
+            return v;
+        });
+
+        // Caffeine computes a missing entry once; concurrent callers for the same key wait for it.
+        Cache&lt;String, String&gt; cache = Caffeine.newBuilder()
+                .maximumSize(10_000)
+                .expireAfterWrite(Duration.ofMinutes(5))
+                .build();
+        run("Caffeine cache.get(key, loader)", key -&gt; cache.get(key, Stampede::loadFromDatabase));
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (times vary by machine)"><code>naive get-then-put               database loads: 100, time: 282 ms
+Caffeine cache.get(key, loader)  database loads:   1, time: 263 ms</code></pre>
+    </div>
+  </div>
+  <p>Both caches answer in about the same time, roughly one 200 ms load plus thread start-up, but the naive one sends 100 identical queries to the database and the coalescing one sends 1. In production you would also handle a failing loader: Caffeine does not cache an exception, so the next caller retries, and the Python version passes the exception to every waiting caller and clears the in-flight entry.</p>
+
+  <h3 id="hot-keys-sub">Hot keys</h3>
+  <p>Even without expiry, one key can be too popular for one cache node: a celebrity's profile, a viral post, a global configuration value read on every request. Consistent hashing sends every request for that key to the same node, whose CPU or network saturates while the rest of the cluster idles. The defences:</p>
+  <ul>
+    <li><strong>A local cache in front of the shared one</strong> (a "near cache"): a small Caffeine cache with a TTL of a second or two in each application instance absorbs the hottest keys; Redis then sees one request per key per instance per second instead of thousands.</li>
+    <li><strong>Replicate the hot key</strong>: store copies under <code>key#1</code> … <code>key#k</code>, which hash to different nodes, and have readers pick one at random. Writes must update all copies.</li>
+    <li><strong>Detect hot keys</strong>: sample requests per key in the client, or use <code>redis-cli --hotkeys</code> with an LFU eviction policy, so that you find them before they find you.</li>
+  </ul>
+
+  <h3 id="cdn">CDNs and HTTP caching</h3>
+  <p>A <strong>content delivery network</strong> is a cache run by someone else in hundreds of locations near users. It cuts latency (the round trip to the nearest edge location is short, Chapter 1's speed-of-light argument) and offloads egress from your origin. What it may cache, and for how long, is controlled by HTTP response headers (RFC 9111):</p>
+  <ul>
+    <li><code>Cache-Control: public, max-age=60</code>: any cache may store the response for 60 seconds; <code>s-maxage</code> sets a different lifetime for shared caches such as CDNs.</li>
+    <li><code>private</code> forbids shared caches from storing it (personalized pages); <code>no-store</code> forbids all caching (sensitive data).</li>
+    <li><code>stale-while-revalidate=30</code> and <code>stale-if-error=600</code> (RFC 5861) let the CDN serve a stale copy while it refreshes in the background, or while the origin is down, which is graceful degradation for free.</li>
+    <li><code>ETag</code> and <code>If-None-Match</code> let a cache revalidate a stale copy cheaply: the origin answers <code>304 Not Modified</code> without a body.</li>
+    <li>The <strong>cache key</strong> is normally the URL; <code>Vary</code> adds request headers to it. Varying on a header with many values (such as <code>User-Agent</code>) splits the cache into countless copies and destroys the hit ratio.</li>
+  </ul>
+  <p>For static assets, the best practice is to put a content hash in the file name (<code>app.3f9c2b.js</code>) and cache it for a year with <code>immutable</code>: a new version is a new URL, so nothing ever needs purging. For dynamic pages, short TTLs plus <code>stale-while-revalidate</code> give most of the benefit with bounded staleness.</p>
+
+  <div class="worked"><div class="w-head">Why CDNs use an origin shield</div><div class="w-body">
+    <p>A news site serves 10,000 popular article URLs through a CDN with 300 edge locations, with <code>max-age=60</code>.</p>
+    <ol class="w-steps">
+      <li><strong>Each edge location</strong> refreshes each popular URL once a minute: in the worst case, \( 10{,}000 \times 300 / 60 = 50{,}000 \) requests/s to the origin, just for revalidation.</li>
+      <li><strong>With an origin shield</strong>, one designated mid-tier location that the edges fetch from: the origin sees about \( 10{,}000 / 60 \approx 167 \) requests/s.</li>
+      <li><strong>Add <code>stale-while-revalidate</code></strong>: users are never made to wait for those refreshes.</li>
+    </ol>
+    <div class="answer">A shield, or "tiered caching", turns a cost proportional to the number of edge locations into a constant: 300 times fewer origin requests here. The general lesson is the same as for stampedes: count how many independent caches can miss on the same key at once.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD2.4</span>
+    <ol>
+      <li>A configuration key is read 50,000 times a second from Redis by 40 application instances. Design a cache that keeps Redis load for this key under 100 requests/s, and say how stale the value can be.</li>
+      <li>With the XFetch rule, \( \delta = 0.2 \) s and \( \beta = 1 \): what is the probability that a single read 1 second before expiry triggers a refresh? And 0.1 seconds before?</li>
+      <li>Write the <code>Cache-Control</code> headers for (a) <code>logo.8a7c1e.png</code>, (b) a public article page that may be up to a minute stale, and should be served even if the origin is down, (c) a user's account settings page.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Add a near cache in each instance with a TTL of 1 second and coalesced loading: each instance reads Redis at most about once a second for this key, so 40 requests/s. Values can be up to about 1 second stale (plus Redis's own staleness). If updates must appear faster, publish a change notification (Redis pub/sub) that invalidates the near caches.</p>
+      <p><b>2.</b> A refresh happens if \( -\delta \ln u \ge \) time remaining, so \( u \le e^{-\text{remaining}/\delta} \). At 1 s: \( e^{-5} \approx 0.0067 \). At 0.1 s: \( e^{-0.5} \approx 0.61 \). With thousands of reads per second, someone refreshes well before expiry, and with one read every few seconds almost nobody refreshes early, which is exactly what you want.</p>
+      <p><b>3.</b> (a) <code>Cache-Control: public, max-age=31536000, immutable</code>. (b) <code>Cache-Control: public, max-age=60, stale-while-revalidate=30, stale-if-error=86400</code> (the stale-if-error value is a policy choice). (c) <code>Cache-Control: private, no-store</code> (or <code>private, max-age=0</code> if the browser may keep it for back navigation).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Stampedes and CDNs">
+    <div class="q" data-answer="3">
+      <div class="q-text">What does request coalescing (single flight) do on a cache miss?</div>
+      <div class="q-opts"><button class="q-opt">Sends the request to two databases</button><button class="q-opt">Returns an error to all but one caller</button><button class="q-opt">Doubles the TTL</button><button class="q-opt">Lets the first caller load the value while concurrent callers for the same key wait for its result</button></div>
+      <div class="q-explain"><b>One load per key in flight.</b> Caffeine's <code>get(key, loader)</code> does this within one JVM.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why add random jitter to cache TTLs?</div>
+      <div class="q-opts"><button class="q-opt">So that entries written together do not all expire, and reload, at the same moment</button><button class="q-opt">To make the cache harder to attack</button><button class="q-opt">To improve the hit ratio of cold keys</button><button class="q-opt">Because Redis requires it</button></div>
+      <div class="q-explain"><b>De-synchronize expiry.</b> Synchronized expiry is a self-inflicted stampede.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A page varies by <code>User-Agent</code> and its CDN hit ratio is poor. Why?</div>
+      <div class="q-opts"><button class="q-opt">CDNs cannot cache HTML</button><button class="q-opt">The TTL is too long</button><button class="q-opt">Each distinct User-Agent string gets its own cached copy, so the cache is split into thousands of rarely reused entries</button><button class="q-opt">User-Agent headers are encrypted</button></div>
+      <div class="q-explain"><b>The cache key exploded.</b> Vary on a small, normalized header (such as a device class) instead.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A read path serves 50,000 requests/s. A Redis lookup takes 0.4 ms and a database read 8 ms. Compute the average read latency and database load at hit ratios of 80%, 95% and 99%.</li>
+      <li><span class="lvl e">warm-up</span>A cache cluster of 12 nodes uses consistent hashing with many virtual nodes. One node fails. What share of keys miss until they are reloaded? What would the share be with <code>hash mod N</code>, going from 12 to 11 nodes?</li>
+      <li><span class="lvl m">core</span>Spring's <code>@Cacheable</code> on a method backed by a Caffeine cache. A colleague proposes switching to Redis "so all instances share the cache". List what improves, what gets worse, and when you would use both.</li>
+      <li><span class="lvl m">core</span>A product page reads price and stock from a cache with a 10-minute TTL. Customers complain about seeing items in stock that cannot be bought. Propose a design that keeps the cache's benefit, and say which data should not be cached at all.</li>
+      <li><span class="lvl m">core</span>An e-commerce site's home page is rebuilt from 30 database queries and cached for 5 minutes in Redis. Every 5 minutes, the database's CPU spikes to 100% for a few seconds. Explain why, and give three fixes in order of effort.</li>
+      <li><span class="lvl h">challenge</span>Design the caching for the comments service of Chapter 1: what is cached where (CDN, Redis, in-process), with which keys, TTLs and invalidation; how the author sees their own new comment immediately; how a breaking-news article with 50,000 reads/s is protected; and what happens when the Redis cluster restarts.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \( \bar t = 0.4 + (1 - h) \times 8 \) ms. 80%: 2.0 ms, database 10,000/s. 95%: 0.8 ms, 2,500/s. 99%: 0.48 ms, 500/s.</p>
+      <p><b>2.</b> With the ring: only the failed node's keys, about \( 1/12 \approx 8.3\% \), and its virtual nodes spread them over the 11 survivors. With mod N: \( 11/12 \approx 92\% \) of keys move, so nearly the whole cache goes cold at once.</p>
+      <p><b>3.</b> Better with Redis: one copy for all instances, so a value is loaded once rather than once per instance; invalidation happens in one place, so instances agree; the cache survives application restarts and deployments. Worse: every hit is now a network round trip (around 0.5 ms instead of about 100 ns), and there is a new dependency to run and to fail. Use both for hot, read-mostly data: a small Caffeine near cache with a short TTL in front of Redis.</p>
+      <p><b>4.</b> Cache the product description, images and reviews, which change rarely, with a long TTL. Do not serve stock from a 10-minute cache: read it from the inventory service at checkout (always) and, for the page, either from a cache with a TTL of a few seconds or from a cache invalidated by inventory-change events. Show "low stock" warnings conservatively. The final check of price and stock must happen inside the purchase transaction, never from a cache.</p>
+      <p><b>5.</b> All instances miss on the home-page key when it expires and rebuild it at the same moment: a stampede, made worse because each rebuild is 30 queries. Fixes: (1) coalesce loads per instance (Caffeine <code>get(key, loader)</code>) and add TTL jitter; (2) serve stale while one worker refreshes, using a Redis lock so only one instance rebuilds; (3) rebuild the page proactively in a background job every few minutes and never let it expire under traffic.</p>
+      <p><b>6.</b> One sound design. <em>CDN:</em> article pages and the first page of comments as anonymous HTML or JSON, <code>public, max-age=10, stale-while-revalidate=30</code>, with an origin shield; logged-in parts loaded separately and marked <code>private</code>. <em>Redis:</em> key <code>comments:{articleId}:page:{n}</code> holding rendered pages (cache-aside), TTL 60 s with ±10% jitter; on a new comment, delete page 0 of that article (later pages shift, so either delete them too or key pages by a "before comment id" cursor, which is stable). <em>Read-your-writes:</em> after posting, the client inserts its own comment into the list it shows (optimistic UI), and the API reads page 0 from the database for that user for a few seconds (or uses a "last write" timestamp in their session to bypass caches). <em>Hot article:</em> a Caffeine near cache of 1 s on page 0 of the hottest articles, coalesced loading, and the CDN in front absorbing most anonymous traffic. <em>Redis restart:</em> the miss path is rate-limited and coalesced; if the database nears saturation, serve the CDN's stale copies (<code>stale-if-error</code>) and temporarily disable comment loading on less important pages (graceful degradation, Chapter 4).</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Consistent Hashing and Random Trees</span><span class="rl-meta">Karger, Lehman, Leighton, Panigrahy, Levine &amp; Lewin · STOC, 1997</span><span class="rl-why">The original paper, motivated by relieving hot spots on the web with distributed caches.</span></li>
+    <li><span class="rl-title">Dynamo: Amazon's Highly Available Key-value Store</span><span class="rl-meta">DeCandia et al. · SOSP, 2007</span><span class="rl-why">Consistent hashing with virtual nodes in production, alongside replication and quorums (Chapter 3).</span></li>
+    <li><span class="rl-title">The Power of Two Choices in Randomized Load Balancing</span><span class="rl-meta">Mitzenmacher · IEEE Transactions on Parallel and Distributed Systems, 2001</span><span class="rl-why">The analysis behind "pick two, keep the better", including the dynamic case.</span></li>
+    <li><span class="rl-title">Maglev: A Fast and Reliable Software Network Load Balancer</span><span class="rl-meta">Eisenbud et al. · NSDI, 2016</span><span class="rl-why">How Google balances L4 traffic on commodity servers, and the Maglev hashing scheme.</span></li>
+    <li><span class="rl-title">A Fast, Minimal Memory, Consistent Hash Algorithm</span><span class="rl-meta">Lamping &amp; Veach · arXiv, 2014</span><span class="rl-why">Jump consistent hash in a few lines, with its proof.</span></li>
+    <li><span class="rl-title">Scaling Memcache at Facebook</span><span class="rl-meta">Nishtala et al. · NSDI, 2013</span><span class="rl-why">Leases, stampede protection, regional pools and invalidation at a scale of billions of requests per second.</span></li>
+    <li><span class="rl-title">TinyLFU: A Highly Efficient Cache Admission Policy</span><span class="rl-meta">Einziger, Friedman &amp; Manes · ACM Transactions on Storage, 2017</span><span class="rl-why">The admission policy and frequency sketch inside Caffeine.</span></li>
+    <li><span class="rl-title">Optimal Probabilistic Cache Stampede Prevention</span><span class="rl-meta">Vattani, Chierichetti &amp; Lowenstein · VLDB, 2015</span><span class="rl-why">The XFetch rule and its optimality proof.</span></li>
+    <li><span class="rl-title">Web Caching and Zipf-like Distributions: Evidence and Implications</span><span class="rl-meta">Breslau, Cao, Fan, Phillips &amp; Shenker · INFOCOM, 1999</span><span class="rl-why">Measured request skew and what it implies for hit ratios as caches grow.</span></li>
+    <li><span class="rl-title">RFC 9111: HTTP Caching; RFC 5861: HTTP Cache-Control Extensions for Stale Content</span><span class="rl-meta">IETF, 2022 and 2010</span><span class="rl-why">The rules every browser, proxy and CDN follows.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Copy the stateless parts, hash the keys, cache the skew.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Scale out precondition">Stateless instances: data, sessions, files and background work live in shared systems.</div>
+    <div class="flash" data-front="L4 vs L7">L4 balances connections (fast, any protocol). L7 balances HTTP requests (routing, TLS, retries, per-request gRPC).</div>
+    <div class="flash" data-front="Power of two choices">Pick two backends at random, use the less loaded. Max load drops from ~ln n / ln ln n to ~ln ln n / ln 2.</div>
+    <div class="flash" data-front="hash mod N">Going from N to N + 1 moves N/(N + 1) of keys. 5 → 6 moves 83%.</div>
+    <div class="flash" data-front="Consistent hashing">Keys and nodes on a ring; a key belongs to the next node clockwise. A new node takes only its arcs: ~1/(N + 1) of keys.</div>
+    <div class="flash" data-front="Virtual nodes">Many points per node even out arc lengths, weight big machines, and spread a failed node's load.</div>
+    <div class="flash" data-front="Cache arithmetic">Source load = (1 − h) × reads. 99% → 99.9% cuts it tenfold.</div>
+    <div class="flash" data-front="Cache-aside">Read cache; on miss read DB and fill. On write update DB, then delete the entry. Always set a TTL.</div>
+    <div class="flash" data-front="Write-through / write-behind">Through: cache and DB synchronously. Behind: cache now, DB later in batches (fast, may lose data).</div>
+    <div class="flash" data-front="LRU vs LFU">LRU adapts but is fooled by scans; LFU resists scans but clings to old favourites. W-TinyLFU combines both.</div>
+    <div class="flash" data-front="Stampede defences">Coalesce loads, locks or leases, serve stale while revalidating, probabilistic early refresh, TTL jitter.</div>
+    <div class="flash" data-front="XFetch">Refresh if now − δβ ln(u) ≥ expiry. Rarely early, almost surely just before expiry.</div>
+    <div class="flash" data-front="Hot keys">Near cache in each instance, replicate as key#1..k, detect with sampling.</div>
+    <div class="flash" data-front="Cache-Control">public/private, max-age, s-maxage, no-store, stale-while-revalidate, stale-if-error; hashed file names + immutable.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Run <code>HashRing</code> with 20 nodes instead of 5 and find how many virtual nodes you need for the busiest node to stay within 10% of the mean.</li>
+      <li>Find a cache in a service you work on. Write down its pattern, TTL, invalidation, and what happens when it is empty, and check whether a stampede on its hottest key is possible.</li>
+      <li>Change <code>Stampede</code> so that the loader throws an exception for the first caller, and observe what each version does for the other 99.</li>
+      <li>Look at the <code>Cache-Control</code> headers of three sites you use (your browser's network tab), and explain each directive.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-sd-02.js"></script>
+</body>
+</html>

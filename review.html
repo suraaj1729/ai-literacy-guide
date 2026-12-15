@@ -64,7 +64,7 @@ OG.onReady(function () {
   var CARDS = window.OG_CARDS || [], KEY = "og.srs.v1", DAY = 86400000, WAIT = [0, 1, 3, 7, 14, 30, 60];
   var state = OG.store.get(KEY, {}), scope = "all", newPer = 20, queue = [], done = 0, total = 0, cur = null, flipped = false;
   document.getElementById("rv-total").textContent = CARDS.length;
-  function inScope(c) { var p = OG.PHASES[c.p]; if (scope === "all") return true; if (scope === "core") return p && !p.elective; if (scope === "electives") return p && p.elective; return String(c.p) === scope; }
+  function inScope(c) { var p = OG.PHASES[c.p]; if (scope === "all") return true; if (scope === "core") return p && !p.elective && !p.guide; if (scope === "electives") return p && p.elective; if (scope === "library") return p && p.guide; return String(c.p) === scope; }
   function stats() {
     var now = Date.now(), due = 0, fresh = 0, learned = 0, seen = 0;
     CARDS.forEach(function (c) { if (!inScope(c)) return; var s = state[c.id]; if (!s) fresh++; else { seen++; if (s.due <= now) due++; if (s.b >= 3) learned++; } });
@@ -117,7 +117,7 @@ OG.onReady(function () {
     if (e.key === " " && !flipped) { e.preventDefault(); flipped = true; render(); }
     else if (flipped && /^[1-4]$/.test(e.key)) rate(["Again", "Hard", "Good", "Easy"][+e.key - 1]);
   });
-  var scopes = [{ label: "All", value: "all" }, { label: "Core phases", value: "core" }, { label: "Electives", value: "electives" }].concat(OG.PHASES.map(function (p) { return { label: OG.phaseLabel(p), value: String(p.id) }; }));
+  var scopes = [{ label: "All", value: "all" }, { label: "Core phases", value: "core" }, { label: "Electives", value: "electives" }, { label: "Library", value: "library" }].concat(OG.PHASES.map(function (p) { return { label: OG.phaseLabel(p), value: String(p.id) }; }));
   MK_chips(document.getElementById("rv-scope"), scopes, "all", function (v) { scope = v; build(); });
   MK_chips(document.getElementById("rv-new"), [10, 20, 50].map(function (n) { return { label: String(n), value: n }; }), 20, function (v) { newPer = v; build(); });
   document.getElementById("rv-reset").onclick = function () { if (confirm("Reset all review progress stored in this browser?")) { state = {}; save(); build(); } };

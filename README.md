@@ -36,6 +36,14 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 | E6 | Elective: causal inference (potential outcomes, causal graphs, A/B testing, observational methods, uplift) |
 | E7 | Elective: data engineering for ML (Parquet and table formats, point-in-time joins and leakage, feature stores, streaming features with Kafka Streams, data quality, MinHash deduplication, labels) |
 
+### The Library: sister guides
+
+Companion guides on the engineering around AI systems, written the same way (textbook explanations, worked examples, interactive demos, Java-first code with Python alongside). They sit outside the main course: their progress is tracked separately, and they are listed in the Library section of the home page.
+
+| Guide | Chapters |
+|---|---|
+| System Design | SD1 Requirements and estimation · SD2 Scaling and caching · SD3 Storing data at scale · SD4 Asynchronous and resilient systems · SD5 Case studies and method (URL shortener, news feed, chat, LLM serving platform) |
+
 ## Structure
 
 ```
@@ -46,7 +54,7 @@ map.html            Map of AI: the whole field and what this guide covers
 cheatsheet.html     decisions, metrics, formulas, defaults
 review.html         spaced-repetition review of all flashcards
 tools/              index builder and link checker
-phases/             one page per phase
+phases/             one page per phase, elective and guide chapter
 assets/css/         theme
 assets/js/          shared runtime and interactive demos
 assets/vendor/      KaTeX (bundled for offline use)

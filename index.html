@@ -333,6 +333,18 @@
   <div id="books" style="margin-top:20px"></div>
 </section>
 
+<!-- ================= LIBRARY ================= -->
+<section class="hub-section" id="library">
+  <div class="hub-title">
+    <div>
+      <span class="badge">The Library</span>
+      <h2 style="margin-top:14px">Sister guides</h2>
+      <p>Companion guides on the engineering around AI systems, written the same way: textbook explanations, worked examples, interactive demos and Java-first code. They stand on their own; read them alongside the main course or after it. Their progress is tracked separately from the journey above.</p>
+    </div>
+  </div>
+  <div id="library-books"></div>
+</section>
+
 <!-- ================= LEARNING PATHS ================= -->
 <section class="hub-section" id="paths">
   <div class="hub-title">
@@ -485,8 +497,31 @@ OG.onReady(function () {
     booksEl.appendChild(wrap);
   });
 
+  /* ---- The Library: sister guides ---- */
+  var libEl = document.getElementById("library-books");
+  OG.GUIDES.forEach(function (g, gi) {
+    var wrap = OG.el("div", { class: "book" });
+    var done = 0; g.chapters.forEach(function (id) { done += OG.phasePercent(OG.PHASES[id], prog, totals); });
+    wrap.innerHTML = '<div class="book-mark">' + g.icon + '</div>' +
+      '<div class="book-head"><small>Guide ' + (gi + 1) + ' · ' + g.chapters.length + ' chapters · ' + Math.round(done / g.chapters.length) + '% complete</small><h3>' + OG.esc(g.name) + '</h3><p>' + OG.esc(g.line) + '</p></div>';
+    var grid = OG.el("div", { class: "phase-cards" });
+    g.chapters.forEach(function (id) {
+      var p = OG.PHASES[id], pct = OG.phasePercent(p, prog, totals);
+      var card = OG.el(p.ready ? "a" : "div", { class: "pcard" + (p.ready ? "" : " is-locked"), style: "--c:" + p.rgb });
+      if (p.ready) card.href = OG.phaseHref(p);
+      var status = !p.ready ? "Coming soon" : pct >= 100 ? "✓ Complete" : pct > 0 ? pct + "% done" : "Ready";
+      card.innerHTML =
+        '<div class="pcard-top"><span class="pcard-num">' + OG.phaseLabel(p) + '</span><span class="pcard-ico">' + p.icon + '</span></div>' +
+        '<h4>' + OG.esc(p.title) + '</h4><p>' + OG.esc(p.blurb) + '</p>' +
+        '<div class="pcard-foot"><div class="pcard-bar"><i style="width:' + (p.ready ? pct : 0) + '%"></i></div><span class="pcard-status">' + status + '</span></div>';
+      grid.appendChild(card);
+    });
+    wrap.appendChild(grid);
+    libEl.appendChild(wrap);
+  });
+
   /* ---- Overall progress ---- */
-  var CORE = OG.PHASES.filter(function (p) { return !p.elective; });
+  var CORE = OG.PHASES.filter(function (p) { return !p.elective && !p.guide; });
   var sum = 0; CORE.forEach(function (p) { sum += OG.phasePercent(p, prog, totals); });
   var overall = Math.round(sum / CORE.length);
   var started = OG.PHASES.some(function (p) { return OG.phasePercent(p, prog, totals) > 0; }) || !!last;

@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>System Design 3 · Storing Data at Scale — The One Guide</title>
+<meta name="description" content="How databases store and find data, and how they scale: B-trees and LSM-trees, indexes and query plans, data models and transactions, isolation anomalies, leader-follower and leaderless replication, replication lag, quorums, sharding by hash and range, hot keys, and resharding.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="24">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">System Design · Chapter 3 · The One Guide Library</span>
+      <h1>Storing Data <span class="accent">at Scale</span></h1>
+      <p class="lede">Stateless services scale by copying; data does not. A database is the place where scaling gets hard, because every copy of the data must agree, and a single machine eventually runs out of disk, memory or write throughput. This chapter works from the inside out: <strong>how a storage engine lays data out and finds it</strong>, <strong>how to choose a data model and the transaction guarantees you need</strong>, <strong>how replication buys availability and read capacity at the price of lag</strong>, and <strong>how sharding splits data across machines</strong>, with its own traps of hot keys and painful resharding. If you have tuned a slow query or fought a replica that fell behind, you have already met most of the cast.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">SD3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain how B-trees and LSM-trees store data, estimate B-tree depth, and say which workloads favour each</li>
+      <li>Design indexes for a query, read a query plan, and explain composite and covering indexes</li>
+      <li>Choose a data model for an access pattern, and pick an isolation level that prevents the anomalies that matter</li>
+      <li>Explain leader-follower and leaderless replication, the anomalies caused by replication lag, and how quorums bound staleness</li>
+      <li>Choose a shard key, compare hash and range partitioning, and handle hot keys and resharding</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="storage-engines">
+  <div class="section-head">
+    <span class="section-num">SD3.1</span>
+    <div><h2>Storage Engines and Indexes</h2><p>Pages, B-trees, LSM-trees, and why the right index turns a scan into a handful of reads.</p></div>
+  </div>
+
+  <p class="lead-p">Underneath every database is a storage engine that answers two questions: where does a new record go, and how is a record found again? There are two dominant answers. <strong>B-trees</strong> update data in place, in fixed-size pages, and are the engine of PostgreSQL, MySQL's InnoDB, SQL Server, Oracle and SQLite. <strong>Log-structured merge trees (LSM-trees)</strong> never update in place: they append, sort in memory, and merge files in the background. They power RocksDB, Cassandra, ScyllaDB, HBase and Google's Bigtable. The choice shapes how a database behaves under write-heavy and read-heavy load.</p>
+
+  <h3 id="btree">B-trees</h3>
+  <p>A B-tree stores keys in sorted order in <strong>pages</strong> of a fixed size: 8 KB in PostgreSQL, 16 KB in InnoDB. Leaf pages hold the keys (and either the rows themselves or pointers to them); internal pages hold separator keys and pointers to child pages. A lookup starts at the root and follows one pointer per level down to a leaf. Because each page holds hundreds of entries, the tree is very wide and very shallow.</p>
+  <div class="eq"><span class="eq-label">B-tree depth</span>
+    $$\text{depth} \approx \lceil \log_{b} n \rceil$$
+    <dl class="eq-legend">
+      <dt>\( n \)</dt><dd>number of entries in the index</dd>
+      <dt>\( b \)</dt><dd>branching factor: entries per page, roughly page size divided by entry size</dd>
+    </dl>
+    <p class="eq-plain">With hundreds of entries per page, even billions of rows need only three or four levels, and the upper levels are small enough to stay in memory. A lookup costs about one disk read.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">How deep is an index on a billion rows?</div><div class="w-body">
+    <p>A PostgreSQL B-tree index on a <code>bigint</code> column of a table with \( 10^9 \) rows. Each index entry is about 20 bytes (8-byte key, tuple header and pointer), so an 8 KB page holds roughly 400 entries.</p>
+    <ol class="w-steps">
+      <li><strong>Leaves:</strong> \( 10^9 / 400 = 2.5 \) million leaf pages, about 20 GB.</li>
+      <li><strong>Internal levels:</strong> 2.5 million / 400 = 6,250 pages; 6,250 / 400 ≈ 16 pages; then the root. Depth: 4.</li>
+      <li><strong>Memory for the internal levels:</strong> about 6,267 pages × 8 KB ≈ 51 MB, which easily stays in the buffer cache.</li>
+    </ol>
+    <div class="answer">Four levels, of which three are always in memory: a point lookup in a billion-row index costs one leaf read from disk (plus one more to fetch the row from the table, unless the index covers the query). This is why indexed lookups stay fast as tables grow, and why the real costs of a B-tree are elsewhere: random writes to pages all over the disk, page splits, and the write-ahead log.</div>
+  </div></div>
+  <p>Writes in a B-tree modify a page in place. To survive a crash in the middle of a modification, every change is first appended to a <strong>write-ahead log</strong> (WAL); after a crash the database replays the log. The WAL is also what replication ships to followers (Section SD3.3). The cost of in-place updates is <strong>random I/O</strong>: inserting rows with random keys (such as UUIDv4 primary keys) touches pages all over the index, so more of the index must be cached and every page eventually gets split. Sequential keys (auto-increment ids, time-ordered UUIDv7) append to the right-most leaf instead.</p>
+
+  <h3 id="lsm">LSM-trees</h3>
+  <p>An LSM-tree (O'Neil and colleagues, 1996) turns random writes into sequential ones:</p>
+  <ol>
+    <li>A write is appended to a log on disk (for durability) and inserted into an in-memory sorted structure, the <strong>memtable</strong>.</li>
+    <li>When the memtable reaches a size limit, it is written out as an immutable sorted file, an <strong>SSTable</strong>, in one sequential write.</li>
+    <li>In the background, <strong>compaction</strong> merges SSTables into larger ones, keeping the newest version of each key and dropping deleted ones (deletes are written as markers called <em>tombstones</em>).</li>
+    <li>A read checks the memtable, then the SSTables from newest to oldest. To avoid opening every file, each SSTable has a <strong>Bloom filter</strong> that answers "definitely not here" for most absent keys; at 10 bits per key, its false-positive rate is about 1%.</li>
+  </ol>
+  <figure class="diagram" role="img" aria-label="LSM-tree write path: writes go to a log and a memtable in memory; full memtables are flushed as sorted files to level 0; compaction merges them into larger sorted files in levels 1 and 2"><svg viewBox="0 0 640 220"><defs><marker id="ah-sd3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="20" width="100" height="40" rx="8" class="d-box"/><text x="60" y="44" class="d-t d-c">write</text>
+    <rect x="160" y="20" width="140" height="40" rx="8" class="d-acc"/><text x="230" y="38" class="d-t d-c">memtable</text><text x="230" y="52" class="d-s d-c">sorted, in memory</text>
+    <rect x="160" y="80" width="140" height="34" rx="8" class="d-box"/><text x="230" y="101" class="d-s d-c">commit log (append)</text>
+    <text x="350" y="18" class="d-l">on disk, immutable</text>
+    <rect x="350" y="28" width="60" height="26" rx="5" class="d-ok"/><rect x="418" y="28" width="60" height="26" rx="5" class="d-ok"/><rect x="486" y="28" width="60" height="26" rx="5" class="d-ok"/><text x="575" y="46" class="d-s">L0</text>
+    <rect x="350" y="84" width="196" height="26" rx="5" class="d-ok"/><text x="575" y="102" class="d-s">L1</text>
+    <rect x="350" y="140" width="196" height="26" rx="5" class="d-ok"/><rect x="350" y="172" width="196" height="26" rx="5" class="d-ok"/><text x="575" y="174" class="d-s">L2</text>
+    <path d="M110,40 H158" class="d-arrow" marker-end="url(#ah-sd3)"/>
+    <path d="M110,48 L158,94" class="d-arrow" marker-end="url(#ah-sd3)"/>
+    <path d="M300,40 H348" class="d-arrow" marker-end="url(#ah-sd3)"/><text x="324" y="70" class="d-s d-c">flush</text>
+    <path d="M448,54 V82" class="d-arrow" marker-end="url(#ah-sd3)"/><text x="470" y="72" class="d-s">compact</text>
+    <path d="M448,110 V138" class="d-arrow" marker-end="url(#ah-sd3)"/><text x="470" y="128" class="d-s">compact</text>
+  </svg></figure>
+  <p class="fig-cap">Figure SD3.1 · The LSM-tree write path. Each level is about ten times larger than the one above it. Every disk write is sequential; the price is paid later, in compaction, and in reads that may check several files.</p>
+
+  <p>The trade-off is described by three <strong>amplification factors</strong>: how many bytes are written to disk per byte of data (write amplification), how many files a read must consult (read amplification), and how much disk space is used per byte of live data (space amplification). A B-tree writes each change to the WAL and to a whole page, and wastes space in half-full pages. An LSM-tree writes each byte once to the log and once per level as compaction moves it down, so with leveled compaction and a size ratio of 10 between levels, a byte can be rewritten several times per level: tens of bytes written per byte of data in total. In return, those writes are sequential and compress well, so LSM engines usually sustain much higher write throughput, and use less space, while B-trees give more predictable reads. Cassandra and ScyllaDB use LSM-trees for exactly this reason: they are built for heavy write workloads such as messages, events and time series.</p>
+
+  <h3 id="indexes">Indexes and query plans</h3>
+  <p>An index is a second, smaller structure, usually a B-tree, sorted by the indexed columns and pointing at the rows. Indexes make reads fast and every write slower (each index must be updated), so they are chosen for the queries you actually run. Three rules cover most cases:</p>
+  <ul>
+    <li><strong>Composite indexes follow the leftmost-prefix rule.</strong> An index on <code>(customer_id, created_at)</code> is sorted by customer, then by time within each customer. It serves <code>WHERE customer_id = ?</code>, and <code>WHERE customer_id = ? ORDER BY created_at</code> without sorting, but not <code>WHERE created_at &gt; ?</code> alone. Put equality columns first, then the range or sort column.</li>
+    <li><strong>Covering indexes avoid the table.</strong> If the index contains every column the query needs (PostgreSQL's <code>INCLUDE</code>, or simply more columns), the database answers from the index alone: an "index-only scan".</li>
+    <li><strong>Selectivity matters.</strong> An index on a column with few distinct values (a boolean, a status with three values) rarely helps, since the database would still read a large fraction of the table; a partial index (<code>WHERE status = 'PENDING'</code>) often does.</li>
+  </ul>
+  <p>The database's <strong>query planner</strong> chooses how to run each query, and <code>EXPLAIN</code> shows its choice. The program below builds a table of a million orders (2,000 customers with 500 orders each) and runs the query "a customer's ten latest orders" three times: with no index, with an index on <code>customer_id</code>, and with a composite index on <code>(customer_id, created_at)</code>. It uses SQLite, so it runs anywhere, but the plans read the same way in PostgreSQL or MySQL.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="index_demo.py — query plans and timing with sqlite3 (Python 3.9+)"><code>"""What an index changes: the query plan, and the time, for one customer's latest orders."""
+import sqlite3
+import time
+
+db = sqlite3.connect(":memory:")
+db.execute("""CREATE TABLE orders (
+    id INTEGER PRIMARY KEY, customer_id INTEGER, created_at INTEGER, amount_cents INTEGER)""")
+N = 1_000_000                                       # deterministic data: 2,000 customers, 500 orders each
+db.executemany("INSERT INTO orders VALUES (?, ?, ?, ?)",
+               ((i, (i * 7919) % 2_000, i, (i * 31) % 10_000) for i in range(N)))
+db.commit()
+
+QUERY = """SELECT id, created_at, amount_cents FROM orders
+           WHERE customer_id = ? ORDER BY created_at DESC LIMIT 10"""
+
+
+def explain_and_time(label):
+    plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + QUERY, (42,))]
+    t0 = time.perf_counter()
+    for c in range(100):                            # 100 different customers
+        rows = db.execute(QUERY, (c * 19,)).fetchall()
+    ms = (time.perf_counter() - t0) * 1000 / 100
+    print(f"{label}: {ms:8.3f} ms per query, {len(rows)} rows; plan: {' / '.join(plan)}")
+
+
+explain_and_time("no index        ")
+db.execute("CREATE INDEX idx_customer ON orders (customer_id)")
+explain_and_time("(customer_id)   ")
+db.execute("DROP INDEX idx_customer")
+db.execute("CREATE INDEX idx_customer_time ON orders (customer_id, created_at)")
+explain_and_time("(customer, time)")</code></pre>
+    <pre data-lang="text" data-title="output (times vary by machine)"><code>no index        :   48.330 ms per query, 10 rows; plan: SCAN TABLE orders / USE TEMP B-TREE FOR ORDER BY
+(customer_id)   :    0.674 ms per query, 10 rows; plan: SEARCH TABLE orders USING INDEX idx_customer (customer_id=?) / USE TEMP B-TREE FOR ORDER BY
+(customer, time):    0.018 ms per query, 10 rows; plan: SEARCH TABLE orders USING INDEX idx_customer_time (customer_id=?)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="IndexDemo.java — query plans and timing over JDBC (Java 17, sqlite-jdbc 3.55)"><code>import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+/** What an index changes: the query plan, and the time, for one customer's latest orders. */
+public class IndexDemo {
+    static final String QUERY = "SELECT id, created_at, amount_cents FROM orders "
+            + "WHERE customer_id = ? ORDER BY created_at DESC LIMIT 10";
+
+    public static void main(String[] args) throws SQLException {
+        try (Connection db = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            try (Statement s = db.createStatement()) {
+                s.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
+                        + "created_at INTEGER, amount_cents INTEGER)");
+            }
+            db.setAutoCommit(false);                       // one transaction for the bulk insert
+            try (PreparedStatement ins = db.prepareStatement("INSERT INTO orders VALUES (?, ?, ?, ?)")) {
+                for (int i = 0; i &lt; 1_000_000; i++) {     // deterministic data: 2,000 customers, 500 orders each
+                    ins.setInt(1, i);
+                    ins.setInt(2, (int) ((i * 7919L) % 2_000));
+                    ins.setInt(3, i);
+                    ins.setInt(4, (i * 31) % 10_000);
+                    ins.addBatch();
+                    if (i % 10_000 == 9_999) ins.executeBatch();
+                }
+            }
+            db.commit();
+            db.setAutoCommit(true);
+
+            explainAndTime(db, "no index        ");
+            exec(db, "CREATE INDEX idx_customer ON orders (customer_id)");
+            explainAndTime(db, "(customer_id)   ");
+            exec(db, "DROP INDEX idx_customer");
+            exec(db, "CREATE INDEX idx_customer_time ON orders (customer_id, created_at)");
+            explainAndTime(db, "(customer, time)");
+        }
+    }
+
+    static void explainAndTime(Connection db, String label) throws SQLException {
+        List&lt;String&gt; plan = new ArrayList&lt;&gt;();
+        try (PreparedStatement ps = db.prepareStatement("EXPLAIN QUERY PLAN " + QUERY)) {
+            ps.setInt(1, 42);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) plan.add(rs.getString("detail")); }
+        }
+        int rows = 0;
+        long t0 = System.nanoTime();
+        try (PreparedStatement ps = db.prepareStatement(QUERY)) {
+            for (int c = 0; c &lt; 100; c++) {               // 100 different customers
+                ps.setInt(1, c * 19);
+                rows = 0;
+                try (ResultSet rs = ps.executeQuery()) { while (rs.next()) rows++; }
+            }
+        }
+        double ms = (System.nanoTime() - t0) / 1e6 / 100;
+        System.out.printf("%s: %8.3f ms per query, %d rows; plan: %s%n", label, ms, rows, String.join(" / ", plan));
+    }
+
+    static void exec(Connection db, String sql) throws SQLException {
+        try (Statement s = db.createStatement()) { s.execute(sql); }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (times vary by machine)"><code>no index        :   39.714 ms per query, 10 rows; plan: SCAN orders / USE TEMP B-TREE FOR ORDER BY
+(customer_id)   :    0.539 ms per query, 10 rows; plan: SEARCH orders USING INDEX idx_customer (customer_id=?) / USE TEMP B-TREE FOR ORDER BY
+(customer, time):    0.013 ms per query, 10 rows; plan: SEARCH orders USING INDEX idx_customer_time (customer_id=?)</code></pre>
+    </div>
+  </div>
+  <p>Read the plans. Without an index, SQLite scans all million rows and sorts the matches (<code>SCAN</code>, <code>USE TEMP B-TREE FOR ORDER BY</code>): about 40–50 ms per query. With an index on <code>customer_id</code> alone it jumps to the customer's 500 rows (<code>SEARCH ... USING INDEX</code>) but must still fetch and sort all of them: about 0.6 ms. The composite index stores each customer's orders already sorted by time, so the database reads the last ten entries and stops: about 0.02 ms, more than 2,000 times faster than the scan. (The Python and Java outputs differ only in timing and in the SQLite version's wording: newer versions print <code>SCAN orders</code> rather than <code>SCAN TABLE orders</code>.)</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD3.1</span>
+    <ol>
+      <li>An InnoDB table has 5 billion rows and a 16 KB page holds about 600 entries of its primary-key index. Estimate the depth of the index and the memory needed to cache its internal pages.</li>
+      <li>Which index would you create for each query? (a) <code>WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT 50</code>; (b) <code>WHERE email = ?</code> on a users table; (c) <code>WHERE created_at BETWEEN ? AND ?</code> on an append-only events table with billions of rows.</li>
+      <li>A service ingests 200,000 sensor readings per second and mostly reads recent data per sensor. Which kind of storage engine would you prefer, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Leaves: \( 5 \times 10^9 / 600 \approx 8.3 \) million pages. Above: about 13,900, then 23, then the root: depth 4. Internal pages: about 13,900 × 16 KB ≈ 220 MB. (In InnoDB the leaves of the primary key hold the rows themselves, so they are far more numerous than this estimate for a narrow index; the internal levels remain small.)</p>
+      <p><b>2.</b> (a) <code>(tenant_id, status, created_at)</code>: two equality columns, then the sort column, so the database reads 50 entries and stops. (b) A unique index on <code>email</code>. (c) An index (or clustering) on <code>created_at</code>; at billions of rows, also partition the table by time (PostgreSQL declarative partitioning), so a query reads only the partitions in range and old partitions can be dropped cheaply. PostgreSQL's BRIN index, which stores min/max per block range, is tiny and works well for naturally time-ordered data.</p>
+      <p><b>3.</b> An LSM-based store (Cassandra, ScyllaDB, or a time-series database built on similar ideas): the write rate is high and writes become sequential, compaction can drop expired data, and partitioning by sensor with clustering by time keeps each sensor's recent readings together for reads.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Storage engines">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does an LSM-tree usually sustain higher write throughput than a B-tree?</div>
+      <div class="q-opts"><button class="q-opt">It does not write to disk</button><button class="q-opt">It turns random writes into sequential ones: append to a log, sort in memory, flush whole sorted files</button><button class="q-opt">It has no indexes</button><button class="q-opt">It skips the write-ahead log</button></div>
+      <div class="q-explain"><b>Sequential I/O.</b> The cost moves to background compaction and to reads that may check several files.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">An index exists on <code>(customer_id, created_at)</code>. Which query can it not serve efficiently?</div>
+      <div class="q-opts"><button class="q-opt"><code>WHERE customer_id = 7</code></button><button class="q-opt"><code>WHERE customer_id = 7 ORDER BY created_at DESC LIMIT 10</code></button><button class="q-opt"><code>WHERE created_at &gt; '2026-12-01'</code></button><button class="q-opt"><code>WHERE customer_id = 7 AND created_at &gt; '2026-12-01'</code></button></div>
+      <div class="q-explain"><b>Leftmost prefix.</b> The index is sorted by customer first; a filter on time alone would have to scan all of it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does a Bloom filter do for each SSTable in an LSM-tree?</div>
+      <div class="q-opts"><button class="q-opt">Answers "definitely not in this file" for most absent keys, so reads skip files</button><button class="q-opt">Compresses the file</button><button class="q-opt">Stores the newest value of each key</button><button class="q-opt">Sorts the keys</button></div>
+      <div class="q-explain"><b>No false negatives, few false positives.</b> At 10 bits per key, about 1% of absent-key checks still open the file.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="data-models">
+  <div class="section-head">
+    <span class="section-num">SD3.2</span>
+    <div><h2>Data Models and Transactions</h2><p>Choosing the shape of the data for its access patterns, and the guarantees you need around it.</p></div>
+  </div>
+
+  <p class="lead-p">"SQL or NoSQL?" is the wrong first question. The right ones are: what are the main access patterns, how do the entities relate, how much data and how many writes are there, and which operations must be atomic? The answers usually point to a relational database, and sometimes, for specific parts of the system, to something more specialized.</p>
+
+  <h3 id="models">Families of databases</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Model</th><th>Examples</th><th>Good at</th><th>Watch out for</th></tr></thead>
+    <tbody>
+      <tr><td>Relational</td><td>PostgreSQL, MySQL, SQL Server, Oracle</td><td>Joins, ad-hoc queries, constraints, multi-row transactions; most business data</td><td>Scaling writes beyond one primary needs sharding (Section SD3.4)</td></tr>
+      <tr><td>Document</td><td>MongoDB, Couchbase, PostgreSQL <code>jsonb</code></td><td>Self-contained aggregates read and written as a whole (an order with its lines)</td><td>Many-to-many relationships and cross-document consistency</td></tr>
+      <tr><td>Wide-column</td><td>Cassandra, ScyllaDB, HBase, Bigtable</td><td>Huge write volumes, data partitioned by a key and sorted within it (messages per channel, readings per sensor)</td><td>Queries must follow the table design; no joins, limited transactions</td></tr>
+      <tr><td>Key-value</td><td>DynamoDB, Redis, etcd</td><td>Lookups by key at any scale, with predictable latency</td><td>Every access pattern must be designed into the keys</td></tr>
+      <tr><td>Search</td><td>Elasticsearch, OpenSearch</td><td>Full-text search, faceting, relevance ranking</td><td>Not a system of record; index from the primary database</td></tr>
+      <tr><td>Time series, graph, vector</td><td>TimescaleDB, Neo4j, pgvector</td><td>Metrics; relationship traversal; similarity search (Phase 8)</td><td>Specialized; often an extension of PostgreSQL is enough</td></tr>
+    </tbody>
+  </table></div>
+  <p>A sensible default for a new service is a relational database, usually PostgreSQL, until a specific requirement rules it out: write volume beyond what one primary can take, data that does not fit one machine, a need for single-digit-millisecond latency at any scale, or full-text search. Each additional database is another system to operate, back up, secure and keep consistent with the others.</p>
+  <p>Non-relational stores push you to <strong>design for access patterns</strong>. In Cassandra or DynamoDB you list the queries first and build one table (or one key layout) per query, duplicating data where needed: a <code>messages_by_channel</code> table partitioned by channel and sorted by time answers "the latest 50 messages in this channel" with a single sequential read. This <strong>denormalization</strong> trades storage and write complexity for reads that never join.</p>
+
+  <h3 id="transactions">Transactions and isolation</h3>
+  <p>A transaction groups reads and writes so that they succeed or fail together (atomicity) and are protected from concurrent transactions (isolation). Full isolation, <strong>serializability</strong>, means the result is as if transactions ran one at a time. It is expensive, so databases offer weaker levels that permit some anomalies:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Level</th><th>Prevents</th><th>Still allows</th><th>Default in</th></tr></thead>
+    <tbody>
+      <tr><td>Read committed</td><td>Dirty reads and writes (seeing or overwriting uncommitted data)</td><td>Non-repeatable reads, lost updates, write skew</td><td>PostgreSQL, Oracle, SQL Server</td></tr>
+      <tr><td>Repeatable read / snapshot isolation</td><td>Non-repeatable reads: each transaction sees one consistent snapshot</td><td>Write skew (and, in MySQL's implementation, some lost updates)</td><td>MySQL InnoDB</td></tr>
+      <tr><td>Serializable</td><td>All of the above</td><td>Nothing; transactions may be aborted and must be retried</td><td>CockroachDB; opt-in elsewhere</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="worked"><div class="w-head">A lost update, and three fixes</div><div class="w-body">
+    <p>Two requests withdraw 30 and 50 from an account with balance 100. Each runs, under read committed: read the balance, subtract in Java, write it back.</p>
+    <ol class="w-steps">
+      <li><strong>The race:</strong> both read 100. One writes 70, the other writes 50. The final balance is 50 or 70, never the correct 20: one update is lost.</li>
+      <li><strong>Fix 1, atomic update:</strong> let the database do the arithmetic: <code>UPDATE account SET balance = balance - 30 WHERE id = ? AND balance &gt;= 30</code>. The row lock taken by the update serializes the two.</li>
+      <li><strong>Fix 2, pessimistic locking:</strong> <code>SELECT ... FOR UPDATE</code> (in Spring Data JPA, <code>@Lock(LockModeType.PESSIMISTIC_WRITE)</code>) makes the second transaction wait for the first.</li>
+      <li><strong>Fix 3, optimistic locking:</strong> add a <code>@Version</code> column. JPA writes <code>UPDATE ... SET balance = ?, version = 8 WHERE id = ? AND version = 7</code>; the second writer updates zero rows, gets an <code>OptimisticLockException</code>, and retries with fresh data.</li>
+    </ol>
+    <div class="answer">Prefer the atomic update when the logic fits in SQL; optimistic locking when conflicts are rare and the logic is in Java; pessimistic locking when conflicts are frequent. Write skew, where two transactions each check a condition and then write different rows (two doctors both leave the on-call rota because each saw the other still on it), is not prevented by any of these on a single row: it needs serializable isolation or an explicit lock on the rows the check depends on.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD3.2</span>
+    <ol>
+      <li>For each, choose a primary data store and justify it in one sentence: (a) an order-management system with customers, orders, payments and refunds; (b) the message history of a chat application with a billion messages a day; (c) product search with typo tolerance and facets.</li>
+      <li>A ticketing system sells the last seat of a concert. Two requests check "seats available &gt; 0" and both insert a booking. Which anomaly is this, and how would you prevent it?</li>
+      <li>Design the Cassandra table for "the 50 most recent messages in a channel". What are the partition key and the clustering key, and what problem appears for a channel with ten years of history?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) PostgreSQL: relational data with integrity constraints and multi-row transactions (a refund updates the payment and the order together). (b) A wide-column store such as Cassandra or ScyllaDB, partitioned by channel and time bucket: huge, append-mostly write volume read by recency. (c) Elasticsearch or OpenSearch, fed from the system of record: full-text relevance, fuzzy matching and facets are what it is built for.</p>
+      <p><b>2.</b> Write skew in its simplest form (each transaction checks a count and inserts a different row). Prevent it with a row to lock: keep a <code>seats_available</code> counter on the event and decrement it atomically (<code>UPDATE event SET seats = seats - 1 WHERE id = ? AND seats &gt; 0</code>, checking the row count), or a unique constraint on <code>(event_id, seat_number)</code>, or serializable isolation with retries.</p>
+      <p><b>3.</b> <code>PRIMARY KEY ((channel_id), message_id)</code> with <code>CLUSTERING ORDER BY (message_id DESC)</code>, where <code>message_id</code> is time-ordered (Chapter 5). A channel with years of history becomes one enormous partition on one set of replicas, slow to compact and repair. Add a time bucket to the partition key, <code>((channel_id, bucket), message_id)</code>, with a bucket of, for example, ten days; a reader fetches the latest bucket first and walks back only if it needs more. Discord described exactly this design for its message store.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Models and transactions">
+    <div class="q" data-answer="3">
+      <div class="q-text">What is the main reason to prefer a single relational database for a new business service?</div>
+      <div class="q-opts"><button class="q-opt">It is always faster than NoSQL</button><button class="q-opt">It scales writes without limit</button><button class="q-opt">It needs no indexes</button><button class="q-opt">Joins, constraints, transactions and ad-hoc queries cover most needs, with one system to operate</button></div>
+      <div class="q-explain"><b>Flexibility and guarantees.</b> Specialized stores are added for specific requirements, not by default.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Two transactions read a balance of 100, subtract in application code, and write back. One update disappears. What prevents this without changing the isolation level?</div>
+      <div class="q-opts"><button class="q-opt">Adding an index on the balance</button><button class="q-opt">An atomic <code>UPDATE ... SET balance = balance - ?</code>, a <code>SELECT ... FOR UPDATE</code>, or a <code>@Version</code> column</button><button class="q-opt">Reading from a replica</button><button class="q-opt">Using a larger connection pool</button></div>
+      <div class="q-explain"><b>Lost update.</b> Let the database do the arithmetic, lock the row, or detect the conflict and retry.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does "design for access patterns" mean in Cassandra or DynamoDB?</div>
+      <div class="q-opts"><button class="q-opt">List the queries first and lay out keys and tables so each is answered by one partition read, duplicating data if needed</button><button class="q-opt">Normalize to third normal form</button><button class="q-opt">Add an index for every column</button><button class="q-opt">Use joins sparingly</button></div>
+      <div class="q-explain"><b>The schema follows the queries.</b> There are no joins to fix a layout that does not fit.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="replication">
+  <div class="section-head">
+    <span class="section-num">SD3.3</span>
+    <div><h2>Replication</h2><p>Copies for availability and read capacity, and the lag between them.</p></div>
+  </div>
+
+  <p class="lead-p">Replication keeps copies of the same data on several machines. It serves three purposes: <strong>availability</strong> (a replica can take over when a machine fails), <strong>read scaling</strong> (reads spread over replicas), and <strong>locality</strong> (a replica near the users). All of them are paid for in the same currency: the copies are not always identical, and the system must decide what a reader sees when they differ.</p>
+
+  <h3 id="leader-follower">Leader and followers</h3>
+  <p>The common design has one <strong>leader</strong> (primary) that accepts writes and streams its log to <strong>followers</strong> (replicas, standbys), which apply it in the same order. PostgreSQL streaming replication, MySQL replication, MongoDB replica sets and Kafka partitions all work this way. The key choice is when the leader acknowledges a write:</p>
+  <ul>
+    <li><strong>Asynchronous</strong>: as soon as the leader has it. Fast, and the default in PostgreSQL and MySQL. If the leader dies, writes not yet shipped are lost on failover.</li>
+    <li><strong>Synchronous</strong>: once a follower has it too. No acknowledged write is lost if the leader dies, but every write waits for a follower, and a slow follower slows all writes. In practice one follower is synchronous and the rest asynchronous (MySQL's semi-synchronous mode, PostgreSQL's <code>synchronous_standby_names</code>).</li>
+  </ul>
+  <p><strong>Failover</strong>, promoting a follower when the leader fails, is where replication gets dangerous. The system must decide that the leader is really dead (a timeout that is too short causes needless failovers, one that is too long prolongs outages), choose the most up-to-date follower, and make sure the old leader, if it comes back, does not keep accepting writes. Two leaders accepting writes at once, <strong>split brain</strong>, corrupts data; it is prevented by <em>fencing</em>, for example with an epoch number that storage rejects from an old leader. Tools such as Patroni for PostgreSQL, or managed databases with automatic failover, handle this; it is rarely worth building yourself.</p>
+
+  <h3 id="lag">Replication lag and its anomalies</h3>
+  <p>With asynchronous followers, a read from a follower may return data that is some milliseconds, or under load some minutes, behind the leader. Three anomalies follow, each with a standard fix:</p>
+  <ul>
+    <li><strong>Reading your own writes</strong> fails: a user posts a comment, the page reloads from a follower, and the comment is missing. Fix: read from the leader for data the user has just changed (for example, for a few seconds after a write), or remember the log position of the user's last write and read only from a follower that has reached it.</li>
+    <li><strong>Monotonic reads</strong> fail: two reads go to two followers with different lag, and the second shows older data than the first, so a comment appears and then disappears. Fix: route each user's reads to the same follower.</li>
+    <li><strong>Consistent prefix</strong> fails in partitioned systems: an answer is visible before its question, because they were stored on different partitions replicating at different speeds. Fix: keep causally related writes in the same partition.</li>
+  </ul>
+
+  <h3 id="quorums">Leaderless replication and quorums</h3>
+  <p>Amazon's Dynamo (2007), and Cassandra and ScyllaDB after it, have no leader. The client (or a coordinator node) sends each write to all N replicas of a key and waits for W of them to acknowledge; it sends each read to R replicas and takes the newest version among the answers. Stale replicas are repaired by <strong>read repair</strong> (a read that sees an old version writes back the new one) and by background <strong>anti-entropy</strong> that compares replicas. Cassandra exposes the choice per query as a <em>consistency level</em>: <code>ONE</code>, <code>QUORUM</code>, <code>ALL</code>, or <code>LOCAL_QUORUM</code> within a data centre.</p>
+  <div class="eq"><span class="eq-label">Quorum condition</span>
+    $$R + W > N \;\Rightarrow\; \text{every read set overlaps every write set}$$
+    <dl class="eq-legend">
+      <dt>\( N \)</dt><dd>replicas per key (the replication factor, typically 3)</dd>
+      <dt>\( W, R \)</dt><dd>replicas that must acknowledge a write, and answer a read</dd>
+    </dl>
+    <p class="eq-plain">If the sets must overlap, at least one replica in every read has the latest acknowledged write. Writes tolerate \( N - W \) unavailable replicas and reads \( N - R \). With N = 3, W = R = 2 is the usual balance: one replica may be down for either.</p>
+  </div>
+  <p>The overlap guarantee has edge cases that matter in practice: with <em>sloppy quorums</em> (writes accepted by substitute nodes during a failure, then handed back later through hinted handoff) the sets may not overlap; concurrent writes to the same key are resolved by timestamps (last write wins), which silently drops one of them; and a write that failed overall may still have reached some replicas. Quorums bound staleness; they do not give you transactions or linearizability by themselves.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧬</span><h4>Replication Lab: lag, quorums and stale reads</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-quorum"></div>
+  </div>
+  <p id="quorum-notes">The first preset is ordinary asynchronous replication with reads spread over all replicas: right after the acknowledgement, only the replica that took the write has it, so two reads in three (66.7%) return the old value, and one mean lag later still 24.5% do. The Dynamo-style quorum (W = R = 2) brings stale reads to zero at any moment, and the p99 latency of writes and reads rises from 1.6 to 2.5 ms, because each now waits for the slower of two replicas; one replica may be down for either. "Fast writes" (W = 1, R = 3) is also never stale, but every read waits for the slowest of three replicas (p99 5.1 ms) and reads fail if any replica is down. Try N = 5: W = R = 2 still returns 30% stale reads right after a write, while W = R = 3 returns none and tolerates two failed replicas on both paths.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD3.3</span>
+    <ol>
+      <li>A Spring service writes to a PostgreSQL primary and reads from two asynchronous replicas that are normally 50–200 ms behind. List the user-visible bugs this can cause, and a routing rule that fixes the most important one.</li>
+      <li>For N = 5, give two (W, R) pairs that satisfy the quorum condition, and say how many replica failures each tolerates for reads and for writes.</li>
+      <li>A team runs Cassandra with replication factor 3 and uses <code>ONE</code> for both reads and writes "for speed". After a node restarts, users report changes that "come back" after being undone. Explain the mechanism.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A user's new or edited data seems missing right after saving (read-your-writes); data appears and disappears on successive page loads (monotonic reads); a list shows a new item whose details page 404s. Rule: for a few seconds after a user writes (tracked in their session or by a timestamp cookie), route that user's reads to the primary; otherwise pin each user to one replica. Spring's <code>AbstractRoutingDataSource</code> with a read-only flag on <code>@Transactional(readOnly = true)</code> is a common way to implement the routing.</p>
+      <p><b>2.</b> W = 3, R = 3: writes and reads each tolerate 2 failures. W = 4, R = 2: writes tolerate 1, reads 3 (good for read-heavy data). W = 5, R = 1 also satisfies it, but a single unavailable replica blocks all writes.</p>
+      <p><b>3.</b> With W = R = 1, R + W = 2 is not greater than N = 3, so reads can miss writes. An undo (a later write) acknowledged by one replica can be followed by a read from another replica that still has the earlier value, and read repair may then copy whichever version has the higher timestamp. If clocks between clients or nodes are skewed, last-write-wins can even pick the older write. Use <code>QUORUM</code> (or <code>LOCAL_QUORUM</code>) for both, or at least for data where this matters.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Replication">
+    <div class="q" data-answer="2">
+      <div class="q-text">What is lost if an asynchronously replicated leader fails and a follower is promoted?</div>
+      <div class="q-opts"><button class="q-opt">Nothing</button><button class="q-opt">All data on the old leader</button><button class="q-opt">Writes the leader acknowledged but had not yet shipped to that follower</button><button class="q-opt">The indexes</button></div>
+      <div class="q-explain"><b>Asynchronous means the client was told "done" before a copy existed.</b> Semi-synchronous replication closes that window for one follower.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">N = 3, W = 2, R = 2. What does R + W &gt; N guarantee?</div>
+      <div class="q-opts"><button class="q-opt">Every read contacts at least one replica that has the latest acknowledged write</button><button class="q-opt">Reads are serializable</button><button class="q-opt">No write is ever lost, even with concurrent writers</button><button class="q-opt">Replicas never disagree</button></div>
+      <div class="q-explain"><b>Overlap, not transactions.</b> Concurrent writes are still resolved by last-write-wins.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which fix addresses "I saved my comment and it vanished on reload"?</div>
+      <div class="q-opts"><button class="q-opt">Adding more replicas</button><button class="q-opt">Using a larger cache</button><button class="q-opt">Making replication asynchronous</button><button class="q-opt">Reading from the leader (or a caught-up replica) for data the user just wrote</button></div>
+      <div class="q-explain"><b>Read-your-writes.</b> Route by recency of the user's own writes.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="sharding">
+  <div class="section-head">
+    <span class="section-num">SD3.4</span>
+    <div><h2>Sharding</h2><p>Splitting data across machines: shard keys, hot keys, and moving data without downtime.</p></div>
+  </div>
+
+  <p class="lead-p">Replication copies all of the data to every replica, so it does not help when the data no longer fits one machine, or when the write rate exceeds what one leader can take. The answer is <strong>sharding</strong> (partitioning): split the data so that each shard holds a subset, on its own machines, usually each with its own replicas. Sharding multiplies capacity, and makes everything that crosses shards harder: queries, transactions, unique constraints and the act of adding shards.</p>
+
+  <h3 id="shard-keys">Hash and range partitioning</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Hash partitioning</th><th>Range partitioning</th></tr></thead>
+    <tbody>
+      <tr><td>Rule</td><td>Shard by a hash of the key (consistent hashing, or a fixed number of hash slots)</td><td>Each shard owns a contiguous range of keys</td></tr>
+      <tr><td>Load balance</td><td>Even, for any key distribution</td><td>Uneven if keys cluster; sequential keys all hit the last range</td></tr>
+      <tr><td>Range queries</td><td>Must ask every shard (scatter-gather)</td><td>Touch only the shards covering the range</td></tr>
+      <tr><td>Used by</td><td>Cassandra, DynamoDB, Redis Cluster, Kafka</td><td>HBase, Bigtable, Spanner, CockroachDB, MongoDB (optional)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Many systems combine the two: Cassandra hashes the <em>partition key</em> to choose the node, and sorts rows within a partition by the <em>clustering key</em>, so "messages in channel C, newest first" is a range scan inside one partition. The <strong>shard key</strong> is the most consequential decision in a sharded design, because changing it later means moving all the data. Choose it so that:</p>
+  <ul>
+    <li><strong>the most frequent queries hit one shard</strong>: shard orders by <code>customer_id</code> if most queries are "this customer's orders"; shard a SaaS product by <code>tenant_id</code>;</li>
+    <li><strong>the transactions that must be atomic stay in one shard</strong>: everything for one tenant, one account, one chat channel;</li>
+    <li><strong>load spreads evenly</strong>: no shard key with a few giant values, and no monotonically increasing key under range partitioning.</li>
+  </ul>
+  <p>Secondary indexes in a sharded database come in two forms. A <strong>local index</strong> lives on each shard and covers only that shard's data, so a query by the indexed column must ask every shard. A <strong>global index</strong> is itself partitioned by the indexed value, so the query goes to one index shard, but every write may now update a different shard and the index is usually updated asynchronously (DynamoDB's global secondary indexes are eventually consistent).</p>
+
+  <h3 id="hot-shards">Skew and hot keys</h3>
+  <p>Hashing evens out <em>keys</em>, not <em>load</em>. If one key receives a large share of the traffic, its shard carries it, whatever the partitioning scheme. Skew comes from popularity (a celebrity account, a viral post, one giant tenant) and from time (all of today's writes going to today's range).</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧩</span><h4>Shard Lab: hash, range and hot keys</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-shards"></div>
+  </div>
+  <p id="shards-notes">The default is the hard case: Zipf-skewed keys with hash partitioning. The hottest key alone receives 8.3% of all requests, and the busiest of 8 shards carries 24.0%, 1.9 times an even share (it holds the hottest key plus some other popular ones). Move to 32 shards: the busiest shard still carries 10.2%, now 3.3 times an even share, so adding shards makes the imbalance worse. Raise <b>copies per key</b> to 4 and the busiest shard falls to 14.3% (1.1×): salting is what fixes a hot key. Then choose <b>time-ordered writes</b>: with range partitioning, 100% of new writes land on the last shard, whatever the shard count; with hash partitioning they spread out, but a scan of a 1% key range now touches every shard instead of one or two.</p>
+  <p>Managed key-value stores make the limit concrete: a DynamoDB partition serves at most 3,000 read units and 1,000 write units per second, however many partitions the table has, so a single hot key is capped at that rate. The defences are the ones from Chapter 2, applied to storage: cache hot reads in front of the database, salt hot keys across several copies, and for write-heavy counters, accumulate increments in memory or in several sub-counters and combine them on read.</p>
+
+  <h3 id="resharding">Resharding</h3>
+  <p>Data grows, so shards must eventually be added. Moving data between machines while serving traffic is the hardest operation in a sharded system, and the partitioning scheme decides how much must move:</p>
+  <ul>
+    <li><strong>Hash mod N</strong> moves almost everything (Chapter 2). Never use it for data.</li>
+    <li><strong>A fixed number of partitions, many more than nodes.</strong> Create, say, 16,384 hash slots up front (Redis Cluster's number) and assign slots to nodes. Adding a node moves whole slots, about \( 1/(N+1) \) of them, and nothing is rehashed. The catch is choosing the count: it caps the number of nodes and sets the size of each partition.</li>
+    <li><strong>Dynamic range splitting.</strong> Bigtable, HBase, CockroachDB and Spanner split a range in two when it grows too large or too busy, and move ranges between nodes automatically. This adapts to the data, at the cost of more complex metadata.</li>
+    <li><strong>Consistent hashing with virtual nodes</strong> (Cassandra, Dynamo): a new node takes over token ranges from existing nodes and streams their data.</li>
+  </ul>
+  <div class="worked"><div class="w-head">Adding nodes to a cluster with fixed slots</div><div class="w-body">
+    <p>A Redis Cluster has 16,384 hash slots spread over 8 primary nodes. Load is growing, and 2 nodes are added.</p>
+    <ol class="w-steps">
+      <li><strong>Before:</strong> \( 16{,}384 / 8 = 2{,}048 \) slots per node.</li>
+      <li><strong>After:</strong> \( 16{,}384 / 10 \approx 1{,}638 \) slots per node, so each of the 8 old nodes gives up about 410 slots.</li>
+      <li><strong>Data moved:</strong> \( 2 \times 1{,}638 = 3{,}277 \) slots, 20% of the data, which is exactly the share the new nodes should own. Each slot is migrated key by key while clients are redirected (<code>ASK</code> and <code>MOVED</code> replies) to wherever the key currently lives.</li>
+    </ol>
+    <div class="answer">20% of the data moves, the minimum possible. With hash mod N from 8 to 10 nodes, a key stays only if \( h \bmod 8 = h \bmod 10 \), which holds for 8 of every 40 residues, so 80% would move.</div>
+  </div></div>
+  <p>Resharding a relational database by hand follows a standard sequence, which tools such as Vitess (for MySQL) and Citus (for PostgreSQL) automate: create the new shards; copy existing data in the background while capturing ongoing changes (change data capture from the log); keep the copies in sync until they converge; verify; switch reads, then writes, to the new layout; and finally clean up. Each step must be reversible, because something will go wrong.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD3.4</span>
+    <ol>
+      <li>An orders table is sharded by <code>order_id</code> (hash). The most common query is "a customer's last 20 orders". What does that query cost with 32 shards, and what shard key would you choose instead? What new problem might that key cause?</li>
+      <li>An IoT platform stores readings keyed by <code>(timestamp, sensor_id)</code> in a range-partitioned store. Writes are slow and one node is always at 100% CPU. Explain, and redesign the key.</li>
+      <li>A social network shards follower lists by user id. One account has 100 million followers. Which operations become a problem, and how would you handle that account?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A customer's orders are spread over all shards, so the query is a scatter-gather to 32 shards, each returning its latest 20 and the router merging them: 32 times the work, and the request's latency is the slowest of 32 (Chapter 1's fan-out). Shard by <code>customer_id</code> instead: one shard per query. The new risk is skew from very large customers (a B2B buyer with millions of orders); handle them by sub-partitioning large customers or keeping their history in a separate store.</p>
+      <p><b>2.</b> The key starts with the timestamp, so every new reading falls in the latest range: one shard takes all writes (a hot tail) and keeps splitting. Lead with the sensor: <code>(sensor_id, timestamp)</code> spreads writes across sensors and keeps each sensor's readings together for time-range queries per sensor. If sensors themselves are skewed, add a time bucket: <code>((sensor_id, day), timestamp)</code>.</p>
+      <p><b>3.</b> Reading or paginating the follower list is fine (it is one large partition), but fan-out on write when the account posts, counting followers, and any rebalancing of that partition are expensive, and its shard is hot. Store very large lists in chunks across several partitions (<code>user_id#chunk</code>), keep the follower count as a separate counter, and handle posts from such accounts by fan-out on read instead of on write (Chapter 5's news feed).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Sharding">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why are auto-increment ids a poor key for a range-partitioned table under heavy inserts?</div>
+      <div class="q-opts"><button class="q-opt">They are too large</button><button class="q-opt">Every new row falls into the last range, so one shard takes all the writes</button><button class="q-opt">They cannot be indexed</button><button class="q-opt">They collide across shards</button></div>
+      <div class="q-explain"><b>A hot tail.</b> Hashing, or leading with a high-cardinality key, spreads the inserts.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why does Redis Cluster use 16,384 fixed hash slots instead of hashing directly to nodes?</div>
+      <div class="q-opts"><button class="q-opt">To make keys shorter</button><button class="q-opt">Because 16,384 is the maximum number of nodes in any cluster</button><button class="q-opt">To store more keys per node</button><button class="q-opt">Adding a node moves whole slots, about 1/(N + 1) of the data, without rehashing every key</button></div>
+      <div class="q-explain"><b>Fixed partitions, movable ownership.</b> The same idea as Kafka partitions or Couchbase vBuckets.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A single key receives 8% of all traffic. What happens to its shard's relative load as you add more shards?</div>
+      <div class="q-opts"><button class="q-opt">It falls in proportion to the number of shards</button><button class="q-opt">It stays the same relative to the average</button><button class="q-opt">It gets worse relative to the average, because the even share shrinks while the hot key's 8% does not</button><button class="q-opt">The key is split automatically</button></div>
+      <div class="q-explain"><b>Sharding cannot split a key.</b> Caching and salting can.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>An index has 200 million entries and 300 entries per page. How many levels does it have, and how many pages are on the level just above the leaves?</li>
+      <li><span class="lvl e">warm-up</span>N = 3 replicas, W = 1, R = 1, and each non-acknowledging replica applies a write within an exponentially distributed lag with a mean of 100 ms. What is the probability that a read issued right after the acknowledgement returns the old value? 100 ms later? (Check your answer in the Replication Lab.)</li>
+      <li><span class="lvl m">core</span>A PostgreSQL primary handles 4,000 writes/s and 40,000 reads/s and is at 85% CPU. Propose three steps, in order of effort, to give it headroom for 3× growth, and say when sharding becomes unavoidable.</li>
+      <li><span class="lvl m">core</span>A comments table has columns <code>(id, article_id, user_id, created_at, body)</code>. The queries are: the latest 20 comments of an article (very frequent), a user's comments (occasional), and deleting all of a user's comments on request. Choose indexes for a single PostgreSQL database, and then a shard key if the table must be sharded.</li>
+      <li><span class="lvl m">core</span>A Cassandra cluster with replication factor 3 runs reads and writes at <code>QUORUM</code>. One of the three replicas of a partition is down for maintenance. Can the partition still be read and written? What if a second replica fails? What is the trade-off of switching to <code>ONE</code> during the incident?</li>
+      <li><span class="lvl h">challenge</span>Design the storage for the comments service of Chapter 1 at ten times the scale: 100 million DAU, about 1.1 PB of replicated data after five years. Choose the database, data model, shard key, replication setup and consistency levels; explain how a user sees their own comment immediately, how the hottest article is served, how old comments are archived, and how you would add capacity.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Leaves: \( 2 \times 10^8 / 300 \approx 666{,}667 \). Next level: \( \approx 2{,}222 \); then 8; then the root. Four levels; 2,222 pages above the leaves.</p>
+      <p><b>2.</b> Only one replica (randomly placed) has the write; the read picks one of three at random: \( 2/3 \approx 66.7\% \) stale right after. After 100 ms each of the other two replicas has applied it with probability \( 1 - e^{-1} \approx 0.632 \), so a read is stale only if it picks a replica that has not: \( 2/3 \times e^{-1} \approx 24.5\% \).</p>
+      <p><b>3.</b> (1) Find and fix the expensive queries (<code>pg_stat_statements</code>, missing indexes, N+1 query patterns from JPA) and add a cache for hot reads (Chapter 2): often the biggest win. (2) Move reads to replicas with read-your-writes routing, and scale the primary up to a larger machine; archive cold data. (3) Split off independent parts of the schema into their own databases (functional partitioning). Sharding becomes unavoidable when the write rate or the working set no longer fits the largest practical primary, or when one table outgrows one machine's storage, and those limits are usually far away for the reads.</p>
+      <p><b>4.</b> Single database: <code>(article_id, created_at DESC)</code> for the article page, perhaps including the columns it displays; <code>(user_id, created_at)</code> for a user's comments and for deletion by user. Sharded: shard by <code>article_id</code>, since the hot query becomes a single-shard range read; a user's comments then need a global index (or a separate <code>comments_by_user</code> table maintained asynchronously) to avoid scattering to every shard. Deletion by user uses that index to find each comment and deletes it on its article's shard.</p>
+      <p><b>5.</b> With one replica down, QUORUM (2 of 3) still succeeds for both reads and writes. With two down, QUORUM fails; the partition is unavailable for QUORUM reads and writes. Switching to <code>ONE</code> keeps it available but gives up the overlap guarantee: reads may miss recent writes, and when the replicas come back, last-write-wins reconciles conflicting writes and may drop some. Whether that is acceptable is a product decision for that data.</p>
+      <p><b>6.</b> One sound design. <em>Store:</em> a wide-column database (Cassandra or ScyllaDB), since the workload is append-heavy, read by article and recency, and needs multi-node scale; PostgreSQL with Citus is a reasonable alternative for teams that want SQL. <em>Model:</em> <code>comments_by_article ((article_id, bucket), comment_id DESC)</code> with a time-ordered <code>comment_id</code> and a monthly bucket, so even old, busy articles have bounded partitions; <code>comments_by_user ((user_id), comment_id)</code> for profile pages and deletion, written in the same logged batch. <em>Replication:</em> RF 3 per data centre, <code>LOCAL_QUORUM</code> for writes and for the author's own reads; <code>LOCAL_ONE</code> plus cache for anonymous reads, accepting a short staleness. <em>Read-your-writes:</em> the client shows its own comment immediately, and the author's reads use <code>LOCAL_QUORUM</code> for a few seconds after a write. <em>Hottest article:</em> served from the CDN and a near cache (Chapter 2); the database sees roughly one read per article per instance per second. <em>Archiving:</em> buckets older than a year move to cheaper storage (object storage in Parquet, E7) and are read through a slower path. <em>Capacity:</em> add nodes; virtual-node ranges stream to them in the background, with streaming throughput limited to protect live traffic.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Designing Data-Intensive Applications</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Chapters 3 (storage engines), 5 (replication), 6 (partitioning) and 7 (transactions) are the definitive treatment of this chapter's topics.</span></li>
+    <li><span class="rl-title">Database Internals</span><span class="rl-meta">Petrov · O'Reilly, 2019</span><span class="rl-why">B-trees, LSM-trees and their variants in depth, then the distributed-systems half of databases.</span></li>
+    <li><span class="rl-title">The Log-Structured Merge-Tree (LSM-Tree)</span><span class="rl-meta">O'Neil, Cheng, Gawlick &amp; O'Neil · Acta Informatica, 1996</span><span class="rl-why">The original design and its cost analysis.</span></li>
+    <li><span class="rl-title">Bigtable: A Distributed Storage System for Structured Data</span><span class="rl-meta">Chang et al. · OSDI, 2006</span><span class="rl-why">SSTables, memtables, compaction and range partitioning into tablets: the template for HBase and many others.</span></li>
+    <li><span class="rl-title">Dynamo: Amazon's Highly Available Key-value Store</span><span class="rl-meta">DeCandia et al. · SOSP, 2007</span><span class="rl-why">Leaderless replication, quorums, sloppy quorums, hinted handoff and vector clocks.</span></li>
+    <li><span class="rl-title">Use The Index, Luke</span><span class="rl-meta">Winand · online book (use-the-index-luke.com)</span><span class="rl-why">SQL indexing for developers, with examples across PostgreSQL, MySQL, Oracle and SQL Server.</span></li>
+    <li><span class="rl-title">A Critique of ANSI SQL Isolation Levels</span><span class="rl-meta">Berenson et al. · SIGMOD, 1995</span><span class="rl-why">Why the standard's isolation levels are ambiguous, and the definition of snapshot isolation.</span></li>
+    <li><span class="rl-title">How Discord Stores Trillions of Messages</span><span class="rl-meta">Discord engineering blog, 2023</span><span class="rl-why">A real wide-column data model with time buckets, hot partitions, and a migration between databases.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Lay out, copy, split, and know what each costs.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="B-tree">Sorted fixed-size pages (8 KB PostgreSQL, 16 KB InnoDB), updated in place, WAL for crash safety. Depth ≈ log_b n: 3–4 levels for billions of rows.</div>
+    <div class="flash" data-front="LSM-tree">Log + memtable → sorted immutable SSTables → background compaction. Sequential writes; Bloom filters skip files on reads.</div>
+    <div class="flash" data-front="Amplification">Write (bytes written per byte), read (files consulted per read), space (disk per live byte). B-tree and LSM trade them differently.</div>
+    <div class="flash" data-front="Composite index">Sorted by the first column, then the next. Equality columns first, then range or sort. Leftmost prefix only.</div>
+    <div class="flash" data-front="Covering index">Contains every column the query needs: index-only scan, no table lookup.</div>
+    <div class="flash" data-front="Default database">PostgreSQL until a specific requirement rules it out; specialized stores for specific needs.</div>
+    <div class="flash" data-front="Isolation levels">Read committed (PostgreSQL default), snapshot / repeatable read (InnoDB default), serializable. Weaker levels allow lost updates and write skew.</div>
+    <div class="flash" data-front="Lost update fixes">Atomic UPDATE, SELECT … FOR UPDATE, or optimistic @Version with retry.</div>
+    <div class="flash" data-front="Async vs sync replication">Async: fast, may lose acknowledged writes on failover. Sync (or semi-sync): durable, slower, a slow follower slows writes.</div>
+    <div class="flash" data-front="Lag anomalies">Read-your-writes, monotonic reads, consistent prefix. Fixes: read from leader after writes, sticky replicas, keep related writes in one partition.</div>
+    <div class="flash" data-front="Quorums">R + W &gt; N ⇒ read and write sets overlap. Tolerates N − W failed replicas for writes, N − R for reads.</div>
+    <div class="flash" data-front="Hash vs range partitioning">Hash: even load, scatter-gather for ranges. Range: efficient scans, hot tails with sequential keys.</div>
+    <div class="flash" data-front="Shard key">Most frequent queries and atomic transactions within one shard; even load; hard to change later.</div>
+    <div class="flash" data-front="Resharding">Fixed slots (Redis Cluster 16,384), dynamic range splits (Bigtable, CockroachDB), or consistent hashing. Never hash mod N.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Run <code>IndexDemo</code> with an index on <code>(created_at, customer_id)</code> instead, and explain the plan you get.</li>
+      <li>Run <code>EXPLAIN (ANALYZE, BUFFERS)</code> on the three slowest queries of a PostgreSQL database you know, and find one index that would help and one that is unused (<code>pg_stat_user_indexes</code>).</li>
+      <li>In the Replication Lab, find the smallest W and R for N = 5 that make stale reads impossible while letting two replicas be down for reads.</li>
+      <li>Write down the shard key you would choose for each of the main tables of a system you work on, and the query that would become a scatter-gather.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-sd-03.js"></script>
+</body>
+</html>

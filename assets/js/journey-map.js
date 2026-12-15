@@ -48,9 +48,9 @@
   function build(host) {
     var PH = OG.PHASES, prog = OG.store.get(OG.keys.progress, {}), totals = OG.store.get(OG.keys.totals, {}), last = OG.store.get(OG.keys.last, null);
     var pct = {}; PH.forEach(function (p) { pct[p.id] = p.ready ? OG.phasePercent(p, prog, totals) : 0; });
-    var core = PH.filter(function (p) { return !p.elective; }).map(function (p) { return p.id; });
+    var core = PH.filter(function (p) { return !p.elective && !p.guide; }).map(function (p) { return p.id; });
     var here = core.filter(function (id) { return pct[id] < 100; })[0];
-    if (last && PH[last.phase] && pct[last.phase] < 100) here = last.phase;
+    if (last && PH[last.phase] && !PH[last.phase].guide && pct[last.phase] < 100) here = last.phase;
     var r = rng(1729);
 
     var svg = mk("svg", { viewBox: "0 0 " + W + " " + H, class: "jm-svg", role: "img", "aria-label": "Illustrated map of the course: a road through fourteen phases to the capstones at Mount Doom, and a harbor road through the electives" });

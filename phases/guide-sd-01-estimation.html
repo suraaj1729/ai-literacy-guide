@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>System Design 1 · Requirements and Estimation — The One Guide</title>
+<meta name="description" content="System design starts with numbers: functional and non-functional requirements, SLIs, SLOs and error budgets, percentiles, back-of-the-envelope estimates of traffic, storage, bandwidth and servers, Little's law, utilization and queueing, tail latency under fan-out, hedged requests, and availability arithmetic.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="22">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">System Design · Chapter 1 · The One Guide Library</span>
+      <h1>Requirements <span class="accent">and Estimation</span></h1>
+      <p class="lede">Every system design starts before the first box is drawn. Someone has to say what the system must do, how fast, how reliably, and for how many people, and then turn those words into numbers: requests per second at the peak, terabytes after five years, servers, gigabits. This chapter is about that translation. It covers <strong>requirements and service-level objectives</strong>, <strong>back-of-the-envelope estimation</strong>, <strong>the queueing laws that connect throughput, latency and utilization</strong>, and <strong>availability arithmetic</strong>. None of it needs more than multiplication, and all of it will keep you from designing for the wrong problem.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~2.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Assumes: <b>you have built a backend service</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">SD1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Separate functional from non-functional requirements, and write SLIs and SLOs that can actually be measured</li>
+      <li>Explain why percentiles, not averages, describe latency, and compute and spend an error budget</li>
+      <li>Estimate requests per second, storage, bandwidth and server counts from a handful of assumptions, and check the result for sanity</li>
+      <li>Use Little's law to size thread and connection pools, and predict how latency grows with utilization</li>
+      <li>Explain how fan-out turns a rare slow call into a common slow request, and how hedged requests fix it</li>
+      <li>Compute the availability of components in series and in parallel, and recognize when the formulas lie</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="requirements">
+  <div class="section-head">
+    <span class="section-num">SD1.1</span>
+    <div><h2>Requirements, SLIs and SLOs</h2><p>Deciding what "fast enough" and "reliable enough" mean before building anything.</p></div>
+  </div>
+
+  <p class="lead-p">A design is good or bad only relative to its requirements. A design that serves a million requests per second and survives the loss of a region is a poor one if the business needed a hundred requests per second and could tolerate an hour of downtime a month: it will cost ten times more to build and run than necessary. The first job of a designer is to pin the requirements down, and to write the important ones as numbers.</p>
+
+  <h3 id="functional">Functional and non-functional requirements</h3>
+  <p><strong>Functional requirements</strong> say what the system does: the operations, their inputs and outputs, and the rules they follow. <strong>Non-functional requirements</strong> say how well it does them. They are the ones that shape the architecture, because the same functions can be served by a single Spring Boot application with a PostgreSQL database, or by a fleet of services spread across three regions, depending on these numbers.</p>
+  <p>We will use one running example throughout the chapter: a <strong>comments service</strong> for a news site. Its requirements, as they might come out of a first conversation with the product team:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Kind</th><th>Requirement</th><th>Why it matters for the design</th></tr></thead>
+    <tbody>
+      <tr><td>Functional</td><td>Post a comment on an article; list an article's comments, newest first, 20 per page; delete your own comment</td><td>Defines the API and the data model</td></tr>
+      <tr><td>Scale</td><td>10 million daily active users; each posts 2 comments and loads about 100 comment pages a day</td><td>Sets request rates and the read:write ratio (50:1 here)</td></tr>
+      <tr><td>Latency</td><td>99% of page loads complete within 200 ms, measured at the load balancer</td><td>Rules out slow paths on reads; suggests caching</td></tr>
+      <tr><td>Availability</td><td>99.9% of requests succeed, over 30 days</td><td>About 43 minutes of full outage a month: one region with redundancy is enough</td></tr>
+      <tr><td>Consistency</td><td>Authors see their own comment immediately; others may see it a few seconds later</td><td>Permits asynchronous replication and caching, with read-your-writes for the author</td></tr>
+      <tr><td>Durability</td><td>An acknowledged comment is never lost</td><td>Writes must reach replicated storage before the response</td></tr>
+      <tr><td>Retention, compliance</td><td>Keep comments for 5 years; delete a user's comments on request</td><td>Drives storage size and requires deletion by user</td></tr>
+    </tbody>
+  </table></div>
+  <p>Notice what the non-functional rows do. "Fast" became "99% within 200 ms, measured at the load balancer". "Reliable" became "99.9% of requests over 30 days". Each one can now be checked against a dashboard, and each one has a cost that can be weighed against the business's need. A requirement that cannot be measured, such as "the system should be highly available", cannot be designed for either.</p>
+  <p>Two habits help in a design discussion. First, <strong>ask about the shape of the load</strong>, not just its size: the read:write ratio, the peak hour, whether a few keys get most of the traffic (one breaking-news article will), and how big a request and a response are. Second, <strong>ask what may be weakened</strong>: can reads be a few seconds stale, can a feature be switched off under load, can writes be queued? Every "yes" removes a constraint and makes the system cheaper.</p>
+
+  <h3 id="slo">SLIs, SLOs and SLAs</h3>
+  <p>The vocabulary below comes from Google's Site Reliability Engineering practice and is now standard across the industry.</p>
+  <div class="defn"><span class="defn-term">SLI, SLO and SLA</span><p>A <strong>service-level indicator (SLI)</strong> is a measured quantity that reflects what users experience, usually written as the ratio of good events to all events: "the share of requests that return a non-5xx response within 200 ms". A <strong>service-level objective (SLO)</strong> is a target for an SLI over a time window: "99% over a rolling 30 days". A <strong>service-level agreement (SLA)</strong> is a contract with customers that states the consequences, usually service credits, of missing a target. SLAs are set looser than the internal SLOs, so that the team reacts long before the contract is breached.</p></div>
+  <p>Good SLIs are measured as close to the user as is practical (at the load balancer or in the client, not inside the service, where a request that never arrived is invisible), cover the operations users care about, and are few. A typical service has two or three: availability of its main operations, latency of its main read path, and sometimes freshness (how old the data a user sees may be) or correctness.</p>
+
+  <h3 id="percentiles">Percentiles, not averages</h3>
+  <p>Latency is a distribution, not a number, and it is almost always skewed: most requests are fast and a few are very slow, because of garbage-collection pauses, cache misses, lock contention, retries or a slow disk. The average mixes the two groups and describes neither. <strong>Percentiles</strong> describe the distribution directly: the 99th percentile (<strong>p99</strong>) is the latency that 99% of requests beat. The <strong>median</strong> (p50) is the typical experience; p99 and p99.9 are the <strong>tail</strong>.</p>
+
+  <div class="worked"><div class="w-head">One hundred requests</div><div class="w-body">
+    <p>A service handles 100 requests: 95 take 20 ms, 4 take 100 ms, and 1 takes 2,000 ms.</p>
+    <ol class="w-steps">
+      <li><strong>Mean:</strong> \( (95 \times 20 + 4 \times 100 + 1 \times 2000) / 100 = (1900 + 400 + 2000)/100 = 43 \text{ ms} \).</li>
+      <li><strong>Percentiles</strong> (nearest rank: sort the values and take the \( \lceil q \cdot n \rceil \)-th): p50 is the 50th value, 20 ms; p95 is the 95th, still 20 ms; p99 is the 99th, 100 ms; the maximum is 2,000 ms.</li>
+      <li><strong>Which describes the users?</strong> No request took 43 ms. The mean is pulled up by a single outlier yet still hides how bad that outlier was.</li>
+    </ol>
+    <div class="answer">p50 = 20 ms, p99 = 100 ms, max = 2,000 ms, mean = 43 ms. Report percentiles. And remember that the tail matters more than it seems: a page that makes 20 requests will hit the 1-in-100 slow request on about \( 1 - 0.99^{20} \approx 18\% \) of page loads (Section SD1.3).</div>
+  </div></div>
+
+  <p>Three practical rules follow:</p>
+  <ul>
+    <li><strong>Percentiles cannot be averaged.</strong> The mean of ten servers' p99s is not the fleet's p99. Record latencies into <strong>histograms</strong> (Prometheus histograms, HdrHistogram, the histograms in Micrometer) that can be merged, and compute percentiles from the merged histogram.</li>
+    <li><strong>Watch for coordinated omission.</strong> A load generator that waits for each response before sending the next request sends fewer requests exactly when the server stalls, so the stall is under-sampled and the tail looks better than it is. Gil Tene's HdrHistogram and wrk2 correct for this by measuring from when a request <em>should</em> have been sent.</li>
+    <li><strong>Choose the percentile to match the volume.</strong> p99.9 over 1,000 requests is one data point. Pick percentiles for which the window contains at least hundreds of slow samples.</li>
+  </ul>
+
+  <h3 id="error-budget">Error budgets</h3>
+  <p>An SLO of 99.9% is also a statement that 0.1% of requests may fail. That allowance is the <strong>error budget</strong>, and it turns reliability from an argument into a shared quantity. While budget remains, the team may ship features, run experiments and take risks. When it is spent, the agreed policy applies, typically: freeze risky releases and work on reliability until the window recovers. A 100% SLO is never the right target: users cannot tell 99.999% from 100% when their own Wi-Fi fails more often than that, and each extra nine multiplies the cost.</p>
+
+  <div class="eq"><span class="eq-label">Error budget</span>
+    $$\text{budget} = (1 - \text{SLO}) \times \text{events in the window} \qquad\qquad \text{allowed downtime} = (1 - \text{SLO}) \times \text{window length}$$
+    <dl class="eq-legend">
+      <dt>SLO</dt><dd>the target share of good events, such as 0.999</dd>
+      <dt>events</dt><dd>requests (for a request-based SLO) in the window, such as 30 days</dd>
+    </dl>
+    <p class="eq-plain">The request-based form is the one to use for alerting and policy; the time-based form is a convenient way to say how much a given target allows.</p>
+  </div>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Availability</th><th>Downtime per year</th><th>per 30 days</th><th>per day</th></tr></thead>
+    <tbody>
+      <tr><td>99% ("two nines")</td><td>3.65 days</td><td>7.2 hours</td><td>14.4 minutes</td></tr>
+      <tr><td>99.5%</td><td>1.83 days</td><td>3.6 hours</td><td>7.2 minutes</td></tr>
+      <tr><td>99.9% ("three nines")</td><td>8.76 hours</td><td>43.2 minutes</td><td>1.44 minutes</td></tr>
+      <tr><td>99.95%</td><td>4.38 hours</td><td>21.6 minutes</td><td>43.2 seconds</td></tr>
+      <tr><td>99.99% ("four nines")</td><td>52.6 minutes</td><td>4.32 minutes</td><td>8.64 seconds</td></tr>
+      <tr><td>99.999% ("five nines")</td><td>5.26 minutes</td><td>25.9 seconds</td><td>0.86 seconds</td></tr>
+    </tbody>
+  </table></div>
+  <p>Read the last two rows against how incidents actually unfold: an alert fires, someone is paged, opens a laptop and finds the dashboard. That takes minutes. A four-nines service therefore cannot rely on humans to repair anything; failures must be detected and routed around automatically, and deployments must be gradual enough that a bad release touches a small share of traffic before it is rolled back.</p>
+
+  <div class="worked"><div class="w-head">Spending an error budget</div><div class="w-body">
+    <p>The comments service has an SLO of 99.9% successful requests over 30 days and serves 300 million requests in that window. On day 12, a bad deployment makes half of all requests fail for 20 minutes before it is rolled back.</p>
+    <ol class="w-steps">
+      <li><strong>Budget:</strong> \( 0.001 \times 3 \times 10^8 = 300{,}000 \) failed requests per 30 days.</li>
+      <li><strong>Traffic during the incident:</strong> the average rate is \( 3 \times 10^8 / (30 \times 86{,}400 \text{ s}) \approx 116 \) requests/s, so 20 minutes carry \( 1{,}200 \times 116 \approx 139{,}000 \) requests.</li>
+      <li><strong>Failures:</strong> half of them, about 69,400.</li>
+      <li><strong>Share of the budget:</strong> \( 69{,}400 / 300{,}000 \approx 23\% \). Equivalently, 20 minutes at 50% errors is 10 minutes of full outage, out of 43.2.</li>
+    </ol>
+    <div class="answer">One incident used 23% of the month's budget. The useful follow-ups are about the 20 minutes: a canary deployment that sends 5% of traffic to the new version first would have cut the failures twentyfold, and automatic rollback on an error-rate alert would have shortened them.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD1.1</span>
+    <ol>
+      <li>Rewrite these as measurable SLOs, choosing sensible numbers: (a) "search should be fast", (b) "the checkout must always work", (c) "the recommendations should be up to date".</li>
+      <li>A service's latencies over one minute are 10 ms (×970 requests), 50 ms (×20), 400 ms (×9) and 3 s (×1). Compute the mean, p50, p99 and p99.9.</li>
+      <li>An API has an SLO of 99.95% of requests succeeding over 30 days and serves 2,000 requests/s on average. How many failed requests does the budget allow? How long could a total outage last before the budget is gone?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> One reasonable set. (a) "99% of search requests return within 300 ms, measured at the load balancer, over 28 days." (b) "99.95% of checkout attempts complete without a server error, over 30 days", plus a latency SLO for the payment step. "Always" is not a target. (c) "99% of recommendation responses are based on a model and features less than 24 hours old" (a freshness SLI).</p>
+      <p><b>2.</b> Total 1,000 requests. Mean \( = (970 \times 10 + 20 \times 50 + 9 \times 400 + 1 \times 3000)/1000 = (9700 + 1000 + 3600 + 3000)/1000 = 17.3 \) ms. Sorted: values 1–970 are 10 ms, 971–990 are 50 ms, 991–999 are 400 ms, 1,000 is 3 s. p50 is the 500th: 10 ms. p99 is the 990th: 50 ms. p99.9 is the 999th: 400 ms.</p>
+      <p><b>3.</b> Requests in 30 days: \( 2000 \times 2{,}592{,}000 \approx 5.18 \times 10^9 \). Budget \( 0.0005 \times 5.18 \times 10^9 \approx 2.6 \) million failed requests. A full outage spends it in \( 0.0005 \times 43{,}200 \text{ min} = 21.6 \) minutes.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Requirements">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which of these is a well-formed SLO?</div>
+      <div class="q-opts"><button class="q-opt">The service is highly available</button><button class="q-opt">Average latency is low</button><button class="q-opt">99% of GET /comments requests complete within 200 ms, measured at the load balancer, over 30 days</button><button class="q-opt">The service never loses data</button></div>
+      <div class="q-explain"><b>Measurable, with a target and a window.</b> The others cannot be checked against a dashboard, and "never" is not a target.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Ten servers each report their own p99. How do you get the p99 of the whole fleet?</div>
+      <div class="q-opts"><button class="q-opt">Average the ten p99 values</button><button class="q-opt">Merge the servers' latency histograms and compute the percentile from the merged histogram</button><button class="q-opt">Take the largest of the ten values</button><button class="q-opt">Take the median of the ten values</button></div>
+      <div class="q-explain"><b>Percentiles do not compose.</b> Only the underlying distributions can be combined; that is why services export histograms rather than precomputed percentiles.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">An SLO of 99.9% over 30 days allows about how much total downtime?</div>
+      <div class="q-opts"><button class="q-opt">4.3 minutes</button><button class="q-opt">7.2 hours</button><button class="q-opt">8.8 hours</button><button class="q-opt">43 minutes</button></div>
+      <div class="q-explain"><b>0.1% of 43,200 minutes = 43.2 minutes.</b> 8.76 hours is the yearly figure; 4.3 minutes is four nines over 30 days.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="estimation">
+  <div class="section-head">
+    <span class="section-num">SD1.2</span>
+    <div><h2>Back-of-the-Envelope Estimation</h2><p>From users to requests per second, bytes, bandwidth and servers, in a few lines of arithmetic.</p></div>
+  </div>
+
+  <p class="lead-p">An estimate is not a prediction. Its job is to find the order of magnitude and the dominant term: is this a ten-server problem or a thousand-server problem, and is it bound by CPU, storage, network or one hot key? An estimate that is right within a factor of two is excellent; one that is right within a factor of ten is still useful, because most architectural decisions change at factors of ten.</p>
+
+  <h3 id="numbers">Numbers to carry in your head</h3>
+  <p>Time conversions come first, because every estimate turns "per day" into "per second":</p>
+  <ul>
+    <li>A day has 86,400 seconds; round it to \( 10^5 \) for mental arithmetic. So <strong>1 million requests a day is about 12 per second</strong>, and 1 billion a day is about 11,600 per second.</li>
+    <li>A 30-day month has about 2.6 million seconds; a year about \( 3.15 \times 10^7 \), close to \( \pi \times 10^7 \).</li>
+    <li>Powers of two: \( 2^{10} \approx 10^3 \), \( 2^{20} \approx 10^6 \), \( 2^{30} \approx 10^9 \), \( 2^{40} \approx 10^{12} \). A 10 Gbit/s network link moves about 1.25 GB/s.</li>
+  </ul>
+  <p>Then the cost of the basic operations. The table follows the tradition of Jeff Dean's "latency numbers every programmer should know", with values rounded for current server hardware. Treat them as orders of magnitude, not specifications: they vary by a factor of two or more between machines, and you should measure your own.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Operation</th><th>Approximate time</th><th>Compared with a memory reference</th></tr></thead>
+    <tbody>
+      <tr><td>L1 cache reference</td><td>1 ns</td><td>1/100</td></tr>
+      <tr><td>Main memory reference</td><td>100 ns</td><td>1</td></tr>
+      <tr><td>Compress 1 KB with a fast codec (LZ4, Snappy)</td><td>1–2 µs</td><td>10–20×</td></tr>
+      <tr><td>Read 1 MB sequentially from memory</td><td>~50 µs</td><td>500×</td></tr>
+      <tr><td>Random 4 KB read from an NVMe SSD</td><td>~100 µs</td><td>1,000×</td></tr>
+      <tr><td>Round trip within a data centre</td><td>0.1–0.5 ms</td><td>1,000–5,000×</td></tr>
+      <tr><td>Read 1 MB sequentially from an NVMe SSD</td><td>0.2–0.5 ms</td><td>2,000–5,000×</td></tr>
+      <tr><td>Disk seek on a hard drive</td><td>5–10 ms</td><td>50,000–100,000×</td></tr>
+      <tr><td>Read 1 MB sequentially from a hard drive</td><td>~5 ms</td><td>50,000×</td></tr>
+      <tr><td>Round trip New York ↔ London</td><td>~70 ms</td><td>700,000×</td></tr>
+    </tbody>
+  </table></div>
+  <p>Three lessons hide in the table. <strong>Memory is far faster than anything on the network or on disk</strong>, which is why caches work (Chapter 2). <strong>Sequential access beats random access</strong>, on SSDs and dramatically on hard drives, which is why log-structured storage engines and Kafka write sequentially (Chapter 3). And <strong>the speed of light is a hard floor</strong>: light in optical fibre covers about 200 km per millisecond, so every 100 km of distance adds about 1 ms to a round trip. No amount of engineering makes a synchronous call from Europe to the US take less than tens of milliseconds, which is why globally distributed systems are designed around local reads.</p>
+
+  <h3 id="capacity-model">From users to requests, bytes and servers</h3>
+  <p>Most estimates follow the same chain. Start from users and their actions, derive request rates, then storage and bandwidth, and finally the number of machines.</p>
+  <div class="eq"><span class="eq-label">The estimation chain</span>
+    $$\text{QPS}_{\text{avg}} = \frac{\text{DAU} \times \text{actions per user per day}}{86{,}400} \qquad \text{QPS}_{\text{peak}} = \text{QPS}_{\text{avg}} \times \text{peak factor}$$
+    $$\text{storage} = \text{writes per day} \times \text{bytes per write} \times \text{days retained} \times \text{replication factor}$$
+    $$\text{servers} = \left\lceil \frac{\text{QPS}_{\text{peak}}}{\text{QPS per server} \times \text{target utilization}} \right\rceil + \text{spares}$$
+    <dl class="eq-legend">
+      <dt>DAU</dt><dd>daily active users</dd>
+      <dt>peak factor</dt><dd>the ratio of the busiest period's rate to the daily average, typically 2–3 for a service used in one region, higher with spiky events</dd>
+      <dt>target utilization</dt><dd>the share of a server's measured capacity you plan to use at peak, often 0.5–0.7 (Section SD1.3 explains why)</dd>
+    </dl>
+    <p class="eq-plain">Every quantity is an assumption to state out loud. The output is only as good as the inputs, and saying them makes it easy for someone to correct the one that is wrong.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Sizing the comments service</div><div class="w-body">
+    <p>Assumptions: 10 million DAU; 2 comments posted and about 100 comment reads per user per day (50 reads per write); traffic peaks at 3× the daily average; a stored comment with its metadata and index entries takes about 1 KB; a page of 20 comments returned to the client is about 10 KB; 5 years of retention; 3 replicas; one application server handles 2,000 requests/s (measured by a load test), and we plan for 60% utilization at peak.</p>
+    <ol class="w-steps">
+      <li><strong>Writes:</strong> \( 10^7 \times 2 / 86{,}400 \approx 231 \) per second on average.</li>
+      <li><strong>Reads:</strong> \( 231 \times 50 \approx 11{,}600 \) per second. Total average about 11,800/s; <strong>peak</strong> \( \times 3 \approx 35{,}400 \)/s.</li>
+      <li><strong>New data:</strong> \( 2 \times 10^7 \) comments × 1 KB = 20 GB a day.</li>
+      <li><strong>Stored:</strong> \( 20 \text{ GB} \times 365 \times 5 \approx 36.5 \text{ TB} \), times 3 replicas ≈ 110 TB.</li>
+      <li><strong>Egress at peak:</strong> \( 11{,}600 \times 3 \times 10 \text{ KB} \approx 348 \text{ MB/s} \approx 2.8 \text{ Gbit/s} \).</li>
+      <li><strong>Servers:</strong> \( 35{,}400 / (2{,}000 \times 0.6) = 29.5 \), so 30, plus one spare so that a failure or a rolling deployment does not push the rest over the target: <strong>31</strong>.</li>
+    </ol>
+    <div class="answer">About 35,000 requests/s at peak, 110 TB of replicated storage after five years, under 3 Gbit/s of egress, and about 31 application servers. The dominant facts are the 50:1 read ratio (cache the reads) and the 110 TB (one database server will not hold it: shard, or keep old comments in cheaper storage). Compute is the easy part.</div>
+  </div></div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>Capacity Estimator: from users to servers</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-capacity"></div>
+  </div>
+  <p id="capacity-notes">The defaults reproduce the worked example: 35.4 k requests/s at peak, 110 TB stored, 2.8 Gbit/s of peak egress and 31 servers. Now move one assumption at a time and watch which output changes by a factor of ten. Raising users to 100 million multiplies everything by ten. Raising the bytes per write to 100 KB (comments with images) leaves the server count alone but takes storage to 11 PB, where the note changes: storage, not compute, now drives the design. Raising the peak factor from 3 to 6 doubles the servers without changing the daily totals, which is why events with sudden peaks, such as a sports final or a product launch, need autoscaling or pre-provisioning. The chart shows why sizing for the average fails: the curve spends hours above its own mean.</p>
+
+  <h3 id="estimation-habits">Habits of a good estimate</h3>
+  <ul>
+    <li><strong>Round aggressively, and say so.</strong> 86,400 becomes \( 10^5 \); 2.6 becomes 3. Keep one or two significant figures. Precision you do not have is noise.</li>
+    <li><strong>Find the dominant term.</strong> In the example, storage and the read ratio matter; compute does not. Spend design effort where the big number is.</li>
+    <li><strong>Separate average from peak, and both from growth.</strong> State the peak factor and the growth horizon ("3× in two years") explicitly, and design for the next order of magnitude, not the tenth.</li>
+    <li><strong>Sanity-check against something known.</strong> A single PostgreSQL server on good hardware handles thousands to tens of thousands of simple queries per second; a single Kafka broker, hundreds of megabytes per second; a Redis node, around a hundred thousand simple operations per second. If your estimate needs a thousand database servers for a modest product, an assumption is probably wrong.</li>
+    <li><strong>Measure the per-server number.</strong> "QPS per server" depends entirely on the work per request. Get it from a load test of the real code path, not from a blog post.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Exercise SD1.2</span>
+    <ol>
+      <li>A photo-sharing app has 50 million DAU. Each user uploads 0.2 photos a day; each upload stores a 2 MB original and 200 KB of thumbnails. Each user views 50 photos a day, served as 200 KB thumbnails. Estimate the upload rate, the storage added per year (before replication) and the average egress.</li>
+      <li>Is one server that handles 15,000 requests/s enough for 1 billion requests a day with a peak factor of 3?</li>
+      <li>How long does it take to read 1 TB from a hard drive at 200 MB/s, from an NVMe SSD at 3 GB/s, and over a 10 Gbit/s network link?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Uploads: \( 5 \times 10^7 \times 0.2 = 10^7 \) a day, about 116/s. Storage: \( 10^7 \times 2.2 \text{ MB} = 22 \text{ TB} \) a day, about 8 PB a year before replication. Views: \( 2.5 \times 10^9 \) a day, about 29,000/s; egress \( 29{,}000 \times 200 \text{ KB} \approx 5.8 \text{ GB/s} \approx 46 \text{ Gbit/s} \) on average, more at peak. This is a storage and CDN problem; uploads are a trickle.</p>
+      <p><b>2.</b> Average \( 10^9 / 86{,}400 \approx 11{,}600 \)/s; peak about 34,700/s. One server cannot even handle the peak at 100% utilization. At 60% target utilization you need \( \lceil 34{,}700 / 9{,}000 \rceil = 4 \), plus a spare: 5.</p>
+      <p><b>3.</b> Hard drive: \( 10^{12} / (2 \times 10^8) = 5{,}000 \) s, about 83 minutes. NVMe: about 333 s, under 6 minutes. 10 Gbit/s link (1.25 GB/s): 800 s, about 13 minutes. Moving data across a network can be slower than reading it locally, which is the reason to move computation to the data.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Estimation">
+    <div class="q" data-answer="1">
+      <div class="q-text">Roughly how many requests per second is 1 million requests per day?</div>
+      <div class="q-opts"><button class="q-opt">1</button><button class="q-opt">12</button><button class="q-opt">120</button><button class="q-opt">1,000</button></div>
+      <div class="q-explain"><b>\( 10^6 / 86{,}400 \approx 11.6 \).</b> Divide by \( 10^5 \) and add a bit.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is a fleet sized for the peak rate, not the daily average?</div>
+      <div class="q-opts"><button class="q-opt">Because the system must meet its SLO during the busiest hour, when the rate may be several times the average</button><button class="q-opt">Because averages cannot be computed</button><button class="q-opt">Because cloud providers bill by the peak</button><button class="q-opt">Because writes are more expensive than reads</button></div>
+      <div class="q-explain"><b>Users arrive when they arrive.</b> A fleet sized for the average is overloaded for hours every day.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which of these takes the longest?</div>
+      <div class="q-opts"><button class="q-opt">A random 4 KB read from an NVMe SSD</button><button class="q-opt">A round trip within a data centre</button><button class="q-opt">Reading 1 MB sequentially from memory</button><button class="q-opt">A round trip between New York and London</button></div>
+      <div class="q-explain"><b>About 70 ms</b>, set by the speed of light in fibre. The others are all well under a millisecond.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="queues">
+  <div class="section-head">
+    <span class="section-num">SD1.3</span>
+    <div><h2>Latency, Throughput and Queues</h2><p>Little's law, the cost of high utilization, and why the tail dominates at scale.</p></div>
+  </div>
+
+  <p class="lead-p">Throughput (requests per second) and latency (seconds per request) are linked through the number of requests in flight, and every place where requests wait is a queue: the accept backlog, the thread pool, the connection pool, the database's lock manager, the disk. Two results from queueing theory explain most of what you will see in production, and a third explains why large systems have worse tails than small ones.</p>
+
+  <h3 id="littles-law">Little's law</h3>
+  <div class="eq"><span class="eq-label">Little's law</span>
+    $$L = \lambda W$$
+    <dl class="eq-legend">
+      <dt>\( L \)</dt><dd>the average number of requests in the system (in flight)</dd>
+      <dt>\( \lambda \)</dt><dd>the average arrival rate (requests per second), equal to the throughput in a stable system</dd>
+      <dt>\( W \)</dt><dd>the average time a request spends in the system (seconds)</dd>
+    </dl>
+    <p class="eq-plain">It holds for any stable system, whatever the distribution of arrivals or service times, and for any boundary you draw: a whole service, one thread pool, one database connection pool. John Little published the proof in 1961.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Sizing pools with Little's law</div><div class="w-body">
+    <p>A Spring MVC service receives 2,000 requests/s at peak. Each request takes 50 ms on average, of which 5 ms is spent holding a database connection.</p>
+    <ol class="w-steps">
+      <li><strong>Requests in flight:</strong> \( L = 2{,}000 \times 0.05 = 100 \). With one thread per request, the server needs at least 100 worker threads busy on average, and more to absorb bursts. Tomcat's default maximum of 200 threads is enough.</li>
+      <li><strong>Database connections in use:</strong> \( 2{,}000 \times 0.005 = 10 \) on average. HikariCP's default pool size of 10 would be fully busy on average and therefore queue constantly; set it to 20–30, and check that the database can accept that many connections from every instance combined.</li>
+      <li><strong>When the database slows down:</strong> if queries take 500 ms instead of 5 ms during an incident, the same traffic needs \( 2{,}000 \times 0.5 = 1{,}000 \) connections and the request time grows accordingly, so \( L \) for threads grows past 1,000 as well. Both pools are exhausted within a second, and requests that do not even touch the database start to fail.</li>
+    </ol>
+    <div class="answer">100 threads and about 10 connections in normal operation. The third step is the important one: Little's law says that when latency rises at constant throughput, concurrency rises with it, and every pool fills. That is why services need timeouts and bounded pools (bulkheads), the subject of Chapter 4 and of Phase 13's resilience section.</div>
+  </div></div>
+
+  <h3 id="utilization">Utilization and the hockey stick</h3>
+  <p>Why plan for 60% utilization instead of running servers at 95%? Because waiting time grows without bound as utilization approaches 1. The simplest queueing model, the <strong>M/M/1 queue</strong> (random, Poisson arrivals; exponentially distributed service times; one server), shows it in closed form.</p>
+  <div class="eq"><span class="eq-label">M/M/1 queue</span>
+    $$\rho = \frac{\lambda}{\mu} \qquad W = \frac{1}{\mu - \lambda} = \frac{S}{1 - \rho} \qquad P(T > t) = e^{-(\mu - \lambda) t} \;\Rightarrow\; t_{99} = W \ln 100 \approx 4.6\,W$$
+    <dl class="eq-legend">
+      <dt>\( \mu \)</dt><dd>service rate: how many requests per second the server completes when busy; \( S = 1/\mu \) is the service time</dd>
+      <dt>\( \rho \)</dt><dd>utilization: the share of time the server is busy</dd>
+      <dt>\( W \)</dt><dd>mean response time, waiting plus service</dd>
+      <dt>\( t_{99} \)</dt><dd>99th percentile response time; in M/M/1 the response time is exponentially distributed</dd>
+    </dl>
+    <p class="eq-plain">At half load, requests take twice the bare service time. At 90% they take ten times as long, at 95% twenty times. The last few percent of utilization are paid for in latency.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The cost of the last 10%</div><div class="w-body">
+    <p>A single worker serves requests in 10 ms on average (\( \mu = 100 \)/s).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Arrival rate \( \lambda \)</th><th>Utilization \( \rho \)</th><th>Mean response \( W = 1/(\mu - \lambda) \)</th><th>p99 \( \approx 4.6\,W \)</th></tr></thead>
+      <tbody>
+        <tr><td>50/s</td><td>0.50</td><td>20 ms</td><td>92 ms</td></tr>
+        <tr><td>80/s</td><td>0.80</td><td>50 ms</td><td>230 ms</td></tr>
+        <tr><td>90/s</td><td>0.90</td><td>100 ms</td><td>461 ms</td></tr>
+        <tr><td>95/s</td><td>0.95</td><td>200 ms</td><td>921 ms</td></tr>
+      </tbody>
+    </table></div>
+    <div class="answer">Going from 50% to 95% utilization buys 90% more throughput and costs ten times the latency. Real servers have many workers (an M/M/c queue), which keeps latency flat for longer, but the curve still bends sharply near full load. Combined with the facts that traffic is bursty and that a failed or redeploying server shifts its load onto the rest, this is why capacity plans target 50–70% at peak.</div>
+  </div></div>
+
+  <h3 id="tail-at-scale">Tail latency at scale</h3>
+  <p>Large services rarely answer a request from one machine. A search query is sent to every index shard; a product page is assembled from dozens of services; a feed is built from many users' posts. The request is only as fast as the <strong>slowest</strong> of the calls it waits for, so the tail of each backend becomes the body of the request's distribution.</p>
+  <figure class="diagram" role="img" aria-label="A front end fans one request out to N backends in parallel and must wait for all of them; one slow backend delays the whole request"><svg viewBox="0 0 640 230"><defs><marker id="ah-sd1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="92" width="100" height="40" rx="8" class="d-box"/><text x="60" y="116" class="d-t d-c">client</text>
+    <rect x="160" y="92" width="120" height="40" rx="8" class="d-acc"/><text x="220" y="112" class="d-t d-c">front end</text><text x="220" y="126" class="d-s d-c">waits for all N</text>
+    <rect x="350" y="14" width="150" height="32" rx="8" class="d-ok"/><text x="425" y="35" class="d-t d-c">backend 1 · 9 ms</text>
+    <rect x="350" y="58" width="150" height="32" rx="8" class="d-ok"/><text x="425" y="79" class="d-t d-c">backend 2 · 11 ms</text>
+    <rect x="350" y="102" width="150" height="32" rx="8" class="d-ok"/><text x="425" y="123" class="d-t d-c">backend 3 · 10 ms</text>
+    <rect x="350" y="146" width="150" height="32" rx="8" class="d-bad"/><text x="425" y="167" class="d-t d-c">backend 4 · 210 ms</text>
+    <text x="425" y="206" class="d-s d-c">⋮  up to backend N</text>
+    <path d="M110,112 H158" class="d-arrow" marker-end="url(#ah-sd1)"/>
+    <path d="M280,104 L348,32" class="d-arrow" marker-end="url(#ah-sd1)"/>
+    <path d="M280,108 L348,74" class="d-arrow" marker-end="url(#ah-sd1)"/>
+    <path d="M280,114 L348,118" class="d-arrow" marker-end="url(#ah-sd1)"/>
+    <path d="M280,120 L348,160" class="d-arrow" marker-end="url(#ah-sd1)"/>
+    <text x="518" y="100" class="d-l">request latency</text><text x="518" y="118" class="d-l">= slowest call</text><text x="518" y="136" class="d-l">= 210 ms</text>
+  </svg></figure>
+  <p class="fig-cap">Figure SD1.1 · Fan-out. Three calls answer in about 10 ms, one hits a garbage-collection pause, and the whole request takes 210 ms.</p>
+
+  <div class="eq"><span class="eq-label">Fan-out amplifies the tail</span>
+    $$P(\text{request is slow}) = 1 - (1 - p)^N$$
+    <dl class="eq-legend">
+      <dt>\( p \)</dt><dd>probability that one backend call is slow (for example, slower than its p99: \( p = 0.01 \))</dd>
+      <dt>\( N \)</dt><dd>number of calls the request waits for, assumed independent</dd>
+    </dl>
+    <p class="eq-plain">With \( p = 0.01 \): one call is slow 1% of the time; 10 calls, 9.6%; 100 calls, 63%. A problem that affects one call in a hundred affects most requests.</p>
+  </div>
+  <p>The 63% example comes from Jeffrey Dean and Luiz André Barroso's article <em>The Tail at Scale</em> (Communications of the ACM, 2013), which also describes the remedies Google uses. The most widely copied is the <strong>hedged request</strong>: send the call to one replica, and if it has not answered within a short delay, send the same call to a second replica and use whichever answer arrives first. Choosing the delay as the 95th-percentile latency of that kind of call limits the extra load to about 5%, since only the slowest 5% of calls are duplicated. In a benchmark in the article, reading 1,000 keys spread over 100 servers, hedging after 10 ms reduced the 99.9th-percentile latency from 1,800 ms to 74 ms while sending only 2% more requests. Related techniques are <strong>tied requests</strong> (send to two servers at once, and the one that starts processing cancels the other) and simply <strong>reducing fan-out</strong> or giving up on the slowest few shards when partial results are acceptable.</p>
+  <p>Hedging is only safe for requests that can be repeated without harm: reads, or writes made idempotent (Chapter 4). It also assumes that slowness is a property of one replica at one moment, such as a GC pause or a busy disk. If every replica is slow because the whole system is overloaded, hedging adds load where there is none to spare; production implementations cap the share of hedged calls for that reason.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🐢</span><h4>Tail Latency Lab: fan-out and hedged requests</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-fanout"></div>
+  </div>
+  <p id="fanout-notes">Start with the defaults: fan-out 50 and 1% slow calls. 39.6% of requests take over 100 ms, matching the formula's 39.5%, and the request p99 is 218 ms, set entirely by the 200 ms pause. Raise the fan-out to 100: the median request now takes 209 ms, slower than 99% of the backend calls it is made of. Then look at the green curve. Hedging after 20 ms duplicates only the 2.0% of calls still unanswered at that point, and at fan-out 100 it brings the request p99 from 220 ms down to 49 ms, because a call now stays slow only if both copies are slow. Lower the hedge delay to 15 ms and the extra load jumps to 9.7%; at 12 ms it is 27.9%, because the delay now cuts into the normal calls: it should sit just past where they finish. Finally, set the slow share to 5% at fan-out 50. Hedging is no longer enough: 0.25% of calls are slow on both copies, which still touches about 12% of requests, and the hedged p99 is back at 215 ms.</p>
+
+  <p>The same simulation in code: for fan-out 1, 10 and 100, it draws 100,000 requests, each waiting for the slowest of its backend calls, and compares the share of slow requests with the formula. The Java version records latencies in an HdrHistogram, the histogram library mentioned in Section SD1.1.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="tail_latency.py — fan-out and the tail (numpy 2.0)"><code>"""How fan-out turns a rare slow backend call into a common slow request."""
+import numpy as np
+
+rng = np.random.default_rng(42)
+
+def backend_ms(shape):
+    """Backend latency: about 10 ms, but 1% of calls hit a 200 ms pause."""
+    base = 10 * np.exp(0.3 * rng.standard_normal(shape))   # log-normal around 10 ms
+    return base + 200 * (rng.random(shape) &lt; 0.01)
+
+for fanout in (1, 10, 100):
+    slowest = backend_ms((100_000, fanout)).max(axis=1)    # the request waits for its slowest call
+    p50, p99 = np.percentile(slowest, [50, 99])
+    slow = (slowest &gt; 100).mean()
+    print(f"fan-out {fanout:3d}: p50 {p50:6.1f} ms  p99 {p99:6.1f} ms  "
+          f"slow requests {slow:6.1%} (theory {1 - 0.99 ** fanout:6.1%})")</code></pre>
+    <pre data-lang="text" data-title="output"><code>fan-out   1: p50   10.0 ms  p99  204.9 ms  slow requests   1.0% (theory   1.0%)
+fan-out  10: p50   16.0 ms  p99  214.7 ms  slow requests   9.4% (theory   9.6%)
+fan-out 100: p50  208.6 ms  p99  220.1 ms  slow requests  63.4% (theory  63.4%)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="TailLatency.java — fan-out and the tail (Java 17, HdrHistogram 2.2)"><code>import java.util.SplittableRandom;
+
+import org.HdrHistogram.Histogram;
+
+/** How fan-out turns a rare slow backend call into a common slow request. */
+public class TailLatency {
+    private static final SplittableRandom RNG = new SplittableRandom(42);
+
+    /** One backend call in microseconds: about 10 ms, but 1% of calls hit a 200 ms pause. */
+    static long backendMicros() {
+        double base = 10_000 * Math.exp(0.3 * gaussian());        // log-normal around 10 ms
+        return (long) (RNG.nextDouble() &lt; 0.01 ? base + 200_000 : base);
+    }
+
+    static double gaussian() {                                     // Box–Muller
+        return Math.sqrt(-2 * Math.log(1 - RNG.nextDouble())) * Math.cos(2 * Math.PI * RNG.nextDouble());
+    }
+
+    public static void main(String[] args) {
+        for (int fanout : new int[] {1, 10, 100}) {
+            Histogram h = new Histogram(60_000_000L, 3);           // up to 60 s, 3 significant digits
+            for (int i = 0; i &lt; 100_000; i++) {
+                long slowest = 0;
+                for (int k = 0; k &lt; fanout; k++) slowest = Math.max(slowest, backendMicros());
+                h.recordValue(slowest);                            // the request waits for its slowest call
+            }
+            double slow = 1.0 - (double) h.getCountBetweenValues(0, 100_000) / h.getTotalCount();
+            System.out.printf("fan-out %3d: p50 %6.1f ms  p99 %6.1f ms  slow requests %5.1f%% (theory %5.1f%%)%n",
+                    fanout, h.getValueAtPercentile(50) / 1000.0, h.getValueAtPercentile(99) / 1000.0,
+                    100 * slow, 100 * (1 - Math.pow(0.99, fanout)));
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>fan-out   1: p50   10.0 ms  p99  204.4 ms  slow requests   1.0% (theory   1.0%)
+fan-out  10: p50   16.1 ms  p99  214.8 ms  slow requests   9.7% (theory   9.6%)
+fan-out 100: p50  208.6 ms  p99  220.2 ms  slow requests  63.3% (theory  63.4%)</code></pre>
+    </div>
+  </div>
+  <p>Both print the same picture. At fan-out 100 the <em>median</em> request takes over 200 ms, although 99% of backend calls take about 10 ms. The fan-out 10 rows differ slightly between the two versions (9.4% against 9.7%) because they use different random number streams; both are within sampling error of the theoretical 9.6%.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD1.3</span>
+    <ol>
+      <li>A service handles 800 requests/s with a mean latency of 250 ms. How many requests are in flight? If a downstream dependency slows down and latency rises to 2 s at the same request rate, what happens to a 400-thread pool?</li>
+      <li>An M/M/1 server has a service time of 20 ms. What are the mean and p99 response times at 70% utilization? What is the highest utilization that keeps p99 under 200 ms?</li>
+      <li>A request fans out to 20 backends and waits for all of them. Each backend's p99 is 50 ms. What share of requests take longer than 50 ms? How rare would a slow backend call have to be for only 1% of requests to be slow?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( L = 800 \times 0.25 = 200 \). At 2 s, \( L = 1{,}600 \): the 400 threads are all busy, new requests queue or are rejected, and observed latency grows further. A timeout of, say, 500 ms on the downstream call caps \( W \) and therefore \( L \) at about 400.</p>
+      <p><b>2.</b> \( W = S/(1 - \rho) = 20/0.3 \approx 66.7 \) ms; \( t_{99} \approx 4.6 \times 66.7 \approx 307 \) ms. For \( t_{99} \le 200 \) ms we need \( W \le 200/4.605 \approx 43.4 \) ms, so \( 1 - \rho \ge 20/43.4 \approx 0.46 \): utilization at most about 54%.</p>
+      <p><b>3.</b> \( 1 - 0.99^{20} \approx 18.2\% \). For 1% of requests to be slow, \( 1 - (1 - p)^{20} = 0.01 \), so \( p = 1 - 0.99^{1/20} \approx 0.0005 \): each backend's p99.95 must be under 50 ms.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Queues">
+    <div class="q" data-answer="2">
+      <div class="q-text">A service receives 500 requests/s, and each spends 40 ms in it on average. How many requests are in flight on average?</div>
+      <div class="q-opts"><button class="q-opt">12.5</button><button class="q-opt">40</button><button class="q-opt">20</button><button class="q-opt">500</button></div>
+      <div class="q-explain"><b>\( L = \lambda W = 500 \times 0.04 = 20 \).</b></div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In an M/M/1 queue, utilization rises from 0.45 to 0.9 (twice the traffic). By what factor does mean response time grow?</div>
+      <div class="q-opts"><button class="q-opt">About 5.5×</button><button class="q-opt">2×</button><button class="q-opt">About 1.5×</button><button class="q-opt">It does not change</button></div>
+      <div class="q-explain"><b>\( W = S/(1 - \rho) \)</b>: from \( S/0.55 \approx 1.8S \) to \( S/0.1 = 10S \).</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why do hedged requests sent after the 95th-percentile delay add only about 5% load?</div>
+      <div class="q-opts"><button class="q-opt">The second request is cancelled before it is sent</button><button class="q-opt">Replicas cache the first request</button><button class="q-opt">The second request uses less CPU</button><button class="q-opt">Only the calls still unanswered at that delay, about 5% of them, are duplicated</button></div>
+      <div class="q-explain"><b>The delay is the filter.</b> Most calls answer before it expires and are never duplicated.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="availability">
+  <div class="section-head">
+    <span class="section-num">SD1.4</span>
+    <div><h2>Availability Arithmetic</h2><p>Failure and repair, dependencies in series, replicas in parallel, and the correlations that break the formulas.</p></div>
+  </div>
+
+  <p class="lead-p">Every component fails eventually: disks, machines, racks, network links, whole data centres, and, most often, software and configuration changes. Availability is the share of time a system is usable despite that. A few lines of probability show where the nines come from, how dependencies destroy them, and how redundancy buys them back, provided the failures really are independent.</p>
+
+  <h3 id="mtbf">Failure and repair</h3>
+  <div class="eq"><span class="eq-label">Availability from failure and repair rates</span>
+    $$A = \frac{\text{MTBF}}{\text{MTBF} + \text{MTTR}}$$
+    <dl class="eq-legend">
+      <dt>MTBF</dt><dd>mean time between failures: how long the component runs, on average, before it fails</dd>
+      <dt>MTTR</dt><dd>mean time to repair (or recover): detection, diagnosis and the fix or failover</dd>
+    </dl>
+    <p class="eq-plain">Two levers: fail less often, or recover faster. In practice the second is cheaper and more effective, because detection and recovery can be automated, while preventing every failure cannot.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Recovering faster beats failing less</div><div class="w-body">
+    <p>A service has an incident about once a month (MTBF = 30 days = 720 hours), and each takes an hour to notice and fix.</p>
+    <ol class="w-steps">
+      <li><strong>Today:</strong> \( A = 720 / 721 \approx 99.86\% \). That misses a 99.9% SLO.</li>
+      <li><strong>Halve the failure rate</strong> (MTBF 1,440 h): \( 1{,}440 / 1{,}441 \approx 99.93\% \). Achieving it would take a large reliability programme.</li>
+      <li><strong>Cut recovery to 6 minutes</strong> (alerts on the SLI, automated rollback, MTTR 0.1 h): \( 720 / 720.1 \approx 99.986\% \).</li>
+    </ol>
+    <div class="answer">Halving failures gets to 99.93%; shortening recovery tenfold gets to 99.986%. Fast detection and automated rollback or failover are the highest-leverage reliability work for most teams.</div>
+  </div></div>
+
+  <h3 id="series-parallel">Dependencies in series, replicas in parallel</h3>
+  <p>If a request needs every one of several components, they are <strong>in series</strong> and their availabilities multiply. If it needs any one of several redundant replicas, they are <strong>in parallel</strong>, and the system fails only if all of them fail at once.</p>
+  <figure class="diagram" role="img" aria-label="Top: a load balancer, an application and a database in series, availability is the product. Bottom: two replicas in parallel, availability is one minus the product of their unavailabilities"><svg viewBox="0 0 640 250"><defs><marker id="ah-sd1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="10" y="24" class="d-l">In series: every component is needed</text>
+    <rect x="10" y="40" width="120" height="40" rx="8" class="d-box"/><text x="70" y="58" class="d-t d-c">load balancer</text><text x="70" y="73" class="d-s d-c">99.99%</text>
+    <rect x="180" y="40" width="120" height="40" rx="8" class="d-box"/><text x="240" y="58" class="d-t d-c">application</text><text x="240" y="73" class="d-s d-c">99.95%</text>
+    <rect x="350" y="40" width="120" height="40" rx="8" class="d-box"/><text x="410" y="58" class="d-t d-c">database</text><text x="410" y="73" class="d-s d-c">99.9%</text>
+    <path d="M130,60 H178" class="d-arrow" marker-end="url(#ah-sd1b)"/>
+    <path d="M300,60 H348" class="d-arrow" marker-end="url(#ah-sd1b)"/>
+    <text x="490" y="56" class="d-l">A = A₁ · A₂ · A₃</text><text x="490" y="74" class="d-l">≈ 99.84%</text>
+    <text x="10" y="128" class="d-l">In parallel: any one replica is enough</text>
+    <rect x="10" y="168" width="100" height="40" rx="8" class="d-box"/><text x="60" y="192" class="d-t d-c">request</text>
+    <rect x="190" y="142" width="130" height="40" rx="8" class="d-ok"/><text x="255" y="160" class="d-t d-c">replica 1</text><text x="255" y="175" class="d-s d-c">99%</text>
+    <rect x="190" y="196" width="130" height="40" rx="8" class="d-ok"/><text x="255" y="214" class="d-t d-c">replica 2</text><text x="255" y="229" class="d-s d-c">99%</text>
+    <path d="M110,182 L188,164" class="d-arrow" marker-end="url(#ah-sd1b)"/>
+    <path d="M110,194 L188,214" class="d-arrow" marker-end="url(#ah-sd1b)"/>
+    <text x="360" y="182" class="d-l">A = 1 − (1 − A₁)(1 − A₂)</text><text x="360" y="200" class="d-l">= 1 − 0.01 × 0.01 = 99.99%</text><text x="360" y="218" class="d-l">if failures are independent</text>
+  </svg></figure>
+  <p class="fig-cap">Figure SD1.2 · Series and parallel. Dependencies multiply availabilities; independent replicas multiply unavailabilities.</p>
+
+  <div class="eq"><span class="eq-label">Series and parallel</span>
+    $$A_{\text{series}} = \prod_{i=1}^{n} A_i \qquad\qquad A_{\text{parallel}} = 1 - \prod_{i=1}^{n} (1 - A_i)$$
+    <p class="eq-plain">A chain is weaker than its weakest link: five dependencies at 99.9% give \( 0.999^5 \approx 99.5\% \). Redundancy is powerful only when replicas fail independently: two at 99% give 99.99%, three give 99.9999%.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The availability of a request path</div><div class="w-body">
+    <p>A request passes through a load balancer (99.99%), the application tier (99.95%) and a database (99.9%). It also reads a cache, but on a cache failure the application falls back to the database.</p>
+    <ol class="w-steps">
+      <li><strong>Hard dependencies in series:</strong> \( 0.9999 \times 0.9995 \times 0.999 \approx 0.99840 \): 99.84%, about 69 minutes of unavailability per 30 days. The service cannot promise 99.9% on this stack.</li>
+      <li><strong>The cache is a soft dependency.</strong> Because its failure degrades the service (slower, more database load) instead of failing requests, it does not appear in the product, provided the database can survive the extra load. Turning hard dependencies into soft ones is one of the most effective availability techniques.</li>
+      <li><strong>Make the database redundant:</strong> a primary and a standby, each 99.9%, with automatic failover. If failures were independent and failover always worked, the pair would be \( 1 - 0.001^2 = 99.9999\% \). Suppose failover itself works only 99% of the time: the pair is unavailable when the primary fails and failover fails, \( 0.001 \times 0.01 = 10^{-5} \), plus when both fail, \( 10^{-6} \): about 99.9989%.</li>
+      <li><strong>New path:</strong> \( 0.9999 \times 0.9995 \times 0.999989 \approx 0.99939 \): 99.94%.</li>
+    </ol>
+    <div class="answer">From 99.84% to 99.94% by making the database redundant, and the cache stays out of the equation as long as it is a soft dependency. The application tier at 99.95% is now the weakest link: it, too, needs more than one instance in more than one failure domain.</div>
+  </div></div>
+
+  <h3 id="correlated">Correlated failures and redundancy in practice</h3>
+  <p>The parallel formula assumes independence, and the failures that cause real outages usually are not independent. Replicas share a power feed, a top-of-rack switch, a cloud availability zone, a DNS provider, a configuration file, a certificate that expires at the same moment, or a software release that crashes them all on the same input. Two replicas that fail together are one replica. Practical redundancy is therefore about <strong>separating failure domains</strong>:</p>
+  <ul>
+    <li><strong>Spread replicas across racks and availability zones</strong> (separate buildings with independent power and networking, within one region), and for the highest targets, across regions.</li>
+    <li><strong>Roll out changes gradually</strong>: one instance, then one zone, then the rest, with automatic rollback. Most large outages are caused by changes, and a staged rollout turns a global failure into a local one.</li>
+    <li><strong>Provision for the loss of a failure domain.</strong> With three zones, each must be able to carry half the peak if one is lost, so the total is 1.5× peak capacity. "N+1" means enough capacity to lose any one unit; "N+2" also covers a second failure during maintenance or a deployment.</li>
+    <li><strong>Avoid hidden shared dependencies</strong>: a single configuration service, a single authentication provider, a single region that all "global" services call at startup.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Exercise SD1.4</span>
+    <ol>
+      <li>A request depends on four services, each 99.95% available, and nothing else. What is the best availability it can have? How much downtime per 30 days is that?</li>
+      <li>A service has two incidents a month, each taking 45 minutes from start to recovery. What is its availability? With the same incident rate, what MTTR would achieve 99.95%?</li>
+      <li>The comments service needs 30 servers' worth of capacity at peak (Section SD1.2). It runs in three availability zones and must survive the loss of one at peak. How many servers in total, and how many per zone?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 0.9995^4 \approx 0.9980 \): 99.80%, about 86 minutes of downtime per 30 days (0.2% of 43,200 minutes).</p>
+      <p><b>2.</b> 90 minutes of downtime per 43,200: \( 1 - 90/43{,}200 \approx 99.79\% \). 99.95% allows 21.6 minutes per 30 days, so with two incidents MTTR must be at most 10.8 minutes.</p>
+      <p><b>3.</b> After losing one zone, the remaining two must provide 30 servers' worth, so 15 per zone: 45 servers in total, 1.5 times the single-site requirement. (The spare from Section SD1.2 is now covered by the zone redundancy, though many teams keep one extra per zone for deployments.)</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Availability">
+    <div class="q" data-answer="1">
+      <div class="q-text">Three hard dependencies, each 99.9% available, are called in series. Roughly what is the availability of the path?</div>
+      <div class="q-opts"><button class="q-opt">99.9%</button><button class="q-opt">99.7%</button><button class="q-opt">99.97%</button><button class="q-opt">97%</button></div>
+      <div class="q-explain"><b>\( 0.999^3 \approx 0.997 \).</b> Unavailabilities roughly add when they are small.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Two replicas at 99% each should give 99.99%, but the measured availability is 99.5%. What is the most likely reason?</div>
+      <div class="q-opts"><button class="q-opt">The formula only applies to three or more replicas</button><button class="q-opt">The replicas are too fast</button><button class="q-opt">Their failures are correlated: shared power, network, configuration or software releases</button><button class="q-opt">The load balancer is too slow</button></div>
+      <div class="q-explain"><b>Independence is the assumption that fails.</b> Separate failure domains and staged rollouts restore it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which change usually improves availability the most for a typical service?</div>
+      <div class="q-opts"><button class="q-opt">Detecting failures from the SLI and rolling back or failing over automatically, to cut MTTR</button><button class="q-opt">Buying more reliable servers</button><button class="q-opt">Adding more hard dependencies</button><button class="q-opt">Raising the SLO to 100%</button></div>
+      <div class="q-explain"><b>Recovery time is the cheapest lever.</b> Most outages are caused by changes, and fast automated rollback shortens them from hours to minutes.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>An API has an SLO of 99.95% successful requests over 30 days and serves 1 billion requests in that window. How many failed requests does the budget allow, and how many minutes of total outage?</li>
+      <li><span class="lvl e">warm-up</span>A status-update service has 200 million DAU. Each user posts once a day (300 bytes per post with metadata) and reads their timeline 20 times a day. Estimate average write and read rates, and the storage added per year with 3 replicas.</li>
+      <li><span class="lvl m">core</span>A checkout service calls a payment provider at up to 3,000 requests/s. The provider's latency has a mean of 100 ms and a p99 of 400 ms. Size the HTTP connection pool. What happens if the provider's latency rises to 2 s, and what would you configure to protect the checkout service?</li>
+      <li><span class="lvl m">core</span>A single-threaded worker (modelled as M/M/1) has a service time of 5 ms. What is the highest arrival rate at which its p99 response time stays under 100 ms, and what utilization is that?</li>
+      <li><span class="lvl m">core</span>A query fans out to 100 shards. Each shard call is slow (200 ms instead of 10 ms) with probability 1%, independently. You add hedging: if a call has not answered after its 95th-percentile latency, a second copy goes to another replica. Estimate the share of slow requests with and without hedging, and the extra load.</li>
+      <li><span class="lvl h">challenge</span>Write the one-page estimate for a chat assistant built on a self-hosted LLM (see Phase 13). Assume 2 million DAU, 10 messages per user per day, a peak factor of 3, 300 output tokens per answer, and a GPU replica that sustains 2,500 output tokens/s across its batched requests at acceptable per-user speed. Estimate peak message rate, output tokens per second, GPU replicas at 70% target utilization, and stored conversation data per year. Propose SLIs and SLOs, and say which assumption you would verify first.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Budget \( 0.0005 \times 10^9 = 500{,}000 \) failed requests; a full outage spends it in \( 0.0005 \times 43{,}200 = 21.6 \) minutes.</p>
+      <p><b>2.</b> Writes: \( 2 \times 10^8 / 86{,}400 \approx 2{,}300 \)/s. Reads: \( 4 \times 10^9 / 86{,}400 \approx 46{,}000 \)/s, so 20 reads per write. Storage: \( 2 \times 10^8 \times 300 \text{ B} = 60 \text{ GB} \) a day, about 22 TB a year, 66 TB with 3 replicas. The read path, not the storage, is the hard part: the timeline is assembled from many users' posts (Chapter 5).</p>
+      <p><b>3.</b> Little's law: \( 3{,}000 \times 0.1 = 300 \) connections in use on average. Size the pool with headroom for bursts and the tail, about 500–600, and check the provider's own connection limits. At 2 s, \( L = 6{,}000 \): the pool is exhausted, checkout threads block waiting for connections, and checkout fails even for requests that never reach the provider. Protect it with a connection-acquire timeout, a request timeout well below 2 s (around 500–800 ms, from the p99 plus margin), a bulkhead (a separate pool for the provider), a circuit breaker that fails fast when the provider is unhealthy, and a degraded mode such as accepting the order and charging asynchronously (Chapter 4).</p>
+      <p><b>4.</b> \( \mu = 200 \)/s. We need \( t_{99} = \ln 100 / (\mu - \lambda) \le 0.1 \) s, so \( \mu - \lambda \ge 46.05 \) and \( \lambda \le 153.9 \)/s. Utilization \( 153.9/200 \approx 77\% \).</p>
+      <p><b>5.</b> Without hedging: \( 1 - 0.99^{100} \approx 63\% \). With hedging, a call is slow only if the first copy is slow and the second copy is slow too (or answers later), about \( p^2 = 10^{-4} \), so about \( 1 - (1 - 10^{-4})^{100} \approx 1\% \) of requests still wait for a 200 ms call. The other formerly slow requests finish in roughly the hedge delay plus one normal call, around 30 ms. Extra load is about 5%: the 1% genuinely slow calls plus the slowest 4% of normal ones, which are duplicated unnecessarily. The demo in Section SD1.3 reproduces these numbers.</p>
+      <p><b>6.</b> One answer, with every assumption stated. <em>Traffic:</em> \( 2 \times 10^7 \) messages a day, about 230/s on average and 700/s at peak. <em>Tokens:</em> \( 700 \times 300 = 210{,}000 \) output tokens/s at peak. <em>GPUs:</em> \( 210{,}000 / (2{,}500 \times 0.7) = 120 \) replicas at peak, far fewer off-peak, so autoscaling (or a cheaper model for simple requests, Phase 13) dominates the cost. Prompt tokens (prefill) also cost GPU time, especially with long conversation histories; the 2,500 tokens/s figure must be measured with realistic prompts. <em>Storage:</em> at about 4 KB per exchange (text and metadata), \( 2 \times 10^7 \times 4 \text{ KB} = 80 \text{ GB} \) a day, about 29 TB a year, 88 TB with 3 replicas. <em>SLIs and SLOs:</em> time to first token, p95 under 1 s; output speed, p50 at least 20 tokens/s per user; availability, 99.9% of messages answered without error over 30 days. <em>Verify first:</em> the per-replica throughput at the target per-user speed, because the GPU count is directly proportional to it and it is the most uncertain number.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Site Reliability Engineering</span><span class="rl-meta">Beyer, Jones, Petoff &amp; Murphy (eds.) · O'Reilly, 2016 (free online)</span><span class="rl-why">Chapters 3 and 4 introduce error budgets and service-level objectives as Google practises them.</span></li>
+    <li><span class="rl-title">The Site Reliability Workbook</span><span class="rl-meta">Beyer, Murphy, Rensin, Kawahara &amp; Thorne (eds.) · O'Reilly, 2018 (free online)</span><span class="rl-why">How to choose SLIs, write SLOs and error-budget policies, and alert on burn rate.</span></li>
+    <li><span class="rl-title">Designing Data-Intensive Applications</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Chapter 1's discussion of load parameters, percentiles and tail-latency amplification is the best short introduction.</span></li>
+    <li><span class="rl-title">The Tail at Scale</span><span class="rl-meta">Dean &amp; Barroso · Communications of the ACM, 2013</span><span class="rl-why">Why fan-out amplifies tail latency, and hedged and tied requests, micro-partitioning and other remedies.</span></li>
+    <li><span class="rl-title">Performance Modeling and Design of Computer Systems: Queueing Theory in Action</span><span class="rl-meta">Harchol-Balter · Cambridge University Press, 2013</span><span class="rl-why">Queueing theory for computer systems, from Little's law to M/M/c and scheduling, with intuition and exercises.</span></li>
+    <li><span class="rl-title">Systems Performance, 2nd edition</span><span class="rl-meta">Gregg · Addison-Wesley, 2020</span><span class="rl-why">Methodologies and tools for measuring where time goes in real Linux systems.</span></li>
+    <li><span class="rl-title">A Proof for the Queuing Formula: L = λW</span><span class="rl-meta">Little · Operations Research, 1961</span><span class="rl-why">The original proof, short and readable.</span></li>
+    <li><span class="rl-title">How NOT to Measure Latency</span><span class="rl-meta">Tene · conference talk, given in several versions from 2013</span><span class="rl-why">Coordinated omission, why averages and some percentiles mislead, and how HdrHistogram was designed to fix it.</span></li>
+    <li><span class="rl-title">System Design Interview: An Insider's Guide, volume 1</span><span class="rl-meta">Xu · 2020</span><span class="rl-why">Chapter 2 drills back-of-the-envelope estimation; the rest is a useful set of worked designs.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Numbers first, boxes second.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Non-functional requirements">Scale, latency, availability, consistency, durability, cost, compliance. They shape the architecture; state them as numbers.</div>
+    <div class="flash" data-front="SLI, SLO, SLA">Indicator (good events / all events), objective (target over a window), agreement (contract with consequences, looser than the SLO).</div>
+    <div class="flash" data-front="Why percentiles">Latency is skewed; the mean describes no request. Report p50, p99, p99.9 from mergeable histograms.</div>
+    <div class="flash" data-front="Error budget">(1 − SLO) × events in the window. 99.9% over 30 days ≈ 43 minutes of full outage.</div>
+    <div class="flash" data-front="Per day to per second">Divide by 86,400 ≈ 10⁵. 1 M/day ≈ 12/s; 1 B/day ≈ 11,600/s.</div>
+    <div class="flash" data-front="Latency ladder">Memory 100 ns · SSD random read ~100 µs · in-DC round trip ~0.5 ms · HDD seek ~10 ms · transatlantic ~70 ms.</div>
+    <div class="flash" data-front="Estimation chain">DAU × actions / 86,400 → avg QPS; × peak factor → peak; storage = writes × bytes × days × replicas; servers = peak / (per-server × utilization) + spares.</div>
+    <div class="flash" data-front="Little's law">L = λW. In-flight requests = rate × time in system. Use it to size thread and connection pools.</div>
+    <div class="flash" data-front="M/M/1">W = S/(1 − ρ); p99 ≈ 4.6 W. At 90% utilization, 10× the service time.</div>
+    <div class="flash" data-front="Fan-out">P(slow request) = 1 − (1 − p)^N. 1% slow calls, fan-out 100 → 63% slow requests.</div>
+    <div class="flash" data-front="Hedged request">Send a second copy after the p95 delay, use the first answer. About 5% extra load, much shorter tail. Only for idempotent calls.</div>
+    <div class="flash" data-front="Availability">MTBF / (MTBF + MTTR). Cutting recovery time is usually the cheapest lever.</div>
+    <div class="flash" data-front="Series and parallel">Series: multiply availabilities. Parallel: multiply unavailabilities, if failures are independent.</div>
+    <div class="flash" data-front="Failure domains">Spread replicas across zones, roll out changes gradually, provision to lose one domain (three zones → 1.5× peak).</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Write the SLIs and SLOs for a service you work on. Check which of them your dashboards can actually measure today, and from where.</li>
+      <li>Pick a system you know and do its estimate on one page: peak QPS, storage after three years, egress, and servers. Then compare it with the real numbers and find the assumption that was furthest off.</li>
+      <li>Run <code>TailLatency</code> with the slow probability set to 0.1% and the fan-out set to 1,000, and predict the output before you run it.</li>
+      <li>Find the thread-pool and connection-pool sizes of one of your Spring services, and check them against Little's law with its real peak rate and latencies.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-sd-01.js"></script>
+</body>
+</html>

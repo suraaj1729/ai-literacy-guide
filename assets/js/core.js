@@ -54,13 +54,31 @@
     { id: 20, label: "E6", elective: true, file: "elective-06-causal-inference.html", title: "Causal Inference", short: "Causal", rgb: "163,230,53", icon: "⚖️", ready: true, sections: 4,
       blurb: "Potential outcomes and causal graphs, A/B tests done right (power, peeking, SRM, CUPED), propensity scores and doubly robust estimation, natural experiments and uplift modelling." },
     { id: 21, label: "E7", elective: true, file: "elective-07-data-engineering.html", title: "Data Engineering for ML", short: "Data eng", rgb: "45,212,191", icon: "🛢️", ready: true, sections: 4,
-      blurb: "Parquet, table formats and pruning, point-in-time joins and leakage, feature stores and skew, streaming features with Kafka Streams, data quality, versioning, MinHash deduplication and labels." }
+      blurb: "Parquet, table formats and pruning, point-in-time joins and leakage, feature stores and skew, streaming features with Kafka Streams, data quality, versioning, MinHash deduplication and labels." },
+    // The Library: sister guides. Their chapters live in PHASES (so progress, TOC and pager work) but
+    // are outside the main course: not in ORDER, BOOKS, the journey map or overall progress.
+    { id: 22, label: "SD1", guide: "sd", chapter: 1, file: "guide-sd-01-estimation.html", title: "Requirements and Estimation", short: "Estimation", rgb: "96,165,250", icon: "🧮", ready: true, sections: 4,
+      blurb: "Functional and non-functional requirements, SLOs and error budgets, back-of-envelope estimates, latency numbers, Little's law, availability arithmetic and tail latency." },
+    { id: 23, label: "SD2", guide: "sd", chapter: 2, file: "guide-sd-02-scaling-caching.html", title: "Scaling and Caching", short: "Scaling", rgb: "96,165,250", icon: "🔀", ready: true, sections: 4,
+      blurb: "Stateless services and load balancing, consistent hashing, caching patterns, eviction policies, invalidation, stampedes and CDNs." },
+    { id: 24, label: "SD3", guide: "sd", chapter: 3, file: "guide-sd-03-data.html", title: "Storing Data at Scale", short: "Data", rgb: "96,165,250", icon: "🗄️", ready: true, sections: 4,
+      blurb: "B-trees and LSM-trees, indexes, choosing a database, replication and lag, quorums, sharding strategies, hot keys and resharding." },
+    { id: 25, label: "SD4", guide: "sd", chapter: 4, file: "guide-sd-04-resilience.html", title: "Asynchronous and Resilient Systems", short: "Resilience", rgb: "96,165,250", icon: "📬", ready: true, sections: 4,
+      blurb: "Queues and backpressure, rate limiting, timeouts, retries with backoff and jitter, circuit breakers, bulkheads, idempotency and graceful degradation." },
+    { id: 26, label: "SD5", guide: "sd", chapter: 5, file: "guide-sd-05-case-studies.html", title: "Case Studies and Method", short: "Case studies", rgb: "96,165,250", icon: "🏗️", ready: true, sections: 4,
+      blurb: "A repeatable design method, then full designs: a URL shortener, a news feed, a chat system and an LLM-serving platform." }
   ];
+  var GUIDES = [
+    { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
+      line: "How to design services that stay fast, available and affordable as they grow: estimation, scaling, data, resilience, and complete worked designs." }
+  ];
+  function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.
   var ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18, 19, 20, 21].map(function (id) { return PHASES[id]; });
-  function neighbor(p, step) { var i = ORDER.indexOf(p); return i < 0 ? null : ORDER[i + step] || null; }
+  function seqOf(p) { var g = guideOf(p); return g ? g.chapters.map(function (id) { return PHASES[id]; }) : ORDER; }
+  function neighbor(p, step) { var seq = seqOf(p), i = seq.indexOf(p); return i < 0 ? null : seq[i + step] || null; }
   function phaseLabel(p) { return p.label || String(p.id).padStart(2, "0"); }
-  function phaseName(p) { return p.elective ? "Elective " + p.label.slice(1) : "Phase " + (p.capstone ? p.label : p.id); }
+  function phaseName(p) { var g = guideOf(p); return g ? g.name + " · Chapter " + p.chapter : p.elective ? "Elective " + p.label.slice(1) : "Phase " + (p.capstone ? p.label : p.id); }
 
   var BOOKS = [
     { name: "Book I",   realm: "The Shire",         theme: "Foundations",        phases: [0, 1, 2], line: "Every great journey begins at home: with Python, data and the first algorithms." },
@@ -159,9 +177,9 @@
     var header = el("header", { class: "og-header" });
     var brand = el("a", { class: "og-brand", href: homeHref(), "aria-label": "The One Guide home" },
       '<span class="og-brand-ring"></span><span class="og-brand-text"><span>The One Guide</span><small>AI literacy for engineers</small></span>');
-    var strip = el("nav", { class: "og-phase-strip", "aria-label": "Phases" });
+    var strip = el("nav", { class: "og-phase-strip", "aria-label": PHASE && PHASE.guide ? "Chapters" : "Phases" });
     var prog = store.get(K_PROGRESS, {}), totals = store.get(K_TOTALS, {});
-    ORDER.forEach(function (p) {
+    (PHASE ? seqOf(PHASE) : ORDER).forEach(function (p) {
       var done = phasePercent(p, prog, totals) >= 100;
       var a = el("a", {
         class: "og-phase-dot" + (p.id === PHASE_ID ? " is-current" : "") + (!p.ready ? " is-locked" : "") + (done ? " is-done" : ""),
@@ -384,7 +402,7 @@
     });
     toc.innerHTML = '<div class="toc-title">On this page</div>';
     toc.appendChild(ol);
-    if (PHASE) tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>Phase progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
+    if (PHASE) tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>' + (PHASE.guide ? "Chapter" : PHASE.elective ? "Elective" : "Phase") + ' progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
     if (tocProgressEl) toc.appendChild(tocProgressEl);
     paintTocProgress();
 
@@ -422,6 +440,8 @@
     if (!holder || !PHASE) return;
     var prev = neighbor(PHASE, -1), next = neighbor(PHASE, 1);
     function link(p, cls, label) {
+      if (!p && cls === "next" && PHASE.guide) return el("a", { class: cls, href: homeHref() + "#library" }, "<small>End of the guide →</small><b>📚 Back to the library</b>").outerHTML;
+      if (!p && cls === "prev" && PHASE.guide) return el("a", { class: cls, href: homeHref() + "#library" }, "<small>← Start of the guide</small><b>📚 The library</b>").outerHTML;
       if (!p && cls === "next") return el("a", { class: cls, href: homeHref() }, "<small>The road goes ever on →</small><b>🏠 Back to the journey map</b>").outerHTML;
       if (!p) return el("a", { class: cls + " is-disabled", href: homeHref() }, "<small>" + label + "</small><b>—</b>").outerHTML;
       var ok = p.ready;
@@ -733,7 +753,7 @@
   }
 
   window.OG = {
-    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); },
+    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, GUIDES: GUIDES, guideOf: guideOf, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); },
     keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ, reading: K_READING },
     applyReading: applyReading, ROOT: function () { return ROOT; }, PHASE: function () { return PHASE; },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },

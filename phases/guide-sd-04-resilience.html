@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>System Design 4 · Asynchronous and Resilient Systems — The One Guide</title>
+<meta name="description" content="Designing services that survive overload and failure: queues, logs and delivery semantics, backpressure and backlogs, the transactional outbox, rate limiting with token buckets and windows, load shedding, timeouts, retries with backoff and jitter, retry budgets, metastable failures, circuit breakers, bulkheads, idempotency keys, sagas and graceful degradation.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="25">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">System Design · Chapter 4 · The One Guide Library</span>
+      <h1>Asynchronous <span class="accent">and Resilient Systems</span></h1>
+      <p class="lede">Chapter 1 showed that a chain of synchronous dependencies multiplies their unavailability, and that latency explodes as utilization approaches capacity. This chapter is about the tools that break those chains and keep a system standing when parts of it are slow, failing or overloaded: <strong>queues and logs</strong> that decouple producers from consumers, <strong>rate limiting and load shedding</strong> that refuse work before it does damage, <strong>timeouts, retries and circuit breakers</strong> that contain failures instead of spreading them, and <strong>idempotency</strong>, which makes it safe to try again. Many of these appear in Phase 13 for LLM calls; here they get the full treatment, with the arithmetic that tells you how to set them.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–3, Phase 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">SD4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Choose between a message queue and a log, state the delivery guarantee you actually get, and size consumers from backlog arithmetic</li>
+      <li>Publish events reliably with the transactional outbox</li>
+      <li>Implement and compare token-bucket, fixed-window and sliding-window rate limiters, and shed load deliberately</li>
+      <li>Set timeouts from latency percentiles, retry safely with backoff, jitter and budgets, and explain retry amplification and metastable failure</li>
+      <li>Configure circuit breakers and bulkheads with Resilience4j</li>
+      <li>Make operations idempotent with idempotency keys and deduplication, coordinate multi-service workflows with sagas, and design graceful degradation</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="async">
+  <div class="section-head">
+    <span class="section-num">SD4.1</span>
+    <div><h2>Queues and Asynchronous Work</h2><p>Decoupling producers from consumers, the guarantees you really get, and backlog arithmetic.</p></div>
+  </div>
+
+  <p class="lead-p">When service A calls service B synchronously, A is only as available as B, only as fast as B, and must be scaled for B's worst moments. If A instead writes a message that B processes later, the two are decoupled: B can be down for a while, slow, or deploying, and A keeps working; bursts are absorbed by the queue; and B can be scaled for the average rate rather than the peak. The price is that the work happens later, the caller does not get the result directly, and the system now has a backlog that must be watched.</p>
+  <p>The rule of thumb: <strong>do synchronously only what the user must wait for</strong>. Placing an order must validate and record it; sending the confirmation email, updating the recommendation model, notifying the warehouse and writing to the analytics store can all happen asynchronously.</p>
+
+  <h3 id="queues-logs">Message queues and logs</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Message queue</th><th>Log</th></tr></thead>
+    <tbody>
+      <tr><td>Examples</td><td>RabbitMQ, Amazon SQS, ActiveMQ</td><td>Apache Kafka, Apache Pulsar, Amazon Kinesis</td></tr>
+      <tr><td>A message is</td><td>Delivered to one consumer and deleted once acknowledged</td><td>Appended and kept for a retention period; consumers track their own position (offset)</td></tr>
+      <tr><td>Scaling consumers</td><td>Add competing consumers; any consumer takes any message</td><td>Add consumers up to the number of partitions; each partition is read by one consumer in a group</td></tr>
+      <tr><td>Ordering</td><td>Usually not guaranteed across consumers</td><td>Guaranteed within a partition</td></tr>
+      <tr><td>Replay</td><td>No: once acknowledged, the message is gone</td><td>Yes: reset the offset and reprocess, or add a new consumer group that reads from the start</td></tr>
+      <tr><td>Best for</td><td>Task distribution: jobs, emails, image processing</td><td>Event streams with several independent readers, ordered per key, and replay (E7, Guide 2)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Whatever the broker, a message can be lost or duplicated at three points: when the producer sends it, inside the broker, and when the consumer processes it and acknowledges. The resulting <strong>delivery guarantees</strong>:</p>
+  <ul>
+    <li><strong>At most once</strong>: acknowledge before processing. A crash during processing loses the message.</li>
+    <li><strong>At least once</strong>: acknowledge after processing. A crash after processing but before the acknowledgement means the message is delivered again. This is what most systems give you, and what you should design for.</li>
+    <li><strong>Exactly once</strong> is possible inside one system (Kafka's idempotent producer and transactions make a read-process-write cycle within Kafka atomic, as E7 showed), but not end to end once a side effect leaves that system: charging a card, sending an email, writing to another database. There, exactly-once <em>effect</em> is built from at-least-once delivery plus an idempotent consumer (Section SD4.4).</li>
+  </ul>
+  <p>Messages that fail repeatedly (malformed data, a bug) must not block the queue forever. After a few attempts, move them to a <strong>dead-letter queue</strong>, alert on it, and provide a way to inspect and replay them once fixed.</p>
+
+  <h3 id="backpressure">Backpressure and backlogs</h3>
+  <p>A queue absorbs bursts only if consumers are, on average, faster than producers. When they are not, the backlog grows without limit. Every queue therefore needs an answer to "what happens when it is full?", which is called <strong>backpressure</strong>: block the producer (a bounded <code>BlockingQueue</code>, TCP flow control, Reactive Streams' <code>request(n)</code> in Project Reactor), reject new work with an error the producer can handle, or drop the least valuable messages. An unbounded queue is not an answer; it is a delayed out-of-memory error, and a growing source of latency.</p>
+  <div class="eq"><span class="eq-label">Backlog arithmetic</span>
+    $$\text{growth rate} = \lambda - \mu \qquad \text{drain time} = \frac{B}{\mu - \lambda} \qquad \text{wait for a new message} \approx \frac{B}{\mu}$$
+    <dl class="eq-legend">
+      <dt>\( \lambda, \mu \)</dt><dd>arrival rate and total consumer throughput, messages per second</dd>
+      <dt>\( B \)</dt><dd>backlog: messages waiting</dd>
+    </dl>
+    <p class="eq-plain">A backlog drains only with the spare capacity \( \mu - \lambda \). The last formula is Little's law again: a message joining a backlog of \( B \) waits about \( B / \mu \) before it is processed.</p>
+  </div>
+  <div class="worked"><div class="w-head">After a consumer outage</div><div class="w-body">
+    <p>An order-events topic receives 1,200 messages/s. The consumer group processes up to 1,500/s. A bad deployment stops the consumers for 10 minutes.</p>
+    <ol class="w-steps">
+      <li><strong>Backlog:</strong> \( 1{,}200 \times 600 = 720{,}000 \) messages.</li>
+      <li><strong>Drain time</strong> at the normal capacity: \( 720{,}000 / (1{,}500 - 1{,}200) = 2{,}400 \) s, 40 minutes, four times longer than the outage itself.</li>
+      <li><strong>Lag:</strong> a message arriving just after the restart waits about \( 720{,}000 / 1{,}500 = 480 \) s, eight minutes, before it is processed.</li>
+      <li><strong>Scaling consumers to 3,000/s</strong> during recovery (if the topic has enough partitions and the downstream database can take it): \( 720{,}000 / 1{,}800 = 400 \) s, under 7 minutes.</li>
+    </ol>
+    <div class="answer">25% headroom made a 10-minute outage into a 50-minute incident. Consumers need real spare capacity, partition counts must allow scaling out (a Kafka consumer group cannot use more consumers than partitions), and consumer lag, in messages and in seconds, is the metric to alert on. Kubernetes' KEDA can scale consumers on Kafka lag automatically.</div>
+  </div></div>
+
+  <h3 id="outbox">Writing to a database and a queue</h3>
+  <p>A service that updates its database and then publishes an event has a <strong>dual-write problem</strong>: if it crashes between the two, the database says the order exists and no event was sent, or, in the other order, the event was sent for an order that was rolled back. No ordering of the two calls fixes this, and distributed transactions across a database and a broker are rarely available or worth their cost.</p>
+  <p>The standard solution is the <strong>transactional outbox</strong>. In the same database transaction as the business change, insert the event into an <code>outbox</code> table. A separate relay reads the outbox and publishes the events, marking or deleting them once the broker has acknowledged. The relay is either a poller or, better, change data capture from the database's log (Debezium, from E7), which publishes outbox rows in commit order without polling. Delivery is at least once (the relay may publish a row twice after a crash), so consumers must be idempotent: a theme that ties this whole chapter together.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD4.1</span>
+    <ol>
+      <li>Which would you use, a queue or a log, for (a) resizing uploaded images, (b) order events consumed by billing, shipping and analytics, each at its own pace, (c) a nightly job that must reprocess last week's events with a fixed bug?</li>
+      <li>A consumer group handles 8,000 messages/s from a topic receiving 6,000/s. During a two-hour peak, arrivals rise to 9,000/s. What is the backlog at the end of the peak, and how long does it take to drain afterwards?</li>
+      <li>A Spring service saves an order with JPA and then calls <code>kafkaTemplate.send()</code> in the same <code>@Transactional</code> method. Describe two failure scenarios and how the outbox fixes them.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) A queue: independent tasks, competing consumers, no need for ordering or replay. (b) A log: several consumer groups read the same events independently, in order per order id. (c) A log with sufficient retention: reset a consumer group's offsets to a week ago (or start a new group) and reprocess.</p>
+      <p><b>2.</b> Growth \( 9{,}000 - 8{,}000 = 1{,}000 \)/s for 7,200 s: a backlog of 7.2 million messages. Afterwards it drains at \( 8{,}000 - 6{,}000 = 2{,}000 \)/s: 3,600 s, one hour. Messages arriving at the end of the peak wait \( 7.2 \times 10^6 / 8{,}000 = 900 \) s, 15 minutes.</p>
+      <p><b>3.</b> (i) The send succeeds, then the transaction fails to commit (a constraint violation at flush, a lost connection): consumers see an order that does not exist. (ii) The commit succeeds, but the send fails or the process crashes before it completes: the order exists and nobody downstream knows. (Sending after commit, in an <code>afterCommit</code> callback, removes case (i) but not (ii).) With an outbox, the event row is committed atomically with the order, and the relay publishes it eventually, at least once.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Queues">
+    <div class="q" data-answer="1">
+      <div class="q-text">Which delivery guarantee should a consumer be designed for by default?</div>
+      <div class="q-opts"><button class="q-opt">Exactly once</button><button class="q-opt">At least once: messages may be delivered more than once, so processing must be idempotent</button><button class="q-opt">At most once</button><button class="q-opt">Ordered exactly once</button></div>
+      <div class="q-explain"><b>Duplicates happen</b> whenever a consumer crashes between processing and acknowledging.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Consumers process 1,000 messages/s, arrivals are 900/s, and the backlog is 300,000. How long until it is drained?</div>
+      <div class="q-opts"><button class="q-opt">5 minutes</button><button class="q-opt">5.6 minutes</button><button class="q-opt">30 seconds</button><button class="q-opt">50 minutes</button></div>
+      <div class="q-explain"><b>\( 300{,}000 / (1{,}000 - 900) = 3{,}000 \) s.</b> Only the spare capacity drains a backlog.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What problem does the transactional outbox solve?</div>
+      <div class="q-opts"><button class="q-opt">Keeping a database change and the event announcing it consistent, without a distributed transaction</button><button class="q-opt">Making Kafka faster</button><button class="q-opt">Ordering messages across partitions</button><button class="q-opt">Removing duplicate messages</button></div>
+      <div class="q-explain"><b>One local transaction, then a relay.</b> Duplicates remain possible, so consumers stay idempotent.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="rate-limiting">
+  <div class="section-head">
+    <span class="section-num">SD4.2</span>
+    <div><h2>Rate Limiting and Load Shedding</h2><p>Refusing some work early, so the rest succeeds.</p></div>
+  </div>
+
+  <p class="lead-p">A service that accepts every request it receives will, sooner or later, receive more than it can handle: a traffic spike, a misbehaving client in a loop, a retry storm. Past capacity, latency climbs (Chapter 1's hockey stick), requests time out, and the work done for them is wasted. A service that refuses the excess quickly, with a clear error, keeps serving the rest. <strong>Rate limiting</strong> caps what each client may send; <strong>load shedding</strong> caps what the service as a whole accepts.</p>
+
+  <h3 id="limit-algorithms">Algorithms</h3>
+  <ul>
+    <li><strong>Token bucket</strong>: a bucket holds up to \( b \) tokens and refills at \( r \) per second; each request takes a token or is rejected. The long-run rate is \( r \), and a client that has been quiet may burst up to \( b \). The most widely used algorithm (Spring Cloud Gateway's Redis rate limiter, Bucket4j, AWS API Gateway, Envoy).</li>
+    <li><strong>Leaky bucket</strong>: requests join a queue drained at a constant rate. It smooths output perfectly, at the cost of added latency.</li>
+    <li><strong>Fixed window</strong>: a counter per calendar interval ("100 per second, per minute"). Cheap, but a client can send the full limit at the end of one window and again at the start of the next: twice the limit within one interval.</li>
+    <li><strong>Sliding window</strong>: count requests in the last interval, from a log of timestamps (exact, memory-hungry) or by weighting the previous fixed window's count (approximate, cheap).</li>
+  </ul>
+  <div class="eq"><span class="eq-label">Token bucket</span>
+    $$\text{tokens}(t) = \min\big(b,\; \text{tokens}(t_{\text{last}}) + r\,(t - t_{\text{last}})\big), \quad \text{accept if tokens} \ge 1 \text{ and then subtract } 1$$
+    <dl class="eq-legend">
+      <dt>\( r \)</dt><dd>refill rate: the sustained limit, requests per second</dd>
+      <dt>\( b \)</dt><dd>capacity: the largest burst after a quiet period</dd>
+    </dl>
+    <p class="eq-plain">Over any interval of length \( T \), at most \( b + rT \) requests are accepted. There is no timer: the refill is computed lazily from the elapsed time whenever a request arrives.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🪣</span><h4>Rate Limiter Lab: token bucket and windows</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-limiter"></div>
+  </div>
+  <p id="limiter-notes">With the defaults (limit 100/s, bucket of 100), the token bucket accepts 73.1% of all requests and 299 of the 645 in the burst: the 100 saved tokens absorb its start, then it passes 100 per second. Its busiest second has 199 acceptances, the limit plus the saved burst, which is exactly what a token bucket promises. Shrink the bucket to 1 and it becomes stricter than either window (51.1% accepted): with no savings, even background requests that happen to arrive close together are refused. Switch to the <b>fixed window</b>: its busiest second has 190 acceptances, 1.9 times the limit, all at the spike that straddles t = 12 s. The <b>sliding window</b> never exceeds 100 in any second and accepts 63.1% overall. Each is right for a different promise: the sliding window for "never more than r in any second", the token bucket for "r per second on average, with bursts of up to b".</p>
+
+  <p>The implementation is a few lines. The version below takes the clock as a parameter, which makes it deterministic and testable; in production you pass the current time and guard the method with a lock (or use an atomic compare-and-set).</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="token_bucket.py — a rate limiter with an explicit clock (Python 3.9+)"><code>"""A token-bucket rate limiter, driven by an explicit clock so the run is reproducible."""
+
+
+class TokenBucket:
+    def __init__(self, rate_per_s, capacity, now_ms=0):
+        self.rate = rate_per_s / 1000.0          # tokens per millisecond
+        self.capacity = capacity
+        self.tokens = float(capacity)            # start full: an idle client may burst
+        self.last_ms = now_ms
+
+    def try_acquire(self, now_ms):
+        # Refill for the time since the last call, never above capacity.
+        self.tokens = min(self.capacity, self.tokens + (now_ms - self.last_ms) * self.rate)
+        self.last_ms = now_ms
+        if self.tokens &gt;= 1:
+            self.tokens -= 1
+            return True
+        return False
+
+
+bucket = TokenBucket(rate_per_s=10, capacity=20)
+
+
+def phase(name, times_ms):
+    accepted = sum(bucket.try_acquire(t) for t in times_ms)
+    print(f"{name:40s} {accepted:3d} of {len(times_ms):3d} accepted")
+
+
+phase("burst of 30 at t = 0 s", [0] * 30)
+phase("steady 20/s for 3 s (t = 0-3 s)", [50 * i for i in range(60)])
+phase("quiet, then burst of 30 at t = 10 s", [10_000] * 30)
+phase("steady 5/s for 4 s (t = 10-14 s)", [10_000 + 200 * i for i in range(1, 21)])</code></pre>
+    <pre data-lang="text" data-title="output"><code>burst of 30 at t = 0 s                    20 of  30 accepted
+steady 20/s for 3 s (t = 0-3 s)           29 of  60 accepted
+quiet, then burst of 30 at t = 10 s       20 of  30 accepted
+steady 5/s for 4 s (t = 10-14 s)          20 of  20 accepted</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="TokenBucket.java — a rate limiter with an explicit clock (Java 17)"><code>import java.util.stream.LongStream;
+
+/** A token-bucket rate limiter, driven by an explicit clock so the run is reproducible. */
+public class TokenBucket {
+    private final double ratePerMs;
+    private final double capacity;
+    private double tokens;
+    private long lastMs;
+
+    TokenBucket(double ratePerSecond, double capacity, long nowMs) {
+        this.ratePerMs = ratePerSecond / 1000.0;
+        this.capacity = capacity;
+        this.tokens = capacity;                      // start full: an idle client may burst
+        this.lastMs = nowMs;
+    }
+
+    /** In production, pass System.nanoTime() / 1_000_000 and make this method synchronized. */
+    boolean tryAcquire(long nowMs) {
+        tokens = Math.min(capacity, tokens + (nowMs - lastMs) * ratePerMs);   // refill since last call
+        lastMs = nowMs;
+        if (tokens &gt;= 1) {
+            tokens -= 1;
+            return true;
+        }
+        return false;
+    }
+
+    static final TokenBucket bucket = new TokenBucket(10, 20, 0);
+
+    static void phase(String name, long[] timesMs) {
+        long accepted = LongStream.of(timesMs).filter(bucket::tryAcquire).count();
+        System.out.printf("%-40s %3d of %3d accepted%n", name, accepted, timesMs.length);
+    }
+
+    public static void main(String[] args) {
+        phase("burst of 30 at t = 0 s", new long[30]);
+        phase("steady 20/s for 3 s (t = 0-3 s)", LongStream.range(0, 60).map(i -&gt; 50 * i).toArray());
+        phase("quiet, then burst of 30 at t = 10 s", LongStream.generate(() -&gt; 10_000).limit(30).toArray());
+        phase("steady 5/s for 4 s (t = 10-14 s)", LongStream.rangeClosed(1, 20).map(i -&gt; 10_000 + 200 * i).toArray());
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>burst of 30 at t = 0 s                    20 of  30 accepted
+steady 20/s for 3 s (t = 0-3 s)           29 of  60 accepted
+quiet, then burst of 30 at t = 10 s       20 of  30 accepted
+steady 5/s for 4 s (t = 10-14 s)          20 of  20 accepted</code></pre>
+    </div>
+  </div>
+  <p>The output follows from the formula. The bucket starts full, so 20 of the first 30 requests pass. It is then empty, so during the next three seconds at 20 requests/s only the refill passes: \( 10 \times 2.95 \approx 29 \) requests. Seven quiet seconds refill it completely, so the second burst again gets 20, and a client sending 5 per second, below the limit, is never refused.</p>
+  <p>Across a fleet of servers, a per-instance limiter enforces only "limit ÷ instances" each, and drifts as instances come and go. A <strong>global limiter</strong> keeps the bucket in Redis and updates it atomically with a Lua script (one round trip per request), or uses a dedicated rate-limit service, as Envoy's global rate limiting does. Rejected requests get <code>429 Too Many Requests</code> (RFC 6585) with a <code>Retry-After</code> header saying when to try again, so well-behaved clients back off instead of hammering.</p>
+
+  <h3 id="load-shedding">Load shedding and admission control</h3>
+  <p>Per-client limits do not protect a service from the sum of many well-behaved clients. <strong>Load shedding</strong> rejects work when the service itself is near capacity, measured by CPU, by queue length, or best of all by the number of requests in flight (Little's law: rising concurrency at constant throughput means rising latency). Good shedding is:</p>
+  <ul>
+    <li><strong>Early</strong>: reject at the door, before any expensive work is done. A request rejected in 1 ms costs almost nothing; one that times out after 2 s has wasted 2 s of a worker.</li>
+    <li><strong>Prioritized</strong>: shed health checks last and analytics first; shed anonymous traffic before logged-in customers in checkout. Tag each request with a criticality and shed from the bottom.</li>
+    <li><strong>Adaptive</strong>: libraries such as Netflix's <code>concurrency-limits</code> and Envoy's adaptive concurrency filter adjust the allowed concurrency from measured latency, as TCP congestion control does with its window, so the limit tracks the real capacity.</li>
+  </ul>
+  <p>Clients can shed too. Google's SRE book describes <strong>client-side adaptive throttling</strong>: each client tracks how many requests it sent and how many the backend accepted over the last couple of minutes, and rejects new requests locally, without sending them, with probability</p>
+  <div class="eq"><span class="eq-label">Client-side adaptive throttling</span>
+    $$P(\text{reject locally}) = \max\left(0,\; \frac{\text{requests} - K \cdot \text{accepts}}{\text{requests} + 1}\right)$$
+    <p class="eq-plain">With \( K = 2 \), a client keeps sending normally while the backend accepts at least half of its requests. Beyond that, it stops sending the excess, so an overloaded backend is not also flooded with requests that it would reject anyway.</p>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Exercise SD4.2</span>
+    <ol>
+      <li>A token bucket has \( r = 50 \)/s and \( b = 100 \), and is full. A client sends 300 requests at once, then 80 per second for 10 seconds. How many are accepted?</li>
+      <li>A fixed-window limiter allows 1,000 requests per minute. What is the most a client can get through in any 60-second span, and how?</li>
+      <li>An API has 20 instances, each with a local token bucket of 50/s, intended as a per-customer limit of 1,000/s. Why does this fail, and what would you do?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The burst takes the 100 tokens: 100 accepted. Then the bucket is empty, so of 80/s only the refill of 50/s is accepted: 500 over 10 s. Total 600 of 1,100.</p>
+      <p><b>2.</b> 2,000: 1,000 in the last second of one window and 1,000 in the first second of the next, all within about 2 seconds.</p>
+      <p><b>3.</b> Requests are spread over instances by the load balancer, so a customer's traffic may be uneven across instances (some instances refuse while others are idle), and the total limit changes whenever the instance count changes (autoscaling to 40 instances doubles it). Keep the customer's bucket in Redis, updated atomically by a Lua script, or use an API gateway's global rate limiting; keep a generous local limit as a backstop for when Redis is unavailable.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Rate limiting">
+    <div class="q" data-answer="2">
+      <div class="q-text">A token bucket has rate 100/s and capacity 400. What is the most it accepts in any 2-second interval?</div>
+      <div class="q-opts"><button class="q-opt">200</button><button class="q-opt">400</button><button class="q-opt">600</button><button class="q-opt">800</button></div>
+      <div class="q-explain"><b>\( b + rT = 400 + 100 \times 2 = 600 \).</b> The saved burst plus the refill during the interval.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is it better to reject excess requests immediately than to queue them?</div>
+      <div class="q-opts"><button class="q-opt">Queued requests wait past their clients' timeouts, so the work done for them is wasted, and latency rises for everyone</button><button class="q-opt">Rejections are cached by browsers</button><button class="q-opt">Queues lose messages</button><button class="q-opt">HTTP does not allow queuing</button></div>
+      <div class="q-explain"><b>Fail fast, fail cheap.</b> A bounded wait keeps the work the service does useful.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which status code tells a client it was rate limited?</div>
+      <div class="q-opts"><button class="q-opt">503 Service Unavailable</button><button class="q-opt">429 Too Many Requests, ideally with a Retry-After header</button><button class="q-opt">403 Forbidden</button><button class="q-opt">408 Request Timeout</button></div>
+      <div class="q-explain"><b>429</b> (RFC 6585). 503 signals that the service as a whole is overloaded or down.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="timeouts-retries">
+  <div class="section-head">
+    <span class="section-num">SD4.3</span>
+    <div><h2>Timeouts, Retries and Circuit Breakers</h2><p>Containing failures instead of spreading them.</p></div>
+  </div>
+
+  <p class="lead-p">Most large outages are not caused by one component failing; they are caused by the way the rest of the system reacts to it. Threads pile up waiting on a slow dependency until the caller fails too (Chapter 1's Little's law), and clients retry until a struggling service is buried. The three tools in this section exist to stop that spread. Each is simple; setting them well takes the arithmetic below.</p>
+
+  <h3 id="timeouts">Timeouts and deadlines</h3>
+  <p>Every remote call needs a timeout, and several common Java HTTP clients have none (or an effectively infinite one) unless you set it. Without a timeout, one hung dependency eventually holds every thread in the caller.</p>
+  <ul>
+    <li><strong>Set both a connect timeout and a request timeout.</strong> Connecting should take milliseconds inside a data centre; a connect timeout of a few hundred milliseconds catches dead hosts quickly.</li>
+    <li><strong>Choose the request timeout from the dependency's latency distribution</strong>: a little above its p99 or p99.9, so that only genuinely stuck calls are cut off. A timeout below the p99 fails 1% of healthy calls; one far above it holds threads for nothing.</li>
+    <li><strong>Propagate deadlines.</strong> If the user's request must finish in 2 s and 1.4 s have been spent, the next call has 0.6 s, not its own default of 1 s. gRPC propagates deadlines natively; with HTTP, pass the remaining budget in a header. A service should not start work whose deadline has already passed.</li>
+  </ul>
+
+  <h3 id="retries">Retries, backoff and jitter</h3>
+  <p>Retries turn transient failures (a dropped connection, a restarting instance, a brief overload) into successes. They are safe only under two conditions: the operation is <strong>idempotent</strong> (Section SD4.4), and the failure is <strong>transient</strong>: retry connection errors, timeouts, <code>503</code> and <code>429</code>; never retry <code>400</code> or <code>404</code>, which will fail the same way every time.</p>
+  <p>The danger is that retries multiply load exactly when a service is least able to take it. Two techniques spread them out:</p>
+  <div class="eq"><span class="eq-label">Exponential backoff with full jitter</span>
+    $$\text{sleep}_n = \text{random}\big(0,\; \min(\text{cap},\; \text{base} \cdot 2^{n})\big)$$
+    <dl class="eq-legend">
+      <dt>\( n \)</dt><dd>the retry number, from 0</dd>
+      <dt>base, cap</dt><dd>first delay (such as 100 ms) and maximum delay (such as 10 s)</dd>
+    </dl>
+    <p class="eq-plain">The delay doubles with each attempt so that persistent failures generate less and less traffic, and it is randomized so that clients that failed together do not retry together. Marc Brooker's analysis for AWS (2015) found "full jitter" (a uniform random delay up to the backoff) the best simple choice.</p>
+  </div>
+  <p>Backoff and jitter spread retries out in time, but they do not reduce how many are sent. For that you need two further rules:</p>
+  <ul>
+    <li><strong>A retry budget</strong>: allow retries only while they are a small share, such as 10%, of all requests, and otherwise fail immediately. gRPC's retry throttling and the AWS SDKs' retry quota both work this way, as a token bucket that requests fill and retries drain.</li>
+    <li><strong>Retry at one layer only.</strong> If each layer of a call chain retries independently, attempts multiply.</li>
+  </ul>
+  <div class="worked"><div class="w-head">Retry amplification</div><div class="w-body">
+    <p>A request passes through an API gateway, a backend-for-frontend, a domain service and a database. Each of the three callers makes 1 attempt plus 3 retries on failure. The database starts failing.</p>
+    <ol class="w-steps">
+      <li><strong>Domain service:</strong> up to 4 attempts on the database per call it receives.</li>
+      <li><strong>Backend-for-frontend:</strong> up to 4 calls to the domain service, each causing up to 4 database attempts: 16.</li>
+      <li><strong>Gateway:</strong> up to 4 calls to the backend-for-frontend: \( 4^3 = 64 \) database attempts per user request.</li>
+    </ol>
+    <div class="answer">A struggling database receives up to 64 times its normal load from the same users, the opposite of what it needs to recover. Retry in one place (usually the layer closest to the failing dependency, which knows whether the error is transient), make the others fail fast, and cap retries with a budget.</div>
+  </div></div>
+
+  <h3 id="metastable">Retry storms and metastable failures</h3>
+  <p>The worst case has a name: a <strong>metastable failure</strong> (Bronson and colleagues, HotOS 2021). A trigger, such as a brief capacity drop, pushes a system into overload; requests start timing out; clients retry; and the extra load keeps the system overloaded after the trigger is gone. The system has two stable states, healthy and failed, and something must actively remove load to get it back. The demo below shows the mechanism.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🌪️</span><h4>Retry Storm Lab: backoff, budgets and shedding</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-storm"></div>
+  </div>
+  <p id="storm-notes">Start with the default: demand at 70% of capacity, backoff with full jitter, unbounded queue. During the degraded period the queue grows until requests wait longer than the 1 s timeout; clients retry, and the load arriving at the service climbs to 3.3 times its capacity. When capacity returns at t = 15 s nothing improves: every request now waits behind abandoned ones, 86% of all the work the service does is wasted, and goodput does not recover in the remaining 45 seconds. Switch between immediate retries, exponential backoff and backoff with jitter: the outcome is the same, because they change when retries are sent, not how many. With <b>no retries</b> the service recovers 6.1 s after capacity returns, the time it takes to drain the backlog; with the <b>retry budget</b>, 8.7 s. Now turn on the <b>bounded queue</b>: every policy recovers within a fraction of a second and wasted work falls to about 3%, because no request ever waits longer than half a second, so everything the service completes is still wanted. Retries still inflate the arriving load (five times capacity with immediate retries), but a rejection at the door costs almost nothing. Finally raise demand to 90% with the unbounded queue: even the budget fails, because 90% demand plus 10% retries already fills the whole capacity, and the backlog can never drain.</p>
+
+  <h3 id="circuit-breakers">Circuit breakers and bulkheads</h3>
+  <p>A <strong>circuit breaker</strong>, a pattern popularized by Michael Nygard's <em>Release It!</em>, wraps calls to a dependency and watches their outcomes. In the <strong>closed</strong> state calls pass through. When the failure rate over a recent window crosses a threshold, it <strong>opens</strong>, and calls fail immediately without touching the dependency, giving it room to recover and freeing the caller's threads. After a wait it goes <strong>half-open</strong> and lets a few trial calls through: if they succeed it closes, otherwise it opens again. A <strong>bulkhead</strong> gives each dependency its own limited pool of threads or concurrent calls, so a slow dependency can exhaust only its own share. Resilience4j provides both (and retries, rate limiters and time limiters) as composable decorators, with Spring Boot integration through annotations such as <code>@CircuitBreaker</code> and <code>@Retry</code>.</p>
+  <p>The program below runs 14 requests through a retry wrapped around a circuit breaker. The dependency fails for requests 4 to 8. In Java it uses Resilience4j; the Python version implements the same count-based breaker in a few dozen lines, so you can see the state machine. Both print the same thing.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="resilience.py — retry with full jitter and a circuit breaker (Python 3.9+)"><code>"""Retries with jittered backoff inside, a circuit breaker around the dependency.
+Plain Python, mirroring the semantics of Resilience4j's count-based breaker."""
+import random
+import time
+from collections import deque
+
+
+class DependencyError(Exception):
+    pass
+
+
+class CallNotPermitted(Exception):
+    pass
+
+
+class CircuitBreaker:
+    def __init__(self, window=10, min_calls=5, failure_rate=0.5, open_s=0.5, half_open_calls=2):
+        self.window, self.min_calls, self.failure_rate = window, min_calls, failure_rate
+        self.open_s, self.half_open_calls = open_s, half_open_calls
+        self.state, self.outcomes, self.opened_at, self.trials = "CLOSED", deque(maxlen=window), 0.0, []
+
+    def call(self, fn):
+        if self.state == "OPEN":
+            if time.monotonic() - self.opened_at &lt; self.open_s:
+                raise CallNotPermitted()
+            self.state, self.trials = "HALF_OPEN", []
+        if self.state == "HALF_OPEN" and len(self.trials) &gt;= self.half_open_calls:
+            raise CallNotPermitted()
+        try:
+            result = fn()
+            self._record(True)
+            return result
+        except DependencyError:
+            self._record(False)
+            raise
+
+    def _record(self, ok):
+        if self.state == "HALF_OPEN":
+            self.trials.append(ok)
+            if len(self.trials) == self.half_open_calls:
+                failed = self.trials.count(False) / len(self.trials)
+                self._transition("OPEN" if failed &gt;= self.failure_rate else "CLOSED")
+            return
+        self.outcomes.append(ok)
+        if len(self.outcomes) &gt;= self.min_calls:
+            if self.outcomes.count(False) / len(self.outcomes) &gt;= self.failure_rate:
+                self._transition("OPEN")
+
+    def _transition(self, state):
+        self.state = state
+        self.outcomes.clear()
+        if state == "OPEN":
+            self.opened_at = time.monotonic()
+
+
+def retry(fn, attempts=3, base_s=0.02, cap_s=1.0):
+    """Exponential backoff with full jitter; fast-fails from the breaker are not retried."""
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except DependencyError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(random.uniform(0, min(cap_s, base_s * 2 ** attempt)))
+
+
+dependency_down, dependency_calls = False, 0
+
+
+def call_dependency():
+    global dependency_calls
+    dependency_calls += 1
+    if dependency_down:
+        raise DependencyError("503 from inventory service")
+    return "ok"
+
+
+breaker = CircuitBreaker()
+for request in range(1, 15):
+    if request == 4:
+        dependency_down = True            # the outage starts
+    if request == 9:
+        dependency_down = False           # and ends, unknown to the client
+    if request == 11:
+        time.sleep(0.6)                   # time passes: the open period expires
+        print("            ... 600 ms later ...")
+    before = dependency_calls
+    try:
+        retry(lambda: breaker.call(call_dependency))
+        outcome = "ok"
+    except CallNotPermitted:
+        outcome = "rejected fast"
+    except DependencyError:
+        outcome = "failed"
+    print(f"request {request:2d}: {outcome:14s} dependency calls {dependency_calls - before}   breaker {breaker.state}")
+print(f"total dependency calls: {dependency_calls}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>request  1: ok             dependency calls 1   breaker CLOSED
+request  2: ok             dependency calls 1   breaker CLOSED
+request  3: ok             dependency calls 1   breaker CLOSED
+request  4: failed         dependency calls 3   breaker OPEN
+request  5: rejected fast  dependency calls 0   breaker OPEN
+request  6: rejected fast  dependency calls 0   breaker OPEN
+request  7: rejected fast  dependency calls 0   breaker OPEN
+request  8: rejected fast  dependency calls 0   breaker OPEN
+request  9: rejected fast  dependency calls 0   breaker OPEN
+request 10: rejected fast  dependency calls 0   breaker OPEN
+            ... 600 ms later ...
+request 11: ok             dependency calls 1   breaker HALF_OPEN
+request 12: ok             dependency calls 1   breaker CLOSED
+request 13: ok             dependency calls 1   breaker CLOSED
+request 14: ok             dependency calls 1   breaker CLOSED
+total dependency calls: 10</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Resilience.java — Resilience4j Retry around a CircuitBreaker (Java 17, Resilience4j 2.4)"><code>import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
+import java.time.Duration;
+import java.util.function.Supplier;
+
+/** Retries with jittered backoff inside, a circuit breaker around the dependency. */
+public class Resilience {
+    static class DependencyException extends RuntimeException {
+        DependencyException(String m) { super(m); }
+    }
+
+    static boolean dependencyDown = false;
+    static int dependencyCalls = 0;
+
+    static String callDependency() {
+        dependencyCalls++;
+        if (dependencyDown) throw new DependencyException("503 from inventory service");
+        return "ok";
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        CircuitBreaker breaker = CircuitBreaker.of("inventory", CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                .slidingWindowSize(10)                       // judge the last 10 calls
+                .minimumNumberOfCalls(5)                     // ...once there are at least 5
+                .failureRateThreshold(50)                    // open at 50% failures
+                .waitDurationInOpenState(Duration.ofMillis(500))
+                .permittedNumberOfCallsInHalfOpenState(2)    // trial calls before closing again
+                .build());
+        Retry retry = Retry.of("inventory", RetryConfig.custom()
+                .maxAttempts(3)                              // 1 try + 2 retries
+                .intervalFunction(IntervalFunction.ofExponentialRandomBackoff(Duration.ofMillis(20), 2.0, 1.0))
+                .retryExceptions(DependencyException.class)
+                .ignoreExceptions(CallNotPermittedException.class)   // never retry a fast-fail
+                .build());
+
+        // Retry is the outer layer: each attempt passes through the breaker.
+        Supplier&lt;String&gt; guarded = Retry.decorateSupplier(retry,
+                CircuitBreaker.decorateSupplier(breaker, Resilience::callDependency));
+
+        for (int request = 1; request &lt;= 14; request++) {
+            if (request == 4) dependencyDown = true;         // the outage starts
+            if (request == 9) dependencyDown = false;        // and ends, unknown to the client
+            if (request == 11) {
+                Thread.sleep(600);                           // time passes: the open period expires
+                System.out.println("            ... 600 ms later ...");
+            }
+            int before = dependencyCalls;
+            String outcome;
+            try {
+                guarded.get();
+                outcome = "ok";
+            } catch (CallNotPermittedException e) {
+                outcome = "rejected fast";
+            } catch (DependencyException e) {
+                outcome = "failed";
+            }
+            System.out.printf("request %2d: %-14s dependency calls %d   breaker %s%n",
+                    request, outcome, dependencyCalls - before, breaker.getState());
+        }
+        System.out.println("total dependency calls: " + dependencyCalls);
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>request  1: ok             dependency calls 1   breaker CLOSED
+request  2: ok             dependency calls 1   breaker CLOSED
+request  3: ok             dependency calls 1   breaker CLOSED
+request  4: failed         dependency calls 3   breaker OPEN
+request  5: rejected fast  dependency calls 0   breaker OPEN
+request  6: rejected fast  dependency calls 0   breaker OPEN
+request  7: rejected fast  dependency calls 0   breaker OPEN
+request  8: rejected fast  dependency calls 0   breaker OPEN
+request  9: rejected fast  dependency calls 0   breaker OPEN
+request 10: rejected fast  dependency calls 0   breaker OPEN
+            ... 600 ms later ...
+request 11: ok             dependency calls 1   breaker HALF_OPEN
+request 12: ok             dependency calls 1   breaker CLOSED
+request 13: ok             dependency calls 1   breaker CLOSED
+request 14: ok             dependency calls 1   breaker CLOSED
+total dependency calls: 10</code></pre>
+    </div>
+  </div>
+  <p>Follow the breaker. Requests 1–3 succeed. Request 4 fails three times (one try and two retries); after the third failure the window holds 6 calls, 3 of them failed: 50%, the threshold, so the breaker opens. Requests 5–10 are rejected at once with zero calls to the dependency, even though it recovered at request 9: the breaker does not know yet. After the 500 ms open period, request 11 is let through as a trial (half-open), request 12 is the second trial, and both succeed, so the breaker closes. Without the breaker, requests 5–8 would have made 12 more calls to a failing service, and each would have held a thread through its retries.</p>
+  <p>Three configuration rules: retry <em>inside</em> the breaker's protection but never retry the breaker's own fast-fail (<code>CallNotPermittedException</code>); size the window and minimum number of calls so that a handful of errors at low traffic does not open it; and give every breaker a fallback (Section SD4.4) so that "open" means "degraded", not "error page". Phase 13 applies these patterns to LLM providers, where rate limits and slow responses are routine.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD4.3</span>
+    <ol>
+      <li>A dependency's latency has p50 40 ms, p99 180 ms and p99.9 900 ms. The caller's own SLO is p99 under 500 ms. Choose a timeout and a retry policy, and explain the trade-off.</li>
+      <li>With base 100 ms, cap 5 s and full jitter, what is the range of the delay before the 1st, 3rd and 7th retry?</li>
+      <li>In the Retry Storm Lab, with the default demand of 70%, which settings recover after the degradation ends, and why does adding jitter alone not help?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> One reasonable choice: a timeout of about 250 ms (above the p99, so healthy calls rarely time out) and one retry, issued at once on another instance, or hedged (Chapter 1). Worst case about 500 ms, within the SLO. Waiting for the p99.9 (900 ms) would protect the slowest 0.1% of calls from being cut off, but would blow the caller's SLO on every slow call; it is better to cut them off and retry elsewhere. Add a retry budget so that retries stop when the dependency is broadly unhealthy rather than having a few slow instances.</p>
+      <p><b>2.</b> Before retry \( n \) (from 0), the cap on the delay is \( \min(5{,}000, 100 \cdot 2^n) \) ms. 1st (n = 0): 0–100 ms. 3rd (n = 2): 0–400 ms. 7th (n = 6): \( \min(5{,}000, 6{,}400) \): 0–5,000 ms.</p>
+      <p><b>3.</b> With an unbounded queue, only "no retries" and the retry budget recover; every policy with three unconditional retries stays down, whatever its timing. With the bounded queue every policy recovers within a fraction of a second. Jitter changes when retries are sent, not how many: once every attempt times out, each request becomes four attempts, the arrival rate is far above capacity, and the queue never drains. The cure is to reduce the work, with budgets, shedding, or a circuit breaker.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Timeouts and retries">
+    <div class="q" data-answer="3">
+      <div class="q-text">Three layers each retry up to 2 times (3 attempts per call). How many attempts can reach the bottom service per user request?</div>
+      <div class="q-opts"><button class="q-opt">3</button><button class="q-opt">6</button><button class="q-opt">9</button><button class="q-opt">27</button></div>
+      <div class="q-explain"><b>\( 3^3 = 27 \).</b> Attempts multiply across layers; retry in one place.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does a circuit breaker do when it is open?</div>
+      <div class="q-opts"><button class="q-opt">Retries every call three times</button><button class="q-opt">Fails calls immediately without calling the dependency, until a wait period passes and trial calls succeed</button><button class="q-opt">Queues calls until the dependency recovers</button><button class="q-opt">Sends calls to a random backup</button></div>
+      <div class="q-explain"><b>Fail fast.</b> The dependency gets room to recover; the caller keeps its threads.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can a system stay down after the problem that triggered an overload has gone away?</div>
+      <div class="q-opts"><button class="q-opt">Retries and work on already-abandoned requests keep the load above capacity: a metastable failure</button><button class="q-opt">Caches never refill</button><button class="q-opt">The load balancer forgets the backends</button><button class="q-opt">Timeouts reset to zero</button></div>
+      <div class="q-explain"><b>Two stable states.</b> Something must actively shed load to return to the healthy one.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="idempotency">
+  <div class="section-head">
+    <span class="section-num">SD4.4</span>
+    <div><h2>Idempotency and Graceful Degradation</h2><p>Making "try again" safe, coordinating work across services, and failing partially instead of completely.</p></div>
+  </div>
+
+  <p class="lead-p">Retries, at-least-once delivery and outbox relays all deliver the same request more than once. That is harmless only if doing something twice has the same effect as doing it once. This property, <strong>idempotency</strong>, is what turns the unreliable delivery of real networks into reliable outcomes.</p>
+
+  <h3 id="idempotency-keys">Idempotent operations and idempotency keys</h3>
+  <p>Some operations are naturally idempotent: <code>PUT</code> a resource to a given state, <code>DELETE</code> it, set a field to a value. Others are not: <code>POST</code> a payment, append a line, increment a counter. For those, the client attaches a unique <strong>idempotency key</strong> to each logical operation (a UUID generated once, and reused on every retry of that operation), and the server remembers the keys it has processed. Stripe's API popularized the pattern with an <code>Idempotency-Key</code> header, and an IETF draft is standardizing it.</p>
+  <div class="worked"><div class="w-head">A payment request that timed out</div><div class="w-body">
+    <p>A checkout service calls the payment service: <code>POST /payments</code>, amount 49.90, with <code>Idempotency-Key: 7c1e…</code>. The payment succeeds, but the response is lost and the call times out. The checkout service retries with the same key.</p>
+    <ol class="w-steps">
+      <li><strong>First request:</strong> the payment service, in one database transaction, inserts <code>(key, request_hash, status='IN_PROGRESS')</code> into an <code>idempotency_keys</code> table with a unique constraint on <code>key</code>, charges the card through the provider (passing the key on, since the provider has its own idempotency), stores the response, and marks the key complete.</li>
+      <li><strong>Retry:</strong> the insert violates the unique constraint. The service loads the stored row: it is complete, so it returns the stored response, without charging again.</li>
+      <li><strong>Concurrent duplicate:</strong> if the retry arrives while the first is still running, the row is <code>IN_PROGRESS</code>; return <code>409 Conflict</code> (or wait briefly), never a second charge.</li>
+      <li><strong>Misuse:</strong> if the same key arrives with a different amount, the stored request hash does not match: reject with <code>422</code>, because the client has a bug.</li>
+    </ol>
+    <div class="answer">The customer is charged exactly once although the request arrived twice. Keys are kept for a bounded time (Stripe documents 24 hours), long enough to cover any retry. The same idea makes message consumers idempotent: store each processed message id in the same transaction as the message's effect, and skip ids already seen.</div>
+  </div></div>
+
+  <h3 id="sagas">Sagas: workflows across services</h3>
+  <p>An order may need to reserve stock in the inventory service, charge the customer in the payment service and book a courier in the shipping service. Each has its own database, so no single transaction can cover them. A <strong>saga</strong> (Garcia-Molina and Salem, 1987) runs the steps as a sequence of local transactions and, if a step fails, runs <strong>compensating actions</strong> for the steps already done: release the stock, refund the payment. Sagas are coordinated either by <strong>orchestration</strong>, where a central workflow tells each service what to do (Temporal, Camunda, or a state machine in your own service), or by <strong>choreography</strong>, where each service reacts to the previous one's events. Orchestration is easier to follow and to monitor; choreography has fewer moving parts for short flows. Either way, every step and every compensation must be idempotent, because each will sometimes run twice, and the system must tolerate the intermediate states being visible: for a few seconds, stock is reserved for an order that will be cancelled.</p>
+
+  <h3 id="degradation">Graceful degradation</h3>
+  <p>When a dependency fails, the best response is usually neither an error nor waiting, but a <strong>worse answer quickly</strong>. Decide in advance, for each dependency, what the product does without it:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Dependency down</th><th>Degraded behaviour</th></tr></thead>
+    <tbody>
+      <tr><td>Recommendations</td><td>Show best-sellers from a static list, or hide the panel</td></tr>
+      <tr><td>Reviews, comments</td><td>Serve the cached copy (<code>stale-if-error</code>, Chapter 2), or omit the section</td></tr>
+      <tr><td>Search</td><td>Fall back to a simpler database query on titles</td></tr>
+      <tr><td>Payment provider A</td><td>Route to provider B; if both fail, accept the order and charge asynchronously, for trusted customers</td></tr>
+      <tr><td>Email service</td><td>Queue the email (outbox); nobody needs it within the request</td></tr>
+      <tr><td>Inventory</td><td>Accept orders against a conservative cached stock level, reconcile later</td></tr>
+    </tbody>
+  </table></div>
+  <p>Degradation needs mechanisms: fallbacks in the circuit breakers, <strong>feature flags and kill switches</strong> that turn off expensive features under load without a deployment, and deliberate <strong>brownouts</strong> that shed optional work first. And it needs testing, because fallback code that never runs does not work when it is finally needed: inject failures in staging and, carefully, in production (chaos engineering, popularized by Netflix's Chaos Monkey).</p>
+
+  <div class="exercise"><span class="ex-title">Exercise SD4.4</span>
+    <ol>
+      <li>Which of these are idempotent as written? (a) <code>UPDATE account SET email = ? WHERE id = ?</code>; (b) <code>UPDATE account SET balance = balance - 10 WHERE id = ?</code>; (c) <code>INSERT INTO likes (user_id, post_id) ... ON CONFLICT DO NOTHING</code>; (d) sending a "your order shipped" email.</li>
+      <li>A Kafka consumer reads <code>PaymentCaptured</code> events and inserts invoices into PostgreSQL. Design it so that redelivered events never create duplicate invoices.</li>
+      <li>Design the saga for "book a trip": flight, hotel and car, each a separate service. Give the order of steps, the compensations, and which step you would do last, and why.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) Yes: setting a value twice leaves the same state. (b) No: each run subtracts again; make it idempotent with an operation id (a ledger row with a unique id, from which the balance is derived). (c) Yes: the unique key makes the second insert a no-op. (d) No: a second email is sent; record "shipped email sent for order X" in the same transaction as queuing it, or have the email service deduplicate by a message id.</p>
+      <p><b>2.</b> Give the <code>invoices</code> table a unique constraint on <code>payment_id</code> (the event's natural key) and insert with <code>ON CONFLICT DO NOTHING</code>, committing the offset only after the transaction succeeds. Or keep a <code>processed_events(event_id)</code> table updated in the same transaction as the invoice. A redelivery then finds the row and does nothing.</p>
+      <p><b>3.</b> Reserve the parts with the most availability risk first and the hardest-to-undo step last: reserve flight (compensation: cancel reservation), reserve hotel (cancel), reserve car (cancel), then charge the customer, then confirm the bookings. Charging last avoids refunds, which are slow, cost fees and annoy customers; reservations are cheap to release. Every step is keyed by the trip id, so a retried step or compensation has no extra effect, and an orchestrator records the saga's state so it can resume after a crash.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Idempotency">
+    <div class="q" data-answer="2">
+      <div class="q-text">A client retries <code>POST /payments</code> after a timeout. What prevents a double charge?</div>
+      <div class="q-opts"><button class="q-opt">A shorter timeout</button><button class="q-opt">A circuit breaker</button><button class="q-opt">An idempotency key, stored by the server with a unique constraint, so the retry returns the first result</button><button class="q-opt">Using PUT instead of POST without changing the server</button></div>
+      <div class="q-explain"><b>Remember what was done.</b> The key identifies the operation, not the request attempt.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does a saga use instead of a distributed transaction?</div>
+      <div class="q-opts"><button class="q-opt">A sequence of local transactions, with compensating actions to undo completed steps if a later one fails</button><button class="q-opt">Two-phase commit across all services</button><button class="q-opt">A global lock</button><button class="q-opt">Retries until every step succeeds</button></div>
+      <div class="q-explain"><b>Forward steps, backward compensations.</b> Intermediate states are visible, so design for them.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The recommendation service is down. What should the product page do?</div>
+      <div class="q-opts"><button class="q-opt">Return a 500 error</button><button class="q-opt">Wait for the recommendation service to recover</button><button class="q-opt">Retry until it succeeds</button><button class="q-opt">Render the page with a fallback (best-sellers or no panel), because recommendations are a soft dependency</button></div>
+      <div class="q-explain"><b>Degrade, do not fail.</b> Decide in advance which dependencies are optional.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A topic receives 5,000 messages/s; consumers handle 6,000/s. A deployment stops consumption for 4 minutes. Compute the backlog, the drain time, and the longest wait of any message.</li>
+      <li><span class="lvl e">warm-up</span>A client is limited by a token bucket with \( r = 20 \)/s, \( b = 60 \). It has been idle for a minute and then sends 100 requests per second for 3 seconds. How many are accepted in each of the three seconds?</li>
+      <li><span class="lvl m">core</span>A request goes gateway → service A → service B. The gateway's deadline is 2 s, B's latency p99 is 300 ms, and today both the gateway and A retry twice with a 1 s timeout. Compute the worst-case number of attempts on B and the worst-case latency, and propose a better configuration.</li>
+      <li><span class="lvl m">core</span>Design the idempotency mechanism for <code>POST /orders</code> in a Spring Boot service with PostgreSQL: the table, the transaction boundaries, the responses for a completed duplicate, an in-flight duplicate and a mismatched duplicate, and how long keys are kept.</li>
+      <li><span class="lvl m">core</span>A service's dependency starts returning errors for 30% of calls. The service retries each failed call up to 3 times immediately. By what factor does the load on the dependency grow? What if the error rate is 90%?</li>
+      <li><span class="lvl h">challenge</span>Design the resilience of a checkout that depends on cart, pricing, inventory, payment, fraud scoring, recommendations and email. Classify each dependency as hard or soft, give timeouts, retry policies, breakers and fallbacks, decide what becomes asynchronous, and describe how the checkout behaves when (a) fraud scoring is down, (b) the payment provider is slow, (c) traffic is three times the planned peak.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Backlog \( 5{,}000 \times 240 = 1.2 \) million. Drain at \( 6{,}000 - 5{,}000 = 1{,}000 \)/s: 1,200 s, 20 minutes. A message arriving at the start of the outage waits the whole 240 s and is then processed first; one arriving at the end waits behind 1.2 million others, about \( 1.2 \times 10^6 / 6{,}000 = 200 \) s. In between, the wait falls linearly from 240 s to 200 s, so the longest wait is about 4 minutes.</p>
+      <p><b>2.</b> Second 1: the 60 saved tokens plus 20 refilled: about 80 accepted. Seconds 2 and 3: only the refill, about 20 each. Total about 120 of 300.</p>
+      <p><b>3.</b> Attempts on B: \( 3 \times 3 = 9 \). Worst-case latency: the gateway's 3 attempts each wait up to 1 s for A, so about 3 s, beyond the 2 s deadline (in the meantime, A's own retries keep B busy for requests the user has abandoned). Better: no retries at the gateway; A calls B with a timeout of about 400 ms (above B's p99) and at most one retry with jitter, within a retry budget; the gateway's deadline is propagated so that A never starts a call that cannot finish in time; a circuit breaker around B in A, with a fallback.</p>
+      <p><b>4.</b> Table <code>idempotency_keys(key uuid primary key, request_hash text, status text, response_code int, response_body jsonb, created_at timestamptz)</code>. In a first transaction, insert the key as <code>IN_PROGRESS</code> (on a unique violation, load the row instead). Do the work and store the response in a second transaction, together with the order itself, so the order and the completed key commit atomically. Completed duplicate: return the stored status and body. In-flight duplicate: <code>409 Conflict</code> with <code>Retry-After</code>. Mismatched request hash: <code>422</code>. Delete keys older than 24 hours to a week with a scheduled job, and handle keys stuck <code>IN_PROGRESS</code> after a crash (expire them after a timeout so the client's retry can proceed).</p>
+      <p><b>5.</b> With error rate \( e \) and up to 3 retries, the expected number of attempts per call is \( 1 + e + e^2 + e^3 \). At 30%: \( 1 + 0.3 + 0.09 + 0.027 \approx 1.42 \): 42% more load. At 90%: \( 1 + 0.9 + 0.81 + 0.73 \approx 3.44 \): more than three times the load on a dependency that is already failing, which is why retry budgets cap retries at a small share of requests.</p>
+      <p><b>6.</b> One sound design. <em>Hard dependencies:</em> cart, pricing, inventory (reservation), payment. <em>Soft:</em> fraud scoring (with a policy fallback), recommendations, email. <em>Timeouts:</em> from each dependency's p99 (for example 200 ms for cart and pricing, 300 ms for inventory, 2–3 s for the payment provider, which is slow by nature), all within a propagated checkout deadline of about 5 s. <em>Retries:</em> one jittered retry for idempotent reads and for payment with an idempotency key, within a 10% budget; none at the edge. <em>Breakers and bulkheads:</em> one per dependency, with separate connection pools so that a slow payment provider cannot take the threads that serve cart and pricing. <em>Asynchronous:</em> confirmation email and analytics through the outbox; recommendations loaded by the browser after the page. <em>(a) Fraud down:</em> the breaker opens; fall back to rules (approve small orders from customers with history, hold large or first-time orders for later review). <em>(b) Payment slow:</em> the bulkhead caps concurrent payment calls, so excess checkouts get a fast "please retry" (or are queued as pending orders for trusted customers) instead of exhausting threads; fail over to a second provider if one is configured. <em>(c) 3× traffic:</em> autoscale stateless tiers; admission control at the gateway sheds browsing and recommendation traffic before checkout traffic; a queue page (a virtual waiting room) for extreme peaks protects the hard dependencies.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Release It!, 2nd edition</span><span class="rl-meta">Nygard · Pragmatic Bookshelf, 2018</span><span class="rl-why">Stability patterns (timeouts, circuit breakers, bulkheads, shedding) and the antipatterns behind real outages.</span></li>
+    <li><span class="rl-title">Site Reliability Engineering, chapters 21–22</span><span class="rl-meta">Beyer, Jones, Petoff &amp; Murphy (eds.) · O'Reilly, 2016 (free online)</span><span class="rl-why">"Handling Overload" and "Addressing Cascading Failures": criticality, client-side throttling, retry budgets and deadlines at Google.</span></li>
+    <li><span class="rl-title">Exponential Backoff and Jitter</span><span class="rl-meta">Brooker · AWS Architecture Blog, 2015</span><span class="rl-why">Simulations comparing backoff strategies, and the case for full jitter.</span></li>
+    <li><span class="rl-title">Amazon Builders' Library: "Timeouts, retries, and backoff with jitter"; "Using load shedding to avoid overload"; "Making retries safe with idempotent APIs"</span><span class="rl-meta">Brooker; Yanacek; Featonby · aws.amazon.com/builders-library</span><span class="rl-why">How AWS sets timeouts, sheds load and designs idempotent APIs, with the reasoning behind each choice.</span></li>
+    <li><span class="rl-title">Metastable Failures in Distributed Systems</span><span class="rl-meta">Bronson, Aghayev, Charapko &amp; Zhu · HotOS, 2021</span><span class="rl-why">Why systems stay down after their trigger is gone, and how to design them so they do not.</span></li>
+    <li><span class="rl-title">Designing Robust and Predictable APIs with Idempotency</span><span class="rl-meta">Leach · Stripe blog, 2017</span><span class="rl-why">Idempotency keys as Stripe implemented them, with the failure cases that motivate each detail.</span></li>
+    <li><span class="rl-title">Sagas</span><span class="rl-meta">Garcia-Molina &amp; Salem · SIGMOD, 1987</span><span class="rl-why">The original proposal for long-lived transactions with compensations.</span></li>
+    <li><span class="rl-title">Enterprise Integration Patterns</span><span class="rl-meta">Hohpe &amp; Woolf · Addison-Wesley, 2003</span><span class="rl-why">The vocabulary of messaging: channels, dead-letter queues, idempotent receivers, process managers.</span></li>
+    <li><span class="rl-title">Designing Data-Intensive Applications, chapter 11</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Message brokers versus logs, change data capture, and exactly-once semantics in stream processing.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Refuse early, retry rarely, make repeats harmless.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Queue vs log">Queue: delete on ack, competing consumers, no replay. Log: retained, offsets, ordered per partition, replay, many consumer groups.</div>
+    <div class="flash" data-front="Delivery guarantees">At most once (ack first), at least once (ack after; the default), exactly-once effect = at-least-once + idempotent consumer.</div>
+    <div class="flash" data-front="Backlog arithmetic">Drain time = B / (μ − λ). Wait ≈ B / μ. Headroom decides how long an outage lasts.</div>
+    <div class="flash" data-front="Transactional outbox">Write the event to an outbox table in the same transaction; a relay (CDC) publishes it at least once.</div>
+    <div class="flash" data-front="Token bucket">Refill r/s up to b; spend one per request. At most b + rT in any interval T.</div>
+    <div class="flash" data-front="Fixed vs sliding window">Fixed windows allow 2× the limit across a boundary; sliding windows do not, but give no credit for idle time.</div>
+    <div class="flash" data-front="Load shedding">Reject early, by priority, from concurrency or queue length; adaptive limits track real capacity.</div>
+    <div class="flash" data-front="Timeouts">Connect and request timeouts on every call; request timeout just above the dependency's p99; propagate deadlines.</div>
+    <div class="flash" data-front="Full jitter">sleep = random(0, min(cap, base · 2ⁿ)). Spreads retries in time, does not reduce their number.</div>
+    <div class="flash" data-front="Retry amplification">k attempts per layer, d layers → kᵈ attempts at the bottom. Retry at one layer, with a budget.</div>
+    <div class="flash" data-front="Metastable failure">Overload persists after the trigger because retries and abandoned work keep load above capacity.</div>
+    <div class="flash" data-front="Circuit breaker">Closed → open on failure rate → half-open trials → closed. Fails fast, frees threads, needs a fallback.</div>
+    <div class="flash" data-front="Idempotency key">Client-chosen id per operation; server stores key → result under a unique constraint and replays the result.</div>
+    <div class="flash" data-front="Saga">Local transactions with compensations, orchestrated or choreographed; every step idempotent.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>List every outbound call in one of your services with its connect timeout, request timeout and retry policy. Find the ones with no timeout and the ones that retry at more than one layer.</li>
+      <li>Add a Resilience4j <code>Bulkhead</code> to <code>Resilience.java</code> with 2 concurrent calls, call it from 10 threads, and observe the rejections.</li>
+      <li>In the Retry Storm Lab, find the highest demand at which the retry budget still recovers with an unbounded queue, and explain the number.</li>
+      <li>Pick a non-idempotent endpoint you own and write down how you would add idempotency keys, including the table and the response for each duplicate case.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-sd-04.js"></script>
+</body>
+</html>
