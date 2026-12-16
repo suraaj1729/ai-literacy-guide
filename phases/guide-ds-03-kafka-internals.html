@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Distributed Systems 3 · Kafka Internals — The One Guide</title>
+<meta name="description" content="Kafka from the log up, checked against a running Kafka 4.4 cluster: partitions, offsets, segments, indexes and the partitioner; replication with the ISR, high watermark, acks, min.insync.replicas, unclean election, Eligible Leader Replicas and KRaft; consumer groups, offsets, eager, cooperative and static rebalancing and the KIP-848 protocol; retention, compaction and tiered storage.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="29">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Distributed Systems &amp; Kafka · Chapter 3 · The One Guide Library</span>
+      <h1>Kafka <span class="accent">Internals</span></h1>
+      <p class="lede">You have used Kafka through Spring's <code>KafkaTemplate</code> and <code>@KafkaListener</code>; this chapter opens the box. Kafka is a <strong>replicated, partitioned, append-only log</strong>, and almost every behaviour you meet in production, from "why did this key's events arrive out of order?" to "why did the producer get <code>NotEnoughReplicasException</code>?" to "why did the whole group stop for ten seconds?", follows from how that log is stored, replicated and read. Every claim about failure in this chapter was checked against a real Kafka 4.4 cluster (one KRaft controller and three brokers) by killing brokers and watching what the cluster reported.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="210" cy="110" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">DS3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Describe how a partition is stored (segments, sparse indexes, record batches), why Kafka is fast, and predict which partition a key goes to, including across Java and librdkafka clients</li>
+      <li>Explain the ISR, log end offset and high watermark, and choose <code>acks</code>, <code>min.insync.replicas</code> and election settings for a required durability, including what Eligible Leader Replicas change in Kafka 4.x</li>
+      <li>Explain consumer groups, committed offsets and lag, and compare eager, cooperative, static and KIP-848 rebalancing</li>
+      <li>Configure retention and compaction correctly and size a cluster's disks</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="log">
+  <div class="section-head">
+    <span class="section-num">DS3.1</span>
+    <div><h2>The Log: Partitions, Segments and the Partitioner</h2><p>A topic is a set of append-only files. Almost everything else follows from that.</p></div>
+  </div>
+
+  <p class="lead-p">A <strong>topic</strong> is split into <strong>partitions</strong>, and each partition is an ordered, append-only sequence of records. Every record gets an <strong>offset</strong>, its position in the partition: 0, 1, 2, … Offsets are per partition, never reused, and say nothing about other partitions. That gives Kafka its central guarantee and its central limitation: records in one partition are read in the order they were written; records in different partitions have no defined order at all. A topic with 12 partitions is 12 independent logs that happen to share a name.</p>
+
+  <div class="defn"><span class="defn-term">Record</span>A key (optional, bytes), a value (bytes, or null), headers (key-value pairs), a timestamp, and, once written, an offset. Kafka never interprets the key or value: serialization (JSON, Avro, Protobuf) is entirely the clients' business.</div>
+
+  <h3 id="on-disk">What a partition looks like on disk</h3>
+  <p>Each partition replica is a directory on a broker. This is one from the lab cluster, for the single-partition topic <code>invoices</code> after ten small records had been written (sizes in bytes):</p>
+  <pre data-lang="text" data-title="c2/data3/invoices-0 on broker 3"><code>      760  00000000000000000000.log
+ 10485760  00000000000000000000.index
+ 10485756  00000000000000000000.timeindex
+       27  leader-epoch-checkpoint
+       43  partition.metadata</code></pre>
+  <ul>
+    <li>The <strong>.log</strong> file holds the records. Its name is the offset of its first record, the <em>base offset</em>. Ten records of 76 bytes each make 760 bytes.</li>
+    <li>The partition is split into <strong>segments</strong>: when the active segment reaches <code>log.segment.bytes</code> (1 GiB by default) or <code>log.roll.ms</code> (7 days by default) passes, it is closed and a new one starts, named after the next offset. Only the newest, <strong>active</strong> segment is written to; closed segments are immutable, which is what makes retention and compaction (Section DS3.4) simple.</li>
+    <li>The <strong>.index</strong> maps offsets to byte positions in the .log file. It is <em>sparse</em>: one entry roughly every 4 KiB of records (<code>log.index.interval.bytes</code>). To read from offset \(o\), the broker picks the segment whose base offset is the largest one \(\le o\), binary-searches its index for the last entry \(\le o\), and scans forward at most about 4 KiB. The files are preallocated at 10 MiB and trimmed when the segment closes. Here the whole log is smaller than 4 KiB, so the index holds a single entry, <code>offset: 0 position: 0</code>.</li>
+    <li>The <strong>.timeindex</strong> maps timestamps to offsets, which serves <code>offsetsForTimes</code> ("rewind the consumer to 09:00") and time-based retention.</li>
+    <li>The <strong>leader-epoch-checkpoint</strong> records which leader epoch started at which offset; it is how replicas find where their logs diverged after a failover (Section DS3.2).</li>
+  </ul>
+  <p>Kafka's <code>kafka-dump-log</code> tool decodes the segment. The first line it prints for <code>invoices</code>:</p>
+  <pre data-lang="text" data-title="kafka-dump-log --files 00000000000000000000.log --print-data-log (first batch)"><code>baseOffset: 0 lastOffset: 0 count: 1 baseSequence: -1 lastSequence: -1 producerId: -1 producerEpoch: -1
+  partitionLeaderEpoch: 0 isTransactional: false isControl: false position: 0 CreateTime: 1797428949078
+  size: 76 magic: 2 compresscodec: none crc: 2620339240 isvalid: true
+| offset: 0 CreateTime: 1797428949078 keySize: 1 valueSize: 7 sequence: -1 headerKeys: [] key: k payload: payment</code></pre>
+  <p>The unit of storage is the <strong>record batch</strong>, not the record: a header with the base offset, the producer id, epoch and sequence number (used for idempotence and transactions in Chapter 4), the leader epoch that wrote it, a CRC, and the compression codec, followed by one or more records. Here every batch holds one record because each test request sent one. A real producer sends batches of hundreds of records, compressed together, and the broker stores the batch exactly as it arrived.</p>
+
+  <figure class="diagram" role="img" aria-label="A partition directory with three segments. Two closed segments, starting at offsets 0 and 368,769, each with a log file, an offset index and a time index. The active segment starts at offset 737,337 and receives all new records at its end. Retention deletes whole closed segments from the oldest end; compaction rewrites closed segments; the active segment is never touched by either"><svg viewBox="0 0 640 214"><defs><marker id="ah-ds3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="16" y="22" width="182" height="104" rx="8" class="d-box"/><text x="107" y="44" class="d-t d-c">segment 0 (closed)</text>
+    <text x="30" y="68" class="d-s">.log  offsets 0 – 368,768</text><text x="30" y="88" class="d-s">.index  offset → position</text><text x="30" y="108" class="d-s">.timeindex  time → offset</text>
+    <rect x="214" y="22" width="182" height="104" rx="8" class="d-box"/><text x="305" y="44" class="d-t d-c">segment 368,769 (closed)</text>
+    <text x="228" y="68" class="d-s">.log  offsets … – 737,336</text><text x="228" y="88" class="d-s">.index</text><text x="228" y="108" class="d-s">.timeindex</text>
+    <rect x="412" y="22" width="182" height="104" rx="8" class="d-acc"/><text x="503" y="44" class="d-t d-c">segment 737,337 (active)</text>
+    <text x="426" y="68" class="d-s">.log  offsets 737,337 – …</text><text x="426" y="88" class="d-s">.index</text><text x="426" y="108" class="d-s">.timeindex</text>
+    <path d="M600,74 H630" class="d-arrow" marker-end="url(#ah-ds3a)" transform="rotate(180 615 74)"/><text x="616" y="98" class="d-s d-c">new</text><text x="616" y="114" class="d-s d-c">records</text>
+    <path d="M16,150 H180" class="d-arrow" marker-end="url(#ah-ds3a)" transform="rotate(180 98 150)"/><text x="16" y="172" class="d-s">retention deletes whole closed</text><text x="16" y="190" class="d-s">segments, oldest first</text>
+    <text x="214" y="172" class="d-s">compaction rewrites closed</text><text x="214" y="190" class="d-s">segments, keeping offsets</text>
+    <text x="412" y="172" class="d-s">the active segment is never</text><text x="412" y="190" class="d-s">deleted or compacted</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS3.1 · A partition is a directory of segments. Writes only ever go to the end of the active segment; reads locate a segment by base offset, then a position through its sparse index.</p>
+
+  <h3 id="why-fast">Why an append-only log is fast</h3>
+  <ul>
+    <li><strong>Sequential I/O.</strong> Producers append to the end of a file; consumers read forward through it. Disks and SSDs are far faster at sequential than random I/O, and the operating system's read-ahead works perfectly.</li>
+    <li><strong>The page cache.</strong> Kafka does not keep its own cache of records. Writes go to the operating system's page cache, and consumers that keep up read data that is still in memory. Kafka does not fsync each write either (<code>log.flush.interval.messages</code> is effectively infinite by default): durability comes from <em>replication</em> to other brokers, not from the local disk, which is why the settings in Section DS3.2 matter so much.</li>
+    <li><strong>Zero copy.</strong> Because the broker stores batches exactly as producers sent them, it can send them to consumers with <code>sendfile</code> (Java's <code>FileChannel.transferTo</code>): bytes go from page cache to socket without being copied into the JVM. With TLS the data must be encrypted in user space, so this shortcut is lost, one reason TLS costs Kafka more CPU than it costs most services.</li>
+    <li><strong>Batching and compression.</strong> The producer collects records per partition for up to <code>linger.ms</code> (5 ms by default since Kafka 4.0, previously 0) or until <code>batch.size</code> (16 KiB) fills, and compresses each batch as a whole. Larger batches compress better and need fewer requests.</li>
+  </ul>
+
+  <h3 id="partitioner">Which partition does a record go to?</h3>
+  <p>The producer decides, not the broker. With the Java client's default partitioner:</p>
+  <ul>
+    <li><strong>Records with a key</strong> go to \( \text{toPositive}(\text{murmur2}(\text{key bytes})) \bmod n \), where \(n\) is the number of partitions. The same key always lands in the same partition, which is what gives you per-key ordering: all events for <code>customer-42</code> are in one partition, in order.</li>
+    <li><strong>Records without a key</strong> are spread by the <em>sticky</em> partitioner (KIP-480, refined by KIP-794 in Kafka 3.3): the producer fills a batch for one partition, then moves on, which gives large batches instead of many tiny ones; by default it also sends less to partitions whose brokers are slow (adaptive partitioning).</li>
+    <li>An explicit partition number in the <code>ProducerRecord</code> overrides both.</li>
+  </ul>
+  <p>Two consequences surprise people. First, the mapping depends on \(n\): adding partitions to a topic changes \(\text{hash} \bmod n\) for most keys, so new events for a key go to a different partition than its old ones, and per-key ordering is broken across the change. Second, not every client uses the same hash. librdkafka, the C library behind Kafka clients for Python (<code>confluent-kafka</code>), Go, .NET and others, defaults to <code>consistent_random</code>, which hashes keys with CRC32. A Java service and a Python service producing the same keys to the same topic put them in different partitions. The program below checks both facts against the lab cluster.</p>
+
+  <div class="worked"><div class="w-head">How many keys move when a topic grows from 6 to 8 partitions?</div><div class="w-body">
+    <p>A key stays put only if \( h \bmod 6 = h \bmod 8 \) for its hash \(h\).</p>
+    <ol class="w-steps">
+      <li>Both remainders are determined by \( h \bmod 24 \), since 24 is the least common multiple of 6 and 8, and murmur2 spreads hashes evenly over the 24 residues.</li>
+      <li>Check the residues \( r = 0, \dots, 23 \): for \( r \lt 6 \), both remainders equal \(r\). For \( 6 \le r \lt 24 \), suppose \( r \bmod 6 = r \bmod 8 = s \); then \( r - s \) is a multiple of 24, impossible for \( 0 \lt r - s \lt 24 \). So exactly 6 residues of 24 keep their partition.</li>
+      <li>Keys that stay: \( 6/24 = 25\% \). Keys that move: <strong>75%</strong>. The program measures 75.1% over 100,000 keys.</li>
+      <li>Doubling, from 6 to 12, is gentler: a key stays when \( h \bmod 12 \lt 6 \), half of the residues, so 50% move. Either way, choose a partition count with room to grow at the start (Chapter 5), because growing it later breaks key ordering at the boundary.</li>
+    </ol>
+  </div></div>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="key_partitioning.py — librdkafka's partitioners versus the Java client (confluent-kafka 2.16)"><code>"""Where does each key go? librdkafka's default partitioner versus Kafka's Java client, on a real cluster."""
+from confluent_kafka import Producer
+
+BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096"
+KEYS = [f"customer-{i}" for i in range(1, 7)]
+
+
+def murmur2(data: bytes) -&gt; int:
+    """Kafka's murmur2 (org.apache.kafka.common.utils.Utils.murmur2), in 32-bit arithmetic."""
+    m, r, mask = 0x5BD1E995, 24, 0xFFFFFFFF
+    h = (0x9747B28C ^ len(data)) &amp; mask
+    for i in range(0, len(data) - len(data) % 4, 4):
+        k = int.from_bytes(data[i:i + 4], "little")
+        k = (k * m) &amp; mask
+        k ^= k &gt;&gt; r
+        k = (k * m) &amp; mask
+        h = ((h * m) &amp; mask) ^ k
+    tail, rest = len(data) &amp; ~3, len(data) % 4
+    if rest == 3:
+        h ^= data[tail + 2] &lt;&lt; 16
+    if rest &gt;= 2:
+        h ^= data[tail + 1] &lt;&lt; 8
+    if rest &gt;= 1:
+        h ^= data[tail]
+        h = (h * m) &amp; mask
+    h ^= h &gt;&gt; 13
+    h = (h * m) &amp; mask
+    h ^= h &gt;&gt; 15
+    return h
+
+
+def partition_for(key: str, partitions: int) -&gt; int:            # what the Java client computes
+    return (murmur2(key.encode()) &amp; 0x7FFFFFFF) % partitions
+
+
+def partitions_used(partitioner):
+    got = {}
+    producer = Producer({"bootstrap.servers": BOOTSTRAP, "partitioner": partitioner})
+    for key in KEYS:
+        producer.produce("orders", key=key, value="order",
+                         on_delivery=lambda err, msg: got.__setitem__(msg.key().decode(), msg.partition()))
+    producer.flush()
+    return got
+
+
+default, java_compatible = partitions_used("consistent_random"), partitions_used("murmur2_random")
+for key in KEYS:
+    print(f"{key:11s} -&gt; librdkafka default: {default[key]}   murmur2_random: {java_compatible[key]}"
+          f"   (Java client: {partition_for(key, 6)})")
+
+moved = sum(partition_for(f"customer-{i}", 6) != partition_for(f"customer-{i}", 8) for i in range(100_000))
+print(f"growing 6 -&gt; 8 partitions moves {100 * moved / 100_000:.1f}% of keys")</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster, topic orders with 6 partitions)"><code>customer-1  -&gt; librdkafka default: 3   murmur2_random: 3   (Java client: 3)
+customer-2  -&gt; librdkafka default: 3   murmur2_random: 2   (Java client: 2)
+customer-3  -&gt; librdkafka default: 5   murmur2_random: 4   (Java client: 4)
+customer-4  -&gt; librdkafka default: 0   murmur2_random: 1   (Java client: 1)
+customer-5  -&gt; librdkafka default: 4   murmur2_random: 0   (Java client: 0)
+customer-6  -&gt; librdkafka default: 2   murmur2_random: 1   (Java client: 1)
+growing 6 -&gt; 8 partitions moves 75.1% of keys</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="KeyPartitioning.java — the Java client's default partitioner (kafka-clients 4.4)"><code>import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.kafka.common.utils.Utils;
+
+/** Where does each key go? The Java client's default partitioner, checked against a real cluster. */
+public class KeyPartitioning {
+    static final String BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096";
+
+    /** What the default partitioner does for a record with a key. */
+    static int partitionFor(String key, int partitions) {
+        return Utils.toPositive(Utils.murmur2(key.getBytes(StandardCharsets.UTF_8))) % partitions;
+    }
+
+    public static void main(String[] args) throws Exception {
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOTSTRAP))) {
+            if (!admin.listTopics().names().get().contains("orders"))
+                admin.createTopics(List.of(new NewTopic("orders", 6, (short) 3))).all().get();
+        }
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP);
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        try (KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(p)) {
+            for (String key : new String[] {"customer-1", "customer-2", "customer-3", "customer-4", "customer-5", "customer-6"}) {
+                RecordMetadata md = producer.send(new ProducerRecord&lt;&gt;("orders", key, "order")).get();
+                System.out.printf("%-11s -&gt; partition %d (computed: %d)%n", key, md.partition(), partitionFor(key, 6));
+            }
+        }
+        // Adding partitions changes hash % n for most keys: their new records go to a different partition.
+        int moved = 0, n = 100_000;
+        for (int i = 0; i &lt; n; i++) {
+            String key = "customer-" + i;
+            if (partitionFor(key, 6) != partitionFor(key, 8)) moved++;
+        }
+        System.out.printf("growing 6 -&gt; 8 partitions moves %.1f%% of keys%n", 100.0 * moved / n);
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster, topic orders with 6 partitions)"><code>customer-1  -&gt; partition 3 (computed: 3)
+customer-2  -&gt; partition 2 (computed: 2)
+customer-3  -&gt; partition 4 (computed: 4)
+customer-4  -&gt; partition 1 (computed: 1)
+customer-5  -&gt; partition 0 (computed: 0)
+customer-6  -&gt; partition 1 (computed: 1)
+growing 6 -&gt; 8 partitions moves 75.1% of keys</code></pre>
+    </div>
+  </div>
+  <p>The Java client put every key exactly where the formula says. librdkafka's default sent five of the six keys elsewhere; with <code>partitioner: murmur2_random</code> it matches the Java client exactly. If services in several languages produce keyed records to the same topic, set <code>murmur2_random</code> on every librdkafka-based producer, or per-key ordering silently breaks.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS3.1</span>
+    <ol>
+      <li>A partition's segments have base offsets 0, 412,880 and 830,114 (active). A consumer asks to fetch from offset 500,000. Describe the steps the broker takes to find the bytes.</li>
+      <li>An order service keys events by <code>orderId</code>; a downstream consumer needs all events of one <em>customer</em> in order. What is wrong, and what are the options?</li>
+      <li>Why does Kafka not need to fsync every write to be durable, and under what condition does that reasoning fail?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Pick the segment with the largest base offset \(\le\) 500,000: the one starting at 412,880. Binary-search its .index for the last entry \(\le\) 500,000, which gives a byte position at most about 4 KiB before the target. Read the .log file from there, skipping batches until the one containing offset 500,000, and send from that batch (consumers receive whole batches and skip the earlier records themselves).</p>
+      <p><b>2.</b> Ordering is guaranteed only per partition, and events of one customer are spread over partitions by order id. Options: key by <code>customerId</code> (all of a customer's events in one partition, in order; watch for very large customers creating hot partitions); or keep the order-id key and have the consumer reorder using a per-customer sequence number or timestamp, which needs buffering and a bound on lateness; or reconsider whether the consumer really needs a per-customer order.</p>
+      <p><b>3.</b> A record acknowledged with <code>acks=all</code> is in the page cache of every in-sync replica, on different machines. Losing it requires all of those brokers to lose power before the operating system flushes, which independent failures make very unlikely. The reasoning fails when failures are correlated: all replicas in one rack or availability zone that loses power together. Hence rack-aware replica placement (<code>broker.rack</code>), so that each partition's replicas sit in different failure domains.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The log">
+    <div class="q" data-answer="2">
+      <div class="q-text">What ordering does Kafka guarantee?</div>
+      <div class="q-opts"><button class="q-opt">Total order across a topic</button><button class="q-opt">Order by timestamp across partitions</button><button class="q-opt">Order within a partition, in offset order</button><button class="q-opt">No ordering at all</button></div>
+      <div class="q-explain"><b>Per partition only.</b> Per-key order follows when each key always maps to the same partition.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why is the offset index sparse?</div>
+      <div class="q-opts"><button class="q-opt">To save CPU on writes</button><button class="q-opt">An entry every ~4 KiB keeps the index small enough to stay in memory, and a short forward scan finds the exact record</button><button class="q-opt">Because offsets have gaps</button><button class="q-opt">Because records are compressed</button></div>
+      <div class="q-explain"><b>Small index, short scan.</b> Binary search plus at most ~4 KiB of reading.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A Python producer (confluent-kafka, default settings) and a Java producer send records with the same key to the same topic. Where do they go?</div>
+      <div class="q-opts"><button class="q-opt">Always the same partition</button><button class="q-opt">The broker re-partitions them consistently</button><button class="q-opt">Random partitions</button><button class="q-opt">Usually different partitions: librdkafka's default hashes keys with CRC32, the Java client with murmur2</button></div>
+      <div class="q-explain"><b>Set partitioner=murmur2_random</b> in librdkafka clients to match Java.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="replication">
+  <div class="section-head">
+    <span class="section-num">DS3.2</span>
+    <div><h2>Replication: the ISR, the High Watermark and acks</h2><p>Who has the data, when it counts as committed, and what the producer is told.</p></div>
+  </div>
+
+  <p class="lead-p">Each partition has a <strong>replication factor</strong>, typically 3: one replica is the <strong>leader</strong>, which handles all produce requests (and, by default, all consumer reads); the others are <strong>followers</strong>, which fetch from the leader exactly as consumers do and append what they receive to their own copy of the log. This is the leader-based replication of Chapter 2, with one twist: instead of a fixed majority quorum, Kafka tracks a dynamic set of replicas that are keeping up, the in-sync replicas.</p>
+
+  <h3 id="isr">Log end offset, ISR and high watermark</h3>
+  <div class="defn"><span class="defn-term">Log end offset (LEO)</span>The offset the replica will assign to its next record: one past its last record. Each replica has its own.</div>
+  <div class="defn"><span class="defn-term">In-sync replicas (ISR)</span>The leader plus every follower that has caught up with the leader's log end within the last <code>replica.lag.time.max.ms</code> (30 s by default; 10 s in the lab cluster). A follower that stops fetching or falls behind for longer is removed; when it catches up it is added back. Changes to the ISR are recorded by the controller.</div>
+  <div class="defn"><span class="defn-term">High watermark (HW)</span>The offset up to which every ISR member has the log: the minimum LEO across the ISR. Records below it are <strong>committed</strong>. Consumers can read only below the high watermark, so they never see a record that a leader change could still take away.</div>
+
+  <figure class="diagram" role="img" aria-label="Three replicas of a partition. The leader has offsets 0 to 9 and log end offset 10. Follower A has offsets 0 to 7, log end offset 8. Follower B has offsets 0 to 8, log end offset 9. The high watermark is 8, the minimum, so offsets 0 to 7 are committed and visible to consumers, while 8 and 9 are not yet"><svg viewBox="0 0 640 214"><defs><marker id="ah-ds3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="150" y="18" class="d-s d-c">0</text><text x="194" y="18" class="d-s d-c">1</text><text x="238" y="18" class="d-s d-c">2</text><text x="282" y="18" class="d-s d-c">3</text><text x="326" y="18" class="d-s d-c">4</text><text x="370" y="18" class="d-s d-c">5</text><text x="414" y="18" class="d-s d-c">6</text><text x="458" y="18" class="d-s d-c">7</text><text x="502" y="18" class="d-s d-c">8</text><text x="546" y="18" class="d-s d-c">9</text><text x="20" y="18" class="d-s">offset</text>
+    <text x="20" y="45" class="d-t">leader</text>
+    <rect x="130" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="174" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="218" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="262" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="306" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="350" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="394" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="438" y="28" width="40" height="26" rx="4" class="d-ok"/><rect x="482" y="28" width="40" height="26" rx="4" class="d-box"/><rect x="526" y="28" width="40" height="26" rx="4" class="d-box"/>
+    <text x="578" y="45" class="d-s">LEO 10</text>
+    <text x="20" y="85" class="d-t">follower A</text>
+    <rect x="130" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="174" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="218" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="262" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="306" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="350" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="394" y="68" width="40" height="26" rx="4" class="d-ok"/><rect x="438" y="68" width="40" height="26" rx="4" class="d-ok"/>
+    <text x="578" y="85" class="d-s">LEO 8</text>
+    <text x="20" y="125" class="d-t">follower B</text>
+    <rect x="130" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="174" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="218" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="262" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="306" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="350" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="394" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="438" y="108" width="40" height="26" rx="4" class="d-ok"/><rect x="482" y="108" width="40" height="26" rx="4" class="d-box"/>
+    <text x="578" y="125" class="d-s">LEO 9</text>
+    <path d="M480,24 V150" class="d-arrow"/>
+    <text x="480" y="168" class="d-l" text-anchor="middle">high watermark = 8 = min(10, 8, 9)</text>
+    <text x="130" y="196" class="d-s">offsets 0–7: committed, visible to consumers</text><text x="490" y="196" class="d-s">8–9: not yet committed</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS3.2 · The high watermark is the smallest log end offset in the ISR. Followers learn its value in the leader's fetch responses.</p>
+
+  <h3 id="acks">acks and min.insync.replicas</h3>
+  <p>The producer's <code>acks</code> setting decides when the leader answers a produce request:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th><code>acks</code></th><th>The leader answers…</th><th>An acknowledged record is lost if…</th></tr></thead>
+    <tbody>
+      <tr><td><code>0</code></td><td>Never: the producer does not wait for any answer</td><td>Anything goes wrong, including the request never arriving</td></tr>
+      <tr><td><code>1</code></td><td>After appending to its own log</td><td>The leader fails before followers fetch the record, and a follower without it becomes leader</td></tr>
+      <tr><td><code>all</code> (default since Kafka 3.0)</td><td>After <em>every</em> current ISR member has the record, that is, when the high watermark passes it</td><td>Every ISR member that had it is lost. How many that is depends on <code>min.insync.replicas</code></td></tr>
+    </tbody>
+  </table></div>
+  <p><code>acks=all</code> alone has a gap: the ISR can shrink to the leader alone, and then "all in-sync replicas" means one copy. <strong><code>min.insync.replicas</code></strong> (a topic or broker setting, default 1) closes it: if the ISR is smaller than this, the leader <em>rejects</em> <code>acks=all</code> produce requests with <code>NotEnoughReplicas</code> instead of accepting them with too few copies. It has no effect on <code>acks=1</code> or <code>acks=0</code>. The standard production setting is replication factor 3, <code>min.insync.replicas=2</code>, <code>acks=all</code>: every acknowledged record is on at least two brokers, and writes continue while one broker is down.</p>
+
+  <div class="worked"><div class="w-head">What do replication factor and min.insync.replicas buy?</div><div class="w-body">
+    <p>With <code>acks=all</code>, replication factor \(R\) and <code>min.insync.replicas</code> \(M\): every acknowledged record is on at least \(M\) replicas, and writes are accepted as long as at least \(M\) replicas are in sync.</p>
+    <ol class="w-steps">
+      <li><strong>Failures survived without losing acknowledged records:</strong> \(M - 1\) (all \(M\) copies must be lost).</li>
+      <li><strong>Failures survived while still accepting writes:</strong> \(R - M\).</li>
+      <li>\(R = 3, M = 2\): one failure without loss, one failure with writes still accepted. The usual choice.</li>
+      <li>\(R = 3, M = 1\): writes survive two failures, but an acknowledged record may exist on one broker only, so a single failure at the wrong moment loses it. Availability bought with durability.</li>
+      <li>\(R = 3, M = 3\): two failures without loss, but any single broker restart blocks all writes. Rarely worth it.</li>
+      <li>\(R = 5, M = 3\): two and two, for topics where a second simultaneous failure is a real risk (for example during a rolling upgrade, when one broker is already down on purpose).</li>
+    </ol>
+  </div></div>
+
+  <h3 id="election">Leader election, unclean election and Eligible Leader Replicas</h3>
+  <p>When a leader fails, the controller picks a new leader from the ISR, so every committed record survives: each ISR member has the log up to the high watermark. Records above the high watermark that the new leader lacks are gone; the producer either never got an acknowledgement for them (<code>acks=all</code>) or did (<code>acks=1</code>), which is exactly the <code>acks=1</code> loss window. When the old leader returns, it becomes a follower, and its records beyond the point where its log and the new leader's diverge are truncated. Followers find that point with <strong>leader epochs</strong>: every batch carries the epoch of the leader that wrote it, and each replica's <code>leader-epoch-checkpoint</code> records which epoch started at which offset. After the experiment below, broker 3's checkpoint for <code>invoices</code> began <code>0 0</code>, <code>1 4</code>, <code>2 8</code>: epoch 0 wrote offsets 0–3, epoch 1 (broker 2) took over at offset 4, and epoch 2 (broker 3) at offset 8. A returning replica asks the leader where its last epoch ended and truncates everything after that.</p>
+  <p>If the ISR holds nobody but the failed leader, there is no in-sync replica to elect. Classically there were two choices, set by <code>unclean.leader.election.enable</code>:</p>
+  <ul>
+    <li><strong><code>false</code> (default):</strong> the partition stays offline until a former ISR member returns. Consistency over availability.</li>
+    <li><strong><code>true</code>:</strong> elect an out-of-sync replica. The partition comes back at once, but everything the new leader lacks, committed or not, is lost, and consumers may already have read some of it. Availability over consistency.</li>
+  </ul>
+  <p>Kafka 4.x adds a third path, <strong>Eligible Leader Replicas</strong> (ELR, KIP-966). Two rules change. First, the high watermark advances only while the ISR has at least <code>min.insync.replicas</code> members. Second, when the ISR shrinks below <code>min.insync.replicas</code>, the replicas that leave it are recorded as <em>eligible</em>: because the high watermark has stopped, they are known to hold every committed record. If the leader then fails, an eligible replica can take over without losing committed data. On a cluster freshly formatted with Kafka 4.4, as the lab cluster was, the feature is on (its metadata lists <code>eligible.leader.replicas.version=1</code>); a cluster upgraded from an older version enables it with <code>kafka-features</code>. ELR helps only with <code>min.insync.replicas</code> ≥ 2: with 1, the ISR never shrinks below the minimum.</p>
+
+  <h3 id="kraft">KRaft: who decides</h3>
+  <p>Leader elections and ISR changes are decided by the <strong>controller</strong>. Since Kafka 4.0 there is no ZooKeeper: a small group of controller nodes (3 or 5) run <strong>KRaft</strong>, a Raft variant (Chapter 2), to replicate a metadata log, the internal topic <code>__cluster_metadata</code>. The active controller is the Raft leader; it writes every change (topics, partition leaders, ISRs, broker registrations, configs) to the metadata log, and brokers follow the log to learn the current state. Each broker heartbeats to the active controller every <code>broker.heartbeat.interval.ms</code> (2 s); a broker that misses heartbeats for <code>broker.session.timeout.ms</code> (9 s) is <em>fenced</em>, and the controller moves leadership of its partitions to other replicas. That 9 s is why, in the lab, a describe one second after <code>kill -9</code> still showed the dead broker as leader, and why the transcript below waits 12 s.</p>
+
+  <h3 id="isr-lab">The experiment: killing brokers</h3>
+  <p>The lab cluster runs Kafka 4.4 with one controller and three brokers, <code>replica.lag.time.max.ms=10000</code>. The experiment creates the topic <code>invoices</code> (1 partition, replication factor 3, <code>min.insync.replicas=2</code>), then repeatedly: describes the partition (leader, replicas, ISR, ELR and high watermark) and sends one record with <code>acks=all</code> and one with <code>acks=1</code> from each language. Between rounds it kills the current leader with <code>kill -9</code> and waits 12 s. Retries are switched off in the probe, so the broker's answer is printed as it is.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="describe_isr.py — leader, ISR and high watermark (confluent-kafka 2.16)"><code>"""Print each partition's leader, replicas, in-sync replicas and high watermark. Usage: describe_isr.py topic"""
+import sys
+from confluent_kafka import TopicCollection, TopicPartition
+from confluent_kafka.admin import AdminClient, OffsetSpec
+
+topic = sys.argv[1]
+admin = AdminClient({"bootstrap.servers": "localhost:9092,localhost:9094,localhost:9096"})
+desc = admin.describe_topics(TopicCollection([topic]))[topic].result()
+ids = lambda nodes: "[" + ",".join(str(n.id) for n in nodes) + "]"
+for p in desc.partitions:
+    tp = TopicPartition(topic, p.id)
+    hw = admin.list_offsets({tp: OffsetSpec.latest()})[tp].result().offset    # latest = high watermark
+    print(f"{topic}-{p.id}  leader {p.leader.id if p.leader else 'none'}  replicas {ids(p.replicas)}  isr {ids(p.isr)}  high watermark {hw}")</code></pre>
+    <pre data-lang="python" data-title="acks_probe.py — one record with a chosen acks setting"><code>"""Send one record with the given acks setting and report what the cluster said. Usage: acks_probe.py topic acks"""
+import sys
+from confluent_kafka import Producer
+
+topic, acks = sys.argv[1], sys.argv[2]
+producer = Producer({
+    "bootstrap.servers": "localhost:9092,localhost:9094,localhost:9096",
+    "acks": acks,
+    "enable.idempotence": False,       # idempotence requires acks=all; off so acks=1 is allowed
+    "retries": 0,                      # surface the broker's answer instead of retrying
+    "delivery.timeout.ms": 30_000,
+    "request.timeout.ms": 5_000,
+})
+result = []
+producer.produce(topic, key="k", value="payment",
+                 on_delivery=lambda err, msg: result.append(f"failed, {err.name()}" if err else f"ok, offset {msg.offset()}"))
+producer.flush(40)
+print(f"python acks={acks}: {result[0] if result else 'no answer'}")</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="DescribeIsr.java — leader, ISR, ELR and high watermark (kafka-clients 4.4)"><code>import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+
+/** Print each partition's leader, replicas, in-sync replicas, eligible leader replicas and high watermark. Usage: DescribeIsr topic */
+public class DescribeIsr {
+    public static void main(String[] args) throws Exception {
+        String topic = args[0];
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", "localhost:9092,localhost:9094,localhost:9096"))) {
+            TopicDescription d = admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic);
+            for (var p : d.partitions()) {
+                TopicPartition tp = new TopicPartition(topic, p.partition());
+                long hw = admin.listOffsets(Map.of(tp, OffsetSpec.latest())).partitionResult(tp).get().offset();  // latest = high watermark
+                System.out.printf("%s-%d  leader %s  replicas %s  isr %s  elr %s  high watermark %d%n", topic, p.partition(),
+                    p.leader() == null || p.leader().isEmpty() ? "none" : p.leader().id(), ids(p.replicas()), ids(p.isr()), ids(p.elr()), hw);
+            }
+        }
+    }
+
+    static String ids(List&lt;Node&gt; nodes) { return nodes.stream().map(n -&gt; String.valueOf(n.id())).collect(Collectors.joining(",", "[", "]")); }
+}</code></pre>
+    <pre data-lang="java" data-title="AcksProbe.java — one record with a chosen acks setting"><code>import java.util.Properties;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.serialization.StringSerializer;
+
+/** Send one record with the given acks setting and report what the cluster said. Usage: AcksProbe topic acks */
+public class AcksProbe {
+    public static void main(String[] args) {
+        String topic = args[0], acks = args[1];
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9092,localhost:9094,localhost:9096");
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        p.put(ProducerConfig.ACKS_CONFIG, acks);
+        p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false);   // idempotence requires acks=all; off so acks=1 is allowed
+        p.put(ProducerConfig.RETRIES_CONFIG, 0);                  // surface the broker's answer instead of retrying
+        p.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 30_000);
+        p.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5_000);
+        try (KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(p)) {
+            RecordMetadata md = producer.send(new ProducerRecord&lt;&gt;(topic, "k", "payment")).get();
+            System.out.println("java   acks=" + acks + ": ok, offset " + md.offset());
+        } catch (Exception e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            System.out.println("java   acks=" + acks + ": failed, " + c.getClass().getSimpleName());
+        }
+    }
+}</code></pre>
+    </div>
+  </div>
+  <pre data-lang="text" data-title="transcript (describe lines from DescribeIsr; describe_isr.py prints the same without the elr column)"><code>== healthy: topic invoices, 1 partition, replication factor 3, min.insync.replicas=2
+invoices-0  leader 1  replicas [1,2,3]  isr [1,2,3]  elr []  high watermark 0
+java   acks=all: ok, offset 0
+python acks=all: ok, offset 1
+java   acks=1: ok, offset 2
+python acks=1: ok, offset 3
+
+== kill -9 broker 1 (the leader), wait 12 s
+invoices-0  leader 2  replicas [1,2,3]  isr [2,3]  elr []  high watermark 4
+java   acks=all: ok, offset 4
+python acks=all: ok, offset 5
+java   acks=1: ok, offset 6
+python acks=1: ok, offset 7
+
+== kill -9 broker 2 (the new leader), wait 12 s
+invoices-0  leader 3  replicas [1,2,3]  isr [3]  elr [2]  high watermark 8
+java   acks=all: failed, NotEnoughReplicasException
+python acks=all: failed, NOT_ENOUGH_REPLICAS
+java   acks=1: ok, offset 8
+python acks=1: ok, offset 9
+
+== restart brokers 1 and 2, let them catch up
+invoices-0  leader 3  replicas [1,2,3]  isr [1,2,3]  elr []  high watermark 10</code></pre>
+  <p>Read it round by round:</p>
+  <ol>
+    <li><strong>Healthy.</strong> All four sends succeed. Offsets are shared: Java and Python records interleave in one log.</li>
+    <li><strong>One broker down.</strong> The controller fenced broker 1 and made broker 2 leader with ISR [2,3]. Two in-sync replicas still satisfy <code>min.insync.replicas=2</code>, so <code>acks=all</code> works and nothing visible changed for producers.</li>
+    <li><strong>Two brokers down.</strong> ISR [3] is below the minimum. <code>acks=all</code> is refused (<code>NotEnoughReplicasException</code> in Java, <code>NOT_ENOUGH_REPLICAS</code> in librdkafka); <code>acks=1</code> is accepted, and those records exist on one disk only. Broker 2 is now listed as an eligible leader replica, and the high watermark stays at 8: under ELR it cannot advance while the ISR is too small, so consumers do not see offsets 8 and 9 yet. In a repeat of the experiment on another topic, describing the partition after such <code>acks=1</code> writes still showed the old high watermark.</li>
+    <li><strong>Recovery.</strong> The restarted brokers caught up and rejoined the ISR, the ELR emptied, and the high watermark jumped to 10: the two <code>acks=1</code> records became committed only now.</li>
+  </ol>
+  <div class="callout warn"><span class="callout-title">A client-side lesson from the same lab</span>With only one broker alive, the Python probe's <code>acks=1</code> send sometimes failed with <code>_MSG_TIMED_OUT</code> under a 10 s delivery timeout, although the broker would have accepted it: librdkafka first tried the dead bootstrap broker (over IPv6, then IPv4) and ran out of time before reaching the leader. With the timeout raised to 30 s it succeeded every time. A client-side timeout says nothing about whether the broker refused, or even whether the write happened; Chapter 4 builds on exactly this.</div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🛡️</span><h4>Replication Lab: acks, min.insync.replicas and leader election</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-isr"></div>
+  </div>
+  <p id="isr-notes">The lab replays the experiment with a stalled follower instead of a dead one, and adds the leader's crash. With the defaults (<code>acks=all</code>, <code>min.insync.replicas=2</code>, both followers stalled from 10 s to 30 s, the leader crashing at 27 s, 10 s lag limit), the followers leave the ISR at the leader's check at 20 s, and from then on every <code>acks=all</code> request is refused. When the leader crashes the ISR holds only the leader, so the classic rule keeps the partition offline for the remaining 33.0 s: 5,003 failed requests, but not one acknowledged record lost. Switch to an <strong>unclean election</strong>: the partition comes back at once, and 1,003 records the old leader had written are gone, though none of them had been acknowledged, because <code>min.insync.replicas=2</code> had refused or failed every request since the stall began. <strong>Elect from ELR</strong> gives the same numbers without giving up the guarantee: the stalled replica held every committed record, because the high watermark had stopped. Now set <code>min.insync.replicas</code> to 1: <code>acks=all</code> requests waited up to 10.0 s for the stalled followers and were then acknowledged with the leader as the only copy; with an unclean election, 1,703 acknowledged records are lost, and with ELR the partition stays offline, because ELR never engages when the minimum is 1. With <code>acks=1</code> and <code>min.insync.replicas=2</code>, ELR still loses 1,703 acknowledged records: <code>acks=1</code> never waited for anyone. And with no stall at all, <code>acks=1</code> loses only the 2 records that had not yet been fetched when the leader died, which is why <code>acks=1</code> looks safe in testing. Finally, raise the lag limit to 30 s: the stalled followers are still "in sync" when the leader crashes, one of them becomes leader cleanly, and it lacks 1,703 records, none acknowledged: <code>acks=all</code> had held them back until the crash.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS3.2</span>
+    <ol>
+      <li>A payments topic uses replication factor 3 with <code>min.insync.replicas=2</code> and producers with <code>acks=1</code> "for latency". Which failures lose acknowledged payments? What would you change, and what does it cost?</li>
+      <li>During a rolling upgrade one broker is down for maintenance when a second broker crashes. Describe what happens to a partition with replicas on both brokers, under the classic rules and with ELR, for producers using <code>acks=all</code>.</li>
+      <li>A follower is in the ISR but its disk is slow, so it is always 25 s behind; <code>replica.lag.time.max.ms</code> is 30 s. What does this do to <code>acks=all</code> latency, and to the data at risk if the leader dies?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>min.insync.replicas</code> does nothing for <code>acks=1</code>: the leader acknowledges once the record is in its own log. If the leader dies before the followers fetch the record, a follower without it becomes leader and the payment is gone (the lab loses 2 records this way with no stall at all, and 1,703 when a stalled follower is elected). Use <code>acks=all</code> (and idempotence, the default in current clients). The cost is waiting for the in-sync followers, typically a few milliseconds within one region, plus refused writes when fewer than 2 replicas are in sync.</p>
+      <p><b>2.</b> With both other replicas gone, the ISR shrinks to one. Classic rules: <code>acks=all</code> writes are refused with <code>NotEnoughReplicas</code>; if the remaining replica is the leader, the partition stays readable; nothing acknowledged is lost; when a broker returns and catches up, writes resume. If it was the leader that crashed and only an out-of-sync replica remains, the partition is offline unless an unclean election is allowed. With ELR: the high watermark stops when the ISR drops below 2, replicas that left the ISR become eligible, and if the leader is then lost an eligible replica can take over without losing committed records, instead of the partition staying offline. This is also why rolling upgrades are done one broker at a time, after checking that no partition is under-replicated.</p>
+      <p><b>3.</b> Every <code>acks=all</code> request waits for the slowest ISR member, so produce latency rises to about 25 s, which will exceed the producer's request timeout (30 s by default) on spikes. Committed data is safe, since the high watermark only passes records the slow follower has, but producers see huge latencies and timeouts. Such a follower is technically "in sync"; the fix is to repair the disk or reassign the replica, and a lower <code>replica.lag.time.max.ms</code> would remove it from the ISR sooner, at the risk of shrinking the ISR during harmless hiccups.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Replication">
+    <div class="q" data-answer="0">
+      <div class="q-text">What is the high watermark?</div>
+      <div class="q-opts"><button class="q-opt">The smallest log end offset among the in-sync replicas: everything below it is on every ISR member and visible to consumers</button><button class="q-opt">The leader's log end offset</button><button class="q-opt">The largest offset any replica has</button><button class="q-opt">The last committed consumer offset</button></div>
+      <div class="q-explain"><b>Committed = below the high watermark.</b> Consumers never read above it.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Replication factor 3, min.insync.replicas=2, acks=all. Two of the three brokers are down. What happens to a produce request?</div>
+      <div class="q-opts"><button class="q-opt">It succeeds with one copy</button><button class="q-opt">It waits until a broker returns</button><button class="q-opt">It is rejected with NotEnoughReplicas</button><button class="q-opt">It is written to the controller</button></div>
+      <div class="q-explain"><b>The lab cluster said exactly this:</b> NotEnoughReplicasException in Java, NOT_ENOUGH_REPLICAS in Python.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does Eligible Leader Replicas (KIP-966) change?</div>
+      <div class="q-opts"><button class="q-opt">Any replica may become leader at any time</button><button class="q-opt">Producers can choose the leader</button><button class="q-opt">It replaces the ISR</button><button class="q-opt">The high watermark stops while the ISR is below min.insync.replicas, so replicas that left the ISR are known to hold all committed data and can be elected without loss</button></div>
+      <div class="q-explain"><b>Clean elections when the ISR is empty,</b> as long as min.insync.replicas ≥ 2.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="consumers">
+  <div class="section-head">
+    <span class="section-num">DS3.3</span>
+    <div><h2>Consumer Groups, Offsets and Rebalancing</h2><p>How a group shares partitions, remembers its place, and reorganizes when members come and go.</p></div>
+  </div>
+
+  <p class="lead-p">Consumers that share a <code>group.id</code> form a <strong>consumer group</strong>: each partition of the subscribed topics is assigned to exactly one member, so the group processes the topic in parallel while each partition is still read in order. The partition count therefore caps the useful size of a group: a 12-partition topic keeps at most 12 consumers busy, and a 13th sits idle. Different groups are independent: each gets every record. In Spring Kafka, <code>@KafkaListener(groupId = "billing", concurrency = "4")</code> runs four consumers of group <code>billing</code> in one JVM; three pods with that listener make a group of twelve.</p>
+
+  <h3 id="offsets">Committed offsets and lag</h3>
+  <p>A consumer's position is just an offset per partition, and the group stores its progress by <strong>committing</strong> offsets to the internal compacted topic <code>__consumer_offsets</code> (50 partitions by default). By convention the committed offset is the <em>next</em> record to read: after processing offset 41, commit 42. One broker, the leader of the <code>__consumer_offsets</code> partition chosen by hashing the group id, acts as the group's <strong>coordinator</strong>: it stores the commits and runs the group's membership.</p>
+  <ul>
+    <li><strong>Auto-commit</strong> (<code>enable.auto.commit=true</code>, every 5 s, the plain client's default) commits, during each <code>poll()</code>, the offsets of records returned by the previous poll. If you process records synchronously inside the poll loop, that is at-least-once: a crash replays at most the last few seconds. If you hand records to another thread, it can commit records that were never processed: at-most-once by accident.</li>
+    <li><strong>Spring Kafka</strong> turns auto-commit off unless you set it explicitly and commits from the listener container instead: by default (<code>AckMode.BATCH</code>) after all records from one poll have been processed, or after each record with <code>RECORD</code>, or when your code calls <code>Acknowledgment.acknowledge()</code> with <code>MANUAL</code>.</li>
+    <li>A group with no committed offset for a partition starts where <code>auto.offset.reset</code> says: <code>latest</code> by default, which silently skips everything already in the topic. New consumers of existing data usually want <code>earliest</code>.</li>
+    <li>Committed offsets of a group that has been <em>empty</em> for <code>offsets.retention.minutes</code> (7 days) are deleted; a consumer that returns after a long break then falls back to <code>auto.offset.reset</code>.</li>
+  </ul>
+  <div class="defn"><span class="defn-term">Consumer lag</span>For each partition, the log end (the high watermark) minus the group's committed offset: how many records the group still has to process. Lag in records matters less than lag in <em>time</em>: lag divided by the rate at which the group is catching up.</div>
+
+  <div class="worked"><div class="w-head">How long until a lagging group catches up?</div><div class="w-body">
+    <p>After a deployment, a group's lag is 120,000 records. Producers write 1,500 records/s; the group can process 2,000 records/s.</p>
+    <ol class="w-steps">
+      <li>The lag shrinks at the difference: \( 2{,}000 - 1{,}500 = 500 \) records/s.</li>
+      <li>Time to catch up: \( 120{,}000 / 500 = 240 \) s, four minutes, although the backlog is only one minute's worth of production.</li>
+      <li>Meanwhile the newest records wait: just after the deployment, a new record waits behind 120,000 others, \( 120{,}000 / 2{,}000 = 60 \) s.</li>
+      <li>If the group could process only 1,600 records/s, catching up would take \( 120{,}000 / 100 = 1{,}200 \) s, 20 minutes: a small margin of capacity makes recovery slow. Alert on lag in time, and keep consumers well above the peak production rate.</li>
+    </ol>
+  </div></div>
+
+  <h3 id="rebalancing">Rebalancing</h3>
+  <p>Whenever membership changes (a consumer joins, leaves, crashes, or is too slow) or the topic gains partitions, the group must reassign partitions: a <strong>rebalance</strong>. With the classic protocol it goes like this. The coordinator notices the change and moves the group into a rebalance. Each member finds out on its next heartbeat (a background thread sends one every <code>heartbeat.interval.ms</code>, 3 s) and rejoins on its next <code>poll()</code> with a JoinGroup request. Once all members have rejoined, or the rebalance times out, the coordinator picks one member as group leader, which computes the assignment with the configured assignor and sends it back in SyncGroup; the coordinator distributes it. A new <em>generation</em> number fences members of the old one (Chapter 2's epochs again). A crashed member is noticed only when it misses heartbeats for <code>session.timeout.ms</code> (45 s); a member that does not call <code>poll()</code> within <code>max.poll.interval.ms</code> (5 minutes) is considered stuck and leaves the group.</p>
+  <ul>
+    <li><strong>Eager rebalancing</strong> (the <code>RangeAssignor</code> and <code>RoundRobinAssignor</code>): every member gives up <em>all</em> its partitions when it rejoins and waits until the new assignment arrives. Nothing is processed until the slowest member has rejoined: a stop-the-world pause for the whole group.</li>
+    <li><strong>Cooperative rebalancing</strong> (KIP-429, the <code>CooperativeStickyAssignor</code>): members keep their partitions while rejoining; the new assignment revokes only the partitions that must move, and a second, quick rebalance hands those out. Partitions that do not move are processed throughout.</li>
+    <li><strong>Static membership</strong> (KIP-345): each consumer sets a stable <code>group.instance.id</code>, such as its pod name in a StatefulSet. A static member that restarts within the session timeout gets its own partitions back without any rebalance. The other side: a static member that shuts down does not leave the group, so its partitions wait for the session timeout.</li>
+  </ul>
+  <p>The Java client's default <code>partition.assignment.strategy</code> is <code>[RangeAssignor, CooperativeStickyAssignor]</code>, which means <em>eager range</em>: the list exists so that you can move to cooperative rebalancing with one rolling restart that removes <code>RangeAssignor</code>. Many teams have never made that change.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔄</span><h4>Rebalance Lab: eager, cooperative and static membership</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-rebalance"></div>
+  </div>
+  <p id="rebalance-notes">With the defaults (2 s per batch, 45 s session timeout, 5 s warm-up for a partition that changes owner), scaling out from 3 to 4 consumers with eager rebalancing stops all 12 partitions, moves 6 of them (the range assignor reshuffles contiguous blocks) and costs 44 partition-seconds without processing. Cooperative rebalancing stops only the 3 partitions that move to the new consumer, 26 partition-seconds over two rounds. With no warm-up cost the two are close (14 against 11 partition-seconds): in a small group the eager pause is short, and cooperative's second round makes the moved partitions wait longer. The advantage grows with the cost of moving a partition and with the size of the group. A crashed consumer dominates everything: its partitions wait for the 45 s session timeout, 52.6 s for the worst one, whichever protocol is used; a 10 s timeout brings that down to 17.6 s. In a rolling restart of three consumers (each down for 8 s), eager needs 6 rebalances, 32 partition moves and 230 partition-seconds; cooperative needs 9 rounds and 24 moves for 185; static membership needs no rebalance and no moves at all, but each restarting consumer's partitions wait the full 8 s, 96 partition-seconds. Set the warm-up to 0 and static membership is the worst of the three (96 against 65 and 70); set it to 10 s and it is by far the best (96 against 305 and 358). Static membership is worth it when moving a partition is expensive, as with a Kafka Streams instance rebuilding a large state store. Scaling in shows its cost: a static member that shuts down sends no leave request, and its partitions wait out the session timeout, 158 partition-seconds instead of 23.</p>
+
+  <h3 id="kip848">The next generation: KIP-848</h3>
+  <p>Kafka 4.0 made a new consumer group protocol generally available, chosen per consumer with <code>group.protocol=consumer</code> (the default is still <code>classic</code>). The coordinator on the broker computes the assignment (with the <code>uniform</code> or <code>range</code> assignor, <code>group.consumer.assignors</code>), and each member converges on its target through regular heartbeats (every 5 s, <code>group.consumer.heartbeat.interval.ms</code>): it releases the partitions it must give up and receives new ones as they are freed, without any group-wide barrier. One slow member no longer holds up everyone else, and there is no JoinGroup/SyncGroup round. Client-side assignment settings such as <code>partition.assignment.strategy</code> do not apply to it. Kafka Streams is moving to a broker-side protocol of its own (KIP-1071): the 4.4 broker in the lab lists <code>classic,consumer,streams</code> in <code>group.coordinator.rebalance.protocols</code>.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS3.3</span>
+    <ol>
+      <li>A Spring Boot service with <code>concurrency = "6"</code> runs on 4 pods and consumes a topic with 12 partitions. How many consumers are idle? The team scales to 6 pods to handle a backlog; what happens?</li>
+      <li>A listener calls a slow external API; some batches of 500 records take 6 minutes. What happens to the group, and what are two fixes?</li>
+      <li>Kubernetes restarts the pods of a consumer deployment one at a time during every release. What would you configure, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 4 × 6 = 24 consumers for 12 partitions: 12 are idle. Scaling to 6 pods makes 36 consumers, 24 of them idle; throughput does not change at all, and each scaling step triggers rebalances. To scale further, the topic needs more partitions (with the key-ordering caveat of DS3.1), or each consumer must process faster (batching, parallelism inside the consumer with per-key ordering).</p>
+      <p><b>2.</b> The consumer does not call <code>poll()</code> within <code>max.poll.interval.ms</code> (5 minutes), so it is removed from the group; its partitions are reassigned; when it finally finishes, its offset commit is rejected (stale generation), and the next owner reprocesses the batch, which runs into the same timeout: a rebalance loop with duplicate processing. Fixes: lower <code>max.poll.records</code> so a batch fits comfortably within the interval; raise <code>max.poll.interval.ms</code>; or process asynchronously with paused partitions (pause, process, resume) so <code>poll()</code> keeps being called.</p>
+      <p><b>3.</b> Use the cooperative-sticky assignor (or <code>group.protocol=consumer</code>), so each restart moves only the affected partitions. If the consumers hold expensive state or caches, consider static membership with a stable <code>group.instance.id</code> per pod (a StatefulSet gives stable names) and a session timeout longer than a restart, so restarts cause no rebalance at all. Make sure shutdown is graceful (finish the batch, commit) within the pod's termination grace period.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Consumer groups">
+    <div class="q" data-answer="1">
+      <div class="q-text">A topic has 8 partitions. How many consumers in one group can be active?</div>
+      <div class="q-opts"><button class="q-opt">Unlimited</button><button class="q-opt">At most 8; extra consumers are idle</button><button class="q-opt">Exactly 8</button><button class="q-opt">At most 4</button></div>
+      <div class="q-explain"><b>One partition, one consumer per group.</b> Partitions are the unit of parallelism.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">With the Java client's default partition.assignment.strategy, which rebalancing behaviour do you get?</div>
+      <div class="q-opts"><button class="q-opt">Cooperative-sticky</button><button class="q-opt">Round-robin</button><button class="q-opt">The KIP-848 protocol</button><button class="q-opt">Eager range; the list allows a one-bounce upgrade to cooperative by removing RangeAssignor</button></div>
+      <div class="q-explain"><b>[RangeAssignor, CooperativeStickyAssignor]</b> uses the first one all members support.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A consumer crashes (no clean shutdown). When are its partitions given to another member under the classic protocol?</div>
+      <div class="q-opts"><button class="q-opt">After session.timeout.ms (45 s by default) without heartbeats, plus the rebalance</button><button class="q-opt">Immediately</button><button class="q-opt">After max.poll.interval.ms (5 minutes)</button><button class="q-opt">Never; an operator must intervene</button></div>
+      <div class="q-explain"><b>The session timeout is the failure detector</b> (Chapter 1's trade-off again).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="retention">
+  <div class="section-head">
+    <span class="section-num">DS3.4</span>
+    <div><h2>Retention, Compaction and Tiered Storage</h2><p>How old data leaves the log, or stays forever in compacted form.</p></div>
+  </div>
+
+  <p class="lead-p">A Kafka topic is not a queue: reading a record does not remove it. Records leave only through the topic's <code>cleanup.policy</code>: <code>delete</code> (the default) removes old segments by time or size; <code>compact</code> keeps the latest record for each key; <code>compact,delete</code> does both.</p>
+
+  <h3 id="time-retention">Time and size retention</h3>
+  <p>With <code>cleanup.policy=delete</code>, a background task (every 5 minutes, <code>log.retention.check.interval.ms</code>) deletes closed segments whose newest record is older than <code>retention.ms</code> (7 days by default), and deletes the oldest segments while the partition is larger than <code>retention.bytes</code> (unlimited by default). Retention works on <strong>whole segments</strong>, never on single records, which has a practical consequence.</p>
+
+  <div class="worked"><div class="w-head">Why are 3-week-old records still in a topic with 7-day retention?</div><div class="w-body">
+    <p>An audit topic receives 2 MB per day and uses the defaults: 1 GiB segments, <code>segment.ms</code> of 7 days, <code>retention.ms</code> of 7 days.</p>
+    <ol class="w-steps">
+      <li>At 2 MB/day the active segment would take over a year to reach 1 GiB, so it rolls on time instead: after 7 days.</li>
+      <li>A record written just after a roll sits in the active segment for up to 7 days, and the active segment is never deleted.</li>
+      <li>Once the segment closes, it is deleted only when its <em>newest</em> record is older than 7 days: up to another 7 days.</li>
+      <li>So records live up to about 14 days, plus up to 5 minutes until the next check. A record that must be gone after 7 days (a GDPR erasure deadline, say) needs <code>segment.ms</code> well below the retention period, for example 1 day, giving at most 8 days, or a design that does not rely on retention for deletion at all.</li>
+    </ol>
+  </div></div>
+
+  <div class="callout warn"><span class="callout-title">From the lab: deleting a topic on Windows</span>Deleting a topic renames each partition directory (with a <code>-delete</code> suffix) and removes it later. On Windows, where open files cannot be renamed, the rename failed on all three lab brokers, each marked its only log directory as failed, and all three shut down at the same moment. Kafka supports Linux for production for reasons like this; the lab carried on with new topics instead of deleting old ones.</div>
+
+  <h3 id="compaction">Log compaction</h3>
+  <p>With <code>cleanup.policy=compact</code>, Kafka keeps at least the most recent record for every key and discards older ones. A compacted topic is a changelog that can rebuild a table: read it from the start and you end with the latest value of every key. <code>__consumer_offsets</code> is compacted (the latest commit per group and partition), Kafka Streams state stores are backed by compacted changelog topics, and CDC topics from Debezium are often compacted.</p>
+  <ul>
+    <li>The <strong>log cleaner</strong> threads pick the partition with the highest share of "dirty" (not yet compacted) data, once it exceeds <code>min.cleanable.dirty.ratio</code> (0.5). They build a map from key to latest offset over the dirty part, then copy the closed segments, keeping only records that are the latest for their key.</li>
+    <li>Offsets never change: the compacted log has gaps, and consumers simply skip them.</li>
+    <li>The active segment is never compacted, so recent duplicates are always present. Consumers of a compacted topic still see several values per key and must keep only the last.</li>
+    <li>A record with a key and a <code>null</code> value is a <strong>tombstone</strong>: it deletes the key. Compaction removes older values of the key at once, but keeps the tombstone itself for <code>delete.retention.ms</code> (24 h), so that consumers who are behind can see the deletion; then it is removed too. A consumer that is more than 24 h behind can miss a deletion.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">Compacting a small changelog</div><div class="w-body">
+    <p>A closed segment holds these records (offset: key → value): 0: A → 1, 1: B → 1, 2: A → 2, 3: C → 1, 4: B → null, 5: A → 3, 6: D → 1. The active segment holds 7: C → 2.</p>
+    <ol class="w-steps">
+      <li>The cleaner's map over the closed segment gives the latest offset per key: A → 5, B → 4 (a tombstone), C → 3, D → 6.</li>
+      <li>Copy only those: offsets 3 (C → 1), 4 (B → null), 5 (A → 3), 6 (D → 1). Offsets 0, 1 and 2 disappear.</li>
+      <li>C → 1 survives at offset 3 even though C → 2 exists at offset 7: the active segment is not compacted, and the cleaner's map covers only the dirty part it is cleaning.</li>
+      <li>After <code>delete.retention.ms</code>, a later cleaning pass removes the tombstone at offset 4 as well. A new consumer then reads 3, 5, 6, 7 and ends with A = 3, C = 2, D = 1, and no B.</li>
+    </ol>
+  </div></div>
+
+  <h3 id="tiered">Tiered storage and disk sizing</h3>
+  <p><strong>Tiered storage</strong> (KIP-405, production-ready since Kafka 3.9) moves closed segments to object storage such as S3 and keeps only recent segments on broker disks (<code>local.retention.ms</code>). Consumers reading old data are served from the remote tier transparently. It decouples retention from disk size and makes broker replacement fast, since a new broker copies only the local part. It is off by default (<code>remote.log.storage.system.enable=false</code>) and needs a remote storage plugin, which Apache Kafka does not ship for any specific cloud store. Without it, disks must hold the full retention period:</p>
+  <div class="worked"><div class="w-head">Sizing broker disks</div><div class="w-body">
+    <p>A cluster ingests 50 MB/s on average (after compression), replication factor 3, 7-day retention, 6 brokers.</p>
+    <ol class="w-steps">
+      <li>One copy of 7 days: \( 50 \text{ MB/s} \times 604{,}800 \text{ s} = 30.2 \text{ TB} \).</li>
+      <li>Three replicas: \( 90.7 \text{ TB} \), or 15.1 TB per broker if partitions are spread evenly.</li>
+      <li>Add slack for segments awaiting deletion (up to one <code>segment.ms</code> or segment size beyond retention per partition), uneven partition placement, and growth; keeping disks below about 70% full gives roughly 22 TB per broker.</li>
+      <li>With tiered storage and 1 day of local retention, local disks need about \( 50 \times 86{,}400 \times 3 / 6 = 2.2 \) TB per broker, plus slack, and the object store holds one copy of the full 30.2 TB (it handles its own durability).</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS3.4</span>
+    <ol>
+      <li>A team stores the current address of each customer in a compacted topic keyed by customer id, and a new service bootstraps from it. Customers who closed their accounts must disappear from it. What do they produce, and what can still go wrong?</li>
+      <li>Why does a compacted topic not help if records have no key?</li>
+      <li>A topic has <code>cleanup.policy=compact,delete</code> with <code>retention.ms</code> of 30 days. What does a consumer reading from the beginning see?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A tombstone: a record with the customer id as key and a null value. Older values of the key are removed by compaction; the tombstone is kept for <code>delete.retention.ms</code> (24 h by default), so consumers that read within that window see the deletion. What can go wrong: a consumer that is more than 24 h behind, or one that bootstraps later, never sees the tombstone, so it must treat "key absent" as deleted, never only "tombstone seen"; downstream copies (caches, other databases) need their own deletion. And until compaction runs, the old address is still readable in the log, which matters for privacy deadlines.</p>
+      <p><b>2.</b> Compaction keeps the latest record <em>per key</em>; there is no key to deduplicate on. Kafka rejects records without keys on compacted topics.</p>
+      <p><b>3.</b> The latest value of each key that was written within the last 30 days, plus possibly some older duplicates not yet compacted; keys whose latest record is older than 30 days are gone completely. Compaction never removes the latest value of a key, so <code>delete</code> is what limits the topic's age.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Retention and compaction">
+    <div class="q" data-answer="2">
+      <div class="q-text">What is the unit of time-based deletion?</div>
+      <div class="q-opts"><button class="q-opt">A record</button><button class="q-opt">A record batch</button><button class="q-opt">A closed segment, once its newest record is older than retention.ms</button><button class="q-opt">A partition</button></div>
+      <div class="q-explain"><b>Whole segments only,</b> so data can outlive retention by up to a segment's lifetime.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does a tombstone do in a compacted topic?</div>
+      <div class="q-opts"><button class="q-opt">Deletes its key: older values are removed, and the tombstone itself is removed after delete.retention.ms</button><button class="q-opt">Deletes the whole partition</button><button class="q-opt">Marks a record as corrupt</button><button class="q-opt">Stops compaction</button></div>
+      <div class="q-explain"><b>Key with a null value.</b> Consumers more than delete.retention.ms behind can miss it.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Does compaction change record offsets?</div>
+      <div class="q-opts"><button class="q-opt">Yes, the log is renumbered</button><button class="q-opt">No; the compacted log has gaps in its offsets</button><button class="q-opt">Only for tombstones</button><button class="q-opt">Only in the active segment</button></div>
+      <div class="q-explain"><b>Offsets are permanent;</b> consumers skip the gaps.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A topic grows from 4 to 6 partitions. What share of keys moves to a different partition?</li>
+      <li><span class="lvl e">warm-up</span>Replication factor 3, <code>min.insync.replicas=2</code>, <code>acks=all</code>. List, for 0, 1, 2 and 3 failed replicas of a partition, whether writes are accepted and whether acknowledged data can be lost.</li>
+      <li><span class="lvl m">core</span>A leader has LEO 1,000; follower A has LEO 990 and follower B has LEO 940, both in the ISR. What is the high watermark? The leader crashes and A becomes leader. What happens to offsets 940–999 on each replica, and which producers, with which <code>acks</code>, lose records?</li>
+      <li><span class="lvl m">core</span>A consumer group processes 3,000 records/s at most; production peaks at 2,500 records/s for 2 hours a day and averages 1,000 records/s otherwise. A 15-minute outage of the consumers happens at the start of the peak. How large does the lag get, and when is it cleared?</li>
+      <li><span class="lvl m">core</span>Explain how Kafka's leader epochs prevent the following divergence: broker 1, leader in epoch 5, appends offsets 100–102 with <code>acks=1</code> and crashes before replicating them; broker 2 becomes leader in epoch 6 and appends different records at offsets 100–104; broker 1 returns.</li>
+      <li><span class="lvl h">challenge</span>Design the Kafka topology for a payment platform: 20,000 payment events/s at peak, events must be processed in order per account, no acknowledged event may be lost when one broker or one availability zone fails, consumers are Spring Boot services deployed several times a day, and auditors need 1 year of history. Choose partition count, replication and placement, producer and consumer settings, rebalancing approach and storage.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Remainders mod 4 and mod 6 are determined by \( h \bmod 12 \). A residue \(r\) keeps its partition when \( r \bmod 4 = r \bmod 6 \): \( r = 0, 1, 2, 3 \) (both equal \(r\)), and no others, since \( r - s \) would have to be a multiple of 12. So 4 of 12 stay and \( 8/12 \approx 67\% \) move.</p>
+      <p><b>2.</b> 0 failed: writes accepted, no loss. 1 failed: ISR of 2 ≥ 2, writes accepted; every acknowledged record is on ≥ 2 replicas, so no loss. 2 failed: at most one replica in sync, so <code>acks=all</code> writes are refused (<code>NotEnoughReplicas</code>). Whether acknowledged data survives depends on the survivor: if it was in the ISR when the records were acknowledged (the usual case), it has them all. If it had already dropped out of the ISR, the only copies were on the two failed brokers: the partition stays offline until one returns (classic), or an unclean election makes it available and loses those records. So the guarantee is one failure, \(M - 1\). 3 failed: unavailable; the data survives on the disks if they come back.</p>
+      <p><b>3.</b> HW = min(1,000, 990, 940) = 940: offsets 0–939 are committed. A becomes leader with log up to 989; offsets 990–999 exist only on the crashed leader and will be truncated when it returns. B, a follower of A, fetches 940–989 from A. Producers with <code>acks=all</code> were never acknowledged for anything at or above 940 (the HW had not passed it), so they lose nothing acknowledged and retry (possibly creating duplicates, Chapter 4). Producers with <code>acks=1</code> were acknowledged for offsets up to 999 and lose 990–999.</p>
+      <p><b>4.</b> During the outage the lag grows at 2,500 records/s for 900 s: 2,250,000 records. After restart, the group gains on the backlog at 3,000 − 2,500 = 500 records/s during the rest of the peak (105 minutes = 6,300 s), clearing 3,150,000, more than the backlog: it catches up after 2,250,000 / 500 = 4,500 s, 75 minutes after restarting, 90 minutes into the peak. Records produced at the start of the outage waited up to about 15 minutes plus queueing. Had the outage come 30 minutes before the end of the peak, the backlog would carry into off-peak, where the margin is 2,000 records/s.</p>
+      <p><b>5.</b> When broker 1 returns, it becomes a follower of broker 2 in epoch 6. Before fetching, it asks the leader (OffsetsForLeaderEpoch) where epoch 5 ended in the leader's log. Broker 2's checkpoint says epoch 6 started at offset 100, so epoch 5 ended at 100. Broker 1 truncates its log to offset 100, discarding its own 100–102 (never committed, since they were not on the ISR), then fetches 100–104 from broker 2. Without epochs, broker 1 might truncate only to the high watermark it had last seen, which could be stale, or keep its divergent records, and the replicas would disagree at the same offsets; leader epochs (KIP-101) made this exact.</p>
+      <p><b>6.</b> One design. <em>Partitions:</em> key by account id; 20,000 events/s with each consumer handling, say, 500 events/s (payment processing involves I/O) needs 40 consumers, so choose 64 or 96 partitions for headroom, created up front because adding partitions later breaks per-account order. <em>Replication:</em> replication factor 3 across three availability zones (<code>broker.rack</code> set to the zone, so rack-aware placement puts each replica in a different zone), <code>min.insync.replicas=2</code>, unclean election off, ELR on (Kafka 4.x), and KRaft controllers spread over the three zones (3 or 5). One zone failing leaves 2 replicas: writes continue, nothing acknowledged is lost. <em>Producers:</em> <code>acks=all</code>, idempotence on (default), <code>delivery.timeout.ms</code> large enough to ride out a leader election, compression (zstd or lz4), Java-compatible partitioning in every client. <em>Consumers:</em> cooperative-sticky or <code>group.protocol=consumer</code> for frequent deployments; Spring Kafka with manual or record acknowledgement after the payment is durably processed; idempotent processing keyed by payment id (Chapter 4); <code>max.poll.records</code> sized so a batch completes well within <code>max.poll.interval.ms</code>. <em>Storage:</em> 1-year retention for audit at 20,000 events/s of about 1 KB is ~630 TB per copy: use tiered storage with a few days locally, or copy the topic to an archive (object storage via a sink connector) and keep the Kafka topic's retention short. <em>Monitoring:</em> under-replicated and under-min-ISR partitions, consumer lag in time, rebalance counts.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Kafka: a Distributed Messaging System for Log Processing</span><span class="rl-meta">Kreps, Narkhede &amp; Rao · NetDB, 2011</span><span class="rl-why">The original design paper: the log, the pull model, and why Kafka relies on the page cache.</span></li>
+    <li><span class="rl-title">The Log: What every software engineer should know about real-time data's unifying abstraction</span><span class="rl-meta">Kreps · LinkedIn Engineering, 2013</span><span class="rl-why">Why a log is the right primitive for data integration, replication and stream processing.</span></li>
+    <li><span class="rl-title">Apache Kafka documentation: Design, Implementation and Operations</span><span class="rl-meta">kafka.apache.org</span><span class="rl-why">The authoritative description of replication, the log format, compaction, and every configuration default used in this chapter.</span></li>
+    <li><span class="rl-title">KIP-101: Alter Replication Protocol to use Leader Epoch rather than High Watermark for Truncation</span><span class="rl-meta">Apache Kafka</span><span class="rl-why">The divergence bugs that leader epochs fixed, with worked scenarios.</span></li>
+    <li><span class="rl-title">KIP-966: Eligible Leader Replicas</span><span class="rl-meta">Apache Kafka</span><span class="rl-why">The 4.x change to the high watermark and leader election that the lab cluster demonstrated.</span></li>
+    <li><span class="rl-title">KIP-429 (incremental cooperative rebalancing), KIP-345 (static membership) and KIP-848 (the next-generation consumer rebalance protocol)</span><span class="rl-meta">Apache Kafka</span><span class="rl-why">The three steps away from stop-the-world rebalancing, each with its motivation and trade-offs.</span></li>
+    <li><span class="rl-title">KIP-405: Kafka Tiered Storage</span><span class="rl-meta">Apache Kafka</span><span class="rl-why">How remote segments, local retention and the remote storage plugin fit together.</span></li>
+    <li><span class="rl-title">Kafka: The Definitive Guide, 2nd edition</span><span class="rl-meta">Shapira, Palino, Sivaram &amp; Petty · O'Reilly, 2021</span><span class="rl-why">Producers, consumers, replication and operations in depth, from people who ran Kafka at LinkedIn and Confluent.</span></li>
+    <li><span class="rl-title">Jepsen: Kafka</span><span class="rl-meta">Kingsbury · jepsen.io, 2013 and later analyses</span><span class="rl-why">What happened to acknowledged writes under partitions before and after the replication fixes.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>A replicated, partitioned log, a watermark that defines "committed", and groups that share partitions.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Ordering guarantee">Within a partition only. Per-key order comes from a stable key → partition mapping.</div>
+    <div class="flash" data-front="Segment">A .log file plus sparse .index and .timeindex, named by base offset. Only the active segment is written.</div>
+    <div class="flash" data-front="Why Kafka is fast">Sequential I/O, page cache, zero-copy sendfile, batching and compression.</div>
+    <div class="flash" data-front="Default partitioner (Java)">Keyed: toPositive(murmur2(key)) mod n. Keyless: sticky, adaptive. librdkafka default differs (CRC32).</div>
+    <div class="flash" data-front="Adding partitions">Changes hash mod n for most keys: 6 → 8 moves 75%, so key ordering breaks at the change.</div>
+    <div class="flash" data-front="ISR">Leader + followers caught up within replica.lag.time.max.ms (30 s default).</div>
+    <div class="flash" data-front="High watermark">Min LEO across the ISR. Below it = committed and visible to consumers.</div>
+    <div class="flash" data-front="acks">0: no wait. 1: leader only, loses unreplicated records on failover. all: whole ISR.</div>
+    <div class="flash" data-front="min.insync.replicas">With acks=all, reject writes if the ISR is smaller. RF 3 + min 2 survives one failure without loss or downtime.</div>
+    <div class="flash" data-front="Unclean leader election">Elect an out-of-sync replica: available again, but data is lost. Off by default.</div>
+    <div class="flash" data-front="ELR (KIP-966)">HW stops when ISR &lt; min.insync; replicas leaving then are eligible to lead without loss.</div>
+    <div class="flash" data-front="KRaft">Controllers replicate __cluster_metadata with Raft; brokers heartbeat every 2 s, are fenced after 9 s.</div>
+    <div class="flash" data-front="Committed offset">The next offset to read, stored in __consumer_offsets by the group coordinator.</div>
+    <div class="flash" data-front="Eager vs cooperative">Eager: everyone revokes everything. Cooperative: only moved partitions stop, in two rounds.</div>
+    <div class="flash" data-front="Static membership">group.instance.id: restarts within the session timeout cause no rebalance; leaving waits for the timeout.</div>
+    <div class="flash" data-front="KIP-848">group.protocol=consumer: broker-side assignment, heartbeats reconcile each member, no group-wide barrier.</div>
+    <div class="flash" data-front="Retention">Whole closed segments; records can outlive retention.ms by up to segment.ms.</div>
+    <div class="flash" data-front="Compaction">Keep the latest value per key; offsets unchanged; tombstones (null values) kept for delete.retention.ms.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>For each of your topics, find the replication factor, <code>min.insync.replicas</code>, and the <code>acks</code> of every producer. Which acknowledged records could be lost when one broker fails?</li>
+      <li>Check which partitioner every non-Java producer of keyed topics uses.</li>
+      <li>Find your consumers' <code>partition.assignment.strategy</code> (or <code>group.protocol</code>) and count rebalances during your last deployment.</li>
+      <li>In the Replication Lab, find the settings under which acknowledged records are lost, and explain each with the high watermark.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-ds-03.js"></script>
+</body>
+</html>

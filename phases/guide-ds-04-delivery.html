@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Distributed Systems 4 · Delivery Guarantees and Transactions — The One Guide</title>
+<meta name="description" content="At-most-once, at-least-once and exactly-once delivery, measured: idempotent producers, Kafka transactions, control records and read_committed, consume-transform-produce with Spring Kafka and confluent-kafka, the limits of exactly-once, deduplication and the transactional outbox, retries, dead-letter topics, ordering and sagas, all checked against a running Kafka 4.4 cluster.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="30">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Distributed Systems &amp; Kafka · Chapter 4 · The One Guide Library</span>
+      <h1>Delivery Guarantees <span class="accent">and Transactions</span></h1>
+      <p class="lede">"Exactly-once" is the most misunderstood phrase in messaging. Networks lose acknowledgements, processes crash between two steps, and retries turn uncertainty into duplicates. This chapter traces where losses and duplicates come from, then the tools that remove them: the <strong>idempotent producer</strong>, Kafka <strong>transactions</strong> and <code>read_committed</code>, transactional consume-transform-produce in <strong>Spring Kafka</strong>, and, for effects outside Kafka, which no Kafka feature can make exactly-once, <strong>deduplication</strong> and the <strong>transactional outbox</strong>. It ends with retries, dead-letter topics and the ordering they break. As in Chapter 3, every transactional behaviour shown here was run against the lab cluster and the output is printed as it came.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 2–3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="210" cy="110" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">DS4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Locate every source of loss and duplication between a producer and a side effect, and name the delivery semantics a pipeline actually provides</li>
+      <li>Explain how the idempotent producer and Kafka transactions work (producer ids, epochs, sequence numbers, control records, the last stable offset) and what <code>read_committed</code> consumers see</li>
+      <li>Build a transactional consume-transform-produce service with Spring Kafka, and know exactly where its exactly-once guarantee ends</li>
+      <li>Make external side effects safe with idempotent consumers, offsets stored with results, or the transactional outbox, and choose a retry strategy that keeps the ordering you need</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="semantics">
+  <div class="section-head">
+    <span class="section-num">DS4.1</span>
+    <div><h2>Where Losses and Duplicates Come From</h2><p>Two places in every pipeline where "did it happen?" has no certain answer.</p></div>
+  </div>
+
+  <p class="lead-p">A message's journey has two hand-offs where a failure leaves one side unsure what the other did. The <strong>producer</strong> sends a record and waits for an acknowledgement; if the acknowledgement does not come, the record may or may not have been written. The <strong>consumer</strong> processes a record (writes to a database, calls an API, produces another record) and records its progress by committing an offset; if it crashes between the two, the effect and the progress disagree. What the pipeline guarantees depends entirely on how these two uncertainties are resolved.</p>
+
+  <div class="defn"><span class="defn-term">At-most-once</span>Each message takes effect zero or one times: never twice, but possibly not at all. You get it by never retrying, or by recording progress before doing the work.</div>
+  <div class="defn"><span class="defn-term">At-least-once</span>Each message takes effect one or more times: never lost, but possibly duplicated. You get it by retrying until success and recording progress only after the work.</div>
+  <div class="defn"><span class="defn-term">Exactly-once</span>Each message's <em>effect</em> happens once, even though messages may be delivered more than once. It is never achieved by delivery alone, only by making a repeated delivery harmless: atomically recording progress together with the effect, or making the effect idempotent.</div>
+
+  <h3 id="producer-side">The producer side: retries and the idempotent producer</h3>
+  <p>A produce request can fail in two very different ways that look the same to the client. The request may never have reached the leader (a network error, a leader change), or it may have been written and replicated while the response was lost or arrived after <code>request.timeout.ms</code>. Chapter 3 met the second case: librdkafka reported <code>_MSG_TIMED_OUT</code> for writes the broker would have accepted. A producer that retries after an ambiguous failure gets at-least-once: some records are written twice. A producer that does not retry gets at-most-once: some records are lost.</p>
+  <p>The <strong>idempotent producer</strong> (default since Kafka 3.0, <code>enable.idempotence=true</code>) removes the duplicates that its own retries create:</p>
+  <ul>
+    <li>When it starts, the producer is given a <strong>producer id</strong> (PID) and an <strong>epoch</strong> by the cluster.</li>
+    <li>Each batch it sends to a partition carries the PID, the epoch and a <strong>sequence number</strong> that increases by one per record, per partition (the <code>baseSequence</code> and <code>producerId</code> fields in Chapter 3's segment dump).</li>
+    <li>The leader remembers the sequence numbers of the last five batches per producer and partition. A retried batch whose sequence it has already written is acknowledged without being written again; a batch that skips ahead means one was lost, and is rejected (<code>OutOfOrderSequenceException</code>) instead of being written out of order.</li>
+    <li>Remembering five batches is why idempotence requires <code>max.in.flight.requests.per.connection</code> ≤ 5 (the default is 5): up to five batches per connection may be in flight, and retries still keep their order.</li>
+  </ul>
+  <p>Without idempotence, more than one request in flight can also <em>reorder</em> records: batch 1 fails, batch 2 succeeds, batch 1 is retried and lands after batch 2. Idempotence fixes that too. Its limit is scope: the deduplication covers one producer <em>session</em>. If the application crashes and restarts, it gets a new PID, and if it re-sends a record it had already sent before the crash (because it never learned the outcome), that record is written twice. Removing those duplicates needs transactions (DS4.2) or an id in the record that consumers deduplicate on (DS4.3).</p>
+
+  <h3 id="consumer-side">The consumer side: when to commit</h3>
+  <p>A consumer processes a batch from <code>poll()</code> and commits its position. If it commits <em>before</em> processing and crashes midway, the rest of the batch is never processed: at-most-once. If it commits <em>after</em> processing and crashes midway, the restarted consumer processes the whole batch again from the last commit: at-least-once, with up to a batch of duplicates per crash. Spring Kafka's default (<code>AckMode.BATCH</code>, auto-commit off) is the second: commit after the listener has handled every record of the poll.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>📬</span><h4>Delivery Semantics Lab: losses, duplicates and their sources</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-semantics"></div>
+  </div>
+  <p id="semantics-notes">With the defaults (1% of produce requests failing before the write, 1% losing their acknowledgement after it, one consumer crash per 1,000 records, batches of 100), a producer that retries without idempotence writes 95 duplicate records into the topic, and processing before committing turns 12 consumer crashes into 574 replayed effects: 669 duplicate effects, nothing lost. With idempotence the topic is clean and only the 574 replays remain. Commit before processing instead, and the replays disappear but 626 events never take effect: at-most-once. Without producer retries <em>and</em> with processing before committing you get the worst of both, 108 events lost and 574 duplicated. Batch size multiplies the cost of a crash: with one record per batch only 7 effects are repeated, with 500 per batch 3,645. Two fixes reach exactly-once effects. <strong>Dedup by event id</strong> removes everything, including the 95 producer duplicates, because a second copy of an event has the same id. <strong>Offsets stored with the result</strong> removes every replay, but with a non-idempotent producer it still applies 95 duplicates: a second copy written by the producer sits at a different offset, and offsets cannot recognise it.</p>
+
+  <div class="worked"><div class="w-head">How many duplicates does at-least-once produce?</div><div class="w-body">
+    <p>A consumer processes 2,000 records/s in batches of 500 (<code>max.poll.records</code>) and commits after each batch. It crashes or is killed (deployments, autoscaling, out-of-memory) about 20 times a day.</p>
+    <ol class="w-steps">
+      <li>A crash at a uniformly random point in a batch replays, on average, half a batch: 250 records.</li>
+      <li>Per day: \( 20 \times 250 = 5{,}000 \) duplicate effects, out of \( 2{,}000 \times 86{,}400 \approx 1.7 \times 10^8 \) records: 0.003%.</li>
+      <li>Rare, but not zero: if each effect is a payment, 5,000 double charges a day. Graceful shutdown (finish the batch, commit, then exit; Spring Kafka does this when the container stops) removes most of them, but not those from crashes and kills.</li>
+      <li>Committing after each record cuts the replay to at most one record per crash, at the cost of a commit request per record. The real fix is to make the effect idempotent, after which the replays are harmless whatever their number.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS4.1</span>
+    <ol>
+      <li>A service uses the plain Java consumer with auto-commit on (every 5 s) and hands each record to a thread pool for processing. What semantics does it have?</li>
+      <li>Why can the idempotent producer not prevent duplicates when the application restarts and re-sends the records it was unsure about?</li>
+      <li>A producer has <code>enable.idempotence=false</code>, <code>retries</code> high and <code>max.in.flight.requests.per.connection=5</code>. What can go wrong besides duplicates?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Neither guarantee. Auto-commit commits, during each <code>poll()</code>, the offsets of the records returned by the previous poll, whether or not the pool has processed them. A crash loses records that were committed but still queued in the pool (at-most-once for those), and records processed after the last commit are replayed (duplicates). To get at-least-once, commit only offsets whose records are fully processed: track completion per partition and commit the highest contiguous completed offset, with auto-commit off.</p>
+      <p><b>2.</b> Deduplication is keyed by producer id and sequence number. A restarted producer gets a new producer id and starts its sequences again, so the broker cannot know that a record from the new session repeats one from the old session. Only an application-level identity (an event id the consumers deduplicate on), or transactions with a stable <code>transactional.id</code>, which fence the old session and abort its incomplete work, can deal with it.</p>
+      <p><b>3.</b> Reordering within a partition: if a batch fails and is retried while later batches have succeeded, it lands after them. Per-key ordering, which consumers may rely on, is silently broken. Enable idempotence (it keeps order with up to 5 requests in flight), or, without it, set <code>max.in.flight.requests.per.connection=1</code>.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Delivery semantics">
+    <div class="q" data-answer="1">
+      <div class="q-text">A consumer commits offsets after processing each batch and crashes in the middle of a batch. What happens?</div>
+      <div class="q-opts"><button class="q-opt">The rest of the batch is lost</button><button class="q-opt">The batch is processed again from the last commit: duplicates, nothing lost</button><button class="q-opt">Kafka detects the crash and skips processed records</button><button class="q-opt">The batch is sent to a dead-letter topic</button></div>
+      <div class="q-explain"><b>At-least-once.</b> Duplicates of up to one batch per crash.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does the idempotent producer deduplicate?</div>
+      <div class="q-opts"><button class="q-opt">Any two records with the same key</button><button class="q-opt">Records with the same value</button><button class="q-opt">Records re-sent after an application restart</button><button class="q-opt">Batches retried by the same producer session, identified by producer id and per-partition sequence numbers</button></div>
+      <div class="q-explain"><b>One session only.</b> A restart means a new producer id.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which consumer technique removes duplicates caused by both producer retries and consumer replays?</div>
+      <div class="q-opts"><button class="q-opt">Deduplicating on a unique event id, in the same transaction as the effect</button><button class="q-opt">Storing offsets with the result</button><button class="q-opt">Committing before processing</button><button class="q-opt">Smaller batches</button></div>
+      <div class="q-explain"><b>An id identifies the event, an offset only its position.</b> A producer duplicate has the same id but a different offset.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="transactions">
+  <div class="section-head">
+    <span class="section-num">DS4.2</span>
+    <div><h2>Kafka Transactions</h2><p>Several writes, to several partitions, that become visible together or not at all.</p></div>
+  </div>
+
+  <p class="lead-p">A Kafka transaction groups writes to any number of partitions, and optionally a consumer group's offset commit, into one atomic unit: consumers reading with <code>isolation.level=read_committed</code> see all of it or none of it. The API is small: set a <code>transactional.id</code>, call <code>initTransactions()</code> once, then <code>beginTransaction()</code>, any number of sends, and <code>commitTransaction()</code> or <code>abortTransaction()</code>.</p>
+
+  <h3 id="txn-mechanics">How it works</h3>
+  <ul>
+    <li><strong>The transaction coordinator.</strong> Each <code>transactional.id</code> is mapped, by hashing, to one of the 50 partitions of the internal topic <code>__transaction_state</code>; the leader of that partition is the producer's transaction coordinator, and the topic, replicated like any other, is the coordinator's durable log of transaction states.</li>
+    <li><strong>Fencing by epoch.</strong> <code>initTransactions()</code> gives the <code>transactional.id</code> a producer id and bumps its epoch. If a second instance starts with the same <code>transactional.id</code>, say a replacement pod while the old one is frozen, its <code>initTransactions()</code> bumps the epoch again, aborts whatever the old instance left open, and from then on every request from the old instance carries a stale epoch and is rejected. This is Chapter 2's fencing token, and the reason the <code>transactional.id</code> must be stable across restarts of the same logical producer.</li>
+    <li><strong>Writes go to the log at once.</strong> Records sent inside a transaction are appended to their partitions immediately, flagged as transactional. Nothing is held back on the producer.</li>
+    <li><strong>Control records.</strong> On commit or abort, the coordinator first records the decision in <code>__transaction_state</code> (that is the moment of commitment), then writes a <strong>transaction marker</strong>, a control record saying COMMIT or ABORT, into every partition the transaction touched. Each marker takes up an offset.</li>
+    <li><strong>The last stable offset (LSO).</strong> The offset of the first record of the earliest transaction still open in a partition (or the high watermark, if none is open). <code>read_committed</code> consumers read only up to the LSO, and skip records of aborted transactions using a per-segment index of aborted transactions (the <code>.txnindex</code> file). <code>read_uncommitted</code> consumers (the default!) read everything up to the high watermark, aborted records included.</li>
+  </ul>
+
+  <p>The program below commits one transaction, aborts one, commits a third, then starts a second producer with the same <code>transactional.id</code> and tries to keep using the first one. Finally it reads the topic with both isolation levels.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="transactions.py — commit, abort, fence (confluent-kafka 2.16)"><code>"""Commit, abort, commit; read back with both isolation levels; then fence a zombie. Usage: transactions.py topic"""
+import sys
+import uuid
+from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition, OFFSET_BEGINNING
+from confluent_kafka.admin import AdminClient, NewTopic
+
+BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096"
+topic = sys.argv[1]
+admin = AdminClient({"bootstrap.servers": BOOTSTRAP})            # keep a reference until the future completes
+admin.create_topics([NewTopic(topic, 1, 3, config={"min.insync.replicas": "2"})])[topic].result()
+config = {"bootstrap.servers": BOOTSTRAP, "transactional.id": f"{topic}-writer"}   # implies acks=all and idempotence
+
+
+def transaction(producer, values, commit):
+    offsets = []
+    producer.begin_transaction()
+    for v in values:
+        producer.produce(topic, key="k", value=v, on_delivery=lambda err, msg: offsets.append(msg.offset()))
+    producer.flush()
+    producer.commit_transaction() if commit else producer.abort_transaction()
+    print(f"{'committed' if commit else 'aborted':9s} {' '.join(values)} at offsets {offsets}".replace("'", ""))
+
+
+producer = Producer(config)
+producer.init_transactions()
+transaction(producer, ["a1", "a2", "a3"], True)
+transaction(producer, ["b1", "b2"], False)
+transaction(producer, ["c1"], True)
+
+successor = Producer(config)
+successor.init_transactions()                                  # same transactional.id: bumps the epoch
+print("a second instance called init_transactions() with the same transactional.id")
+try:
+    producer.begin_transaction()
+    producer.produce(topic, key="k", value="zombie")
+    producer.flush()
+    producer.commit_transaction()
+    print("the first instance committed: NOT fenced")
+except KafkaException as e:
+    print(f"the first instance is fenced: {e.args[0].name()}")
+
+
+def read(isolation):
+    consumer = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": f"reader-{uuid.uuid4()}",
+                         "isolation.level": isolation, "enable.partition.eof": True})
+    consumer.assign([TopicPartition(topic, 0, OFFSET_BEGINNING)])
+    seen = []
+    while True:
+        msg = consumer.poll(1.0)
+        if msg is None:
+            continue                                           # nothing yet: wait for the end-of-partition event
+        if msg.error() and msg.error().code() == KafkaError._PARTITION_EOF:
+            break
+        seen.append(f"{msg.value().decode()}@{msg.offset()}")
+    end = consumer.get_watermark_offsets(TopicPartition(topic, 0))[1] if isolation == "read_uncommitted" else \
+        consumer.position([TopicPartition(topic, 0)])[0].offset
+    consumer.close()
+    return " ".join(seen + [f"(end offset {end})"])
+
+
+print(f"read_uncommitted sees: {read('read_uncommitted')}")
+print(f"read_committed sees:   {read('read_committed')}")</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>committed a1 a2 a3 at offsets [0, 1, 2]
+aborted   b1 b2 at offsets [4, 5]
+committed c1 at offsets [7]
+a second instance called init_transactions() with the same transactional.id
+the first instance is fenced: _FENCED
+read_uncommitted sees: a1@0 a2@1 a3@2 b1@4 b2@5 c1@7 (end offset 9)
+read_committed sees:   a1@0 a2@1 a3@2 c1@7 (end offset 9)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Transactions.java — commit, abort, fence (kafka-clients 4.4)"><code>import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.UUID;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+
+/** Commit, abort, commit; read back with both isolation levels; then fence a zombie. Usage: Transactions topic */
+public class Transactions {
+    static final String BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096";
+
+    public static void main(String[] args) throws Exception {
+        String topic = args[0];
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOTSTRAP))) {
+            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 3).configs(Map.of("min.insync.replicas", "2")))).all().get();
+        }
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, BOOTSTRAP);
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        p.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, topic + "-writer");     // implies acks=all and idempotence
+        try (KafkaProducer&lt;String, String&gt; producer = new KafkaProducer&lt;&gt;(p)) {
+            producer.initTransactions();
+            transaction(producer, topic, List.of("a1", "a2", "a3"), true);
+            transaction(producer, topic, List.of("b1", "b2"), false);
+            transaction(producer, topic, List.of("c1"), true);
+
+            try (KafkaProducer&lt;String, String&gt; successor = new KafkaProducer&lt;&gt;(p)) {
+                successor.initTransactions();                                 // same transactional.id: bumps the epoch
+                System.out.println("a second instance called initTransactions() with the same transactional.id");
+                try {
+                    producer.beginTransaction();
+                    producer.send(new ProducerRecord&lt;&gt;(topic, "k", "zombie")).get();
+                    producer.commitTransaction();
+                    System.out.println("the first instance committed: NOT fenced");
+                } catch (Exception e) {
+                    Throwable c = e.getCause() != null ? e.getCause() : e;
+                    System.out.println("the first instance is fenced: " + c.getClass().getSimpleName());
+                }
+            }
+        }
+        System.out.println("read_uncommitted sees: " + read(topic, "read_uncommitted"));
+        System.out.println("read_committed sees:   " + read(topic, "read_committed"));
+    }
+
+    static void transaction(KafkaProducer&lt;String, String&gt; producer, String topic, List&lt;String&gt; values, boolean commit) throws Exception {
+        producer.beginTransaction();
+        List&lt;Long&gt; offsets = new ArrayList&lt;&gt;();
+        for (String v : values) offsets.add(producer.send(new ProducerRecord&lt;&gt;(topic, "k", v)).get().offset());
+        if (commit) producer.commitTransaction(); else producer.abortTransaction();
+        System.out.printf("%-9s %s at offsets %s%n", commit ? "committed" : "aborted", String.join(" ", values), offsets);
+    }
+
+    static String read(String topic, String isolation) {
+        Properties c = new Properties();
+        c.put("bootstrap.servers", BOOTSTRAP);
+        c.put("group.id", "reader-" + UUID.randomUUID());
+        c.put("isolation.level", isolation);
+        c.put("key.deserializer", StringDeserializer.class);
+        c.put("value.deserializer", StringDeserializer.class);
+        List&lt;String&gt; seen = new ArrayList&lt;&gt;();
+        try (KafkaConsumer&lt;String, String&gt; consumer = new KafkaConsumer&lt;&gt;(c)) {
+            TopicPartition tp = new TopicPartition(topic, 0);
+            consumer.assign(List.of(tp));
+            consumer.seekToBeginning(List.of(tp));
+            long end = consumer.endOffsets(List.of(tp)).get(tp);              // the high watermark, or the LSO for read_committed
+            while (consumer.position(tp) &lt; end)
+                for (ConsumerRecord&lt;String, String&gt; r : consumer.poll(Duration.ofSeconds(1))) seen.add(r.value() + "@" + r.offset());
+            seen.add("(end offset " + end + ")");
+        }
+        return String.join(" ", seen);
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>committed a1 a2 a3 at offsets [0, 1, 2]
+aborted   b1 b2 at offsets [4, 5]
+committed c1 at offsets [7]
+a second instance called initTransactions() with the same transactional.id
+the first instance is fenced: InvalidProducerEpochException
+read_uncommitted sees: a1@0 a2@1 a3@2 b1@4 b2@5 c1@7 (end offset 9)
+read_committed sees:   a1@0 a2@1 a3@2 c1@7 (end offset 9)</code></pre>
+    </div>
+  </div>
+  <p>Both clients produce the same log. The aborted records b1 and b2 are really there, at offsets 4 and 5: <code>read_uncommitted</code> returns them, <code>read_committed</code> skips them. Offsets 3, 6 and 8 are never returned to anyone: they hold the markers. The zombie is refused, with <code>InvalidProducerEpochException</code> in Java and a fatal <code>_FENCED</code> error in librdkafka. Here is what the segment holds, decoded with <code>kafka-dump-log</code> (fields trimmed):</p>
+  <pre data-lang="text" data-title="kafka-dump-log on the Java run's partition (one line per batch, trimmed)"><code>offset 0  producerId 2000 producerEpoch 0  sequence 0  isTransactional true  isControl false  a1
+offset 1  producerId 2000 producerEpoch 0  sequence 1  isTransactional true  isControl false  a2
+offset 2  producerId 2000 producerEpoch 0  sequence 2  isTransactional true  isControl false  a3
+offset 3  producerId 2000 producerEpoch 1              isTransactional true  isControl true   endTxnMarker: COMMIT
+offset 4  producerId 2000 producerEpoch 1  sequence 0  isTransactional true  isControl false  b1
+offset 5  producerId 2000 producerEpoch 1  sequence 1  isTransactional true  isControl false  b2
+offset 6  producerId 2000 producerEpoch 2              isTransactional true  isControl true   endTxnMarker: ABORT
+offset 7  producerId 2000 producerEpoch 2  sequence 0  isTransactional true  isControl false  c1
+offset 8  producerId 2000 producerEpoch 3              isTransactional true  isControl true   endTxnMarker: COMMIT
+
+00000000000000000000.txnindex:  producerId: 2000 firstOffset: 4 lastOffset: 6 lastStableOffset: 7</code></pre>
+  <p>Notice the epochs: each marker is written with an epoch one higher than its transaction's records, and the next transaction continues with that epoch and restarts its sequence numbers at 0. That is <strong>transaction protocol version 2</strong> (KIP-890), which the lab cluster runs (its metadata lists <code>transaction.version=2</code>): the coordinator bumps the epoch at the end of every transaction, so a delayed write from a finished transaction can never be accepted into the next one, which closes a class of "hanging transaction" bugs.</p>
+
+  <figure class="diagram" role="img" aria-label="The log of the transactional run. Offsets 0 to 2 hold committed records a1, a2, a3, offset 3 a commit marker, offsets 4 and 5 aborted records b1 and b2, offset 6 an abort marker, offset 7 committed record c1, offset 8 a commit marker. A read_committed consumer returns a1, a2, a3 and c1; a read_uncommitted consumer also returns b1 and b2; neither returns markers"><svg viewBox="0 0 640 176">
+    <text x="88" y="20" class="d-s d-c">0</text><text x="148" y="20" class="d-s d-c">1</text><text x="208" y="20" class="d-s d-c">2</text><text x="268" y="20" class="d-s d-c">3</text><text x="328" y="20" class="d-s d-c">4</text><text x="388" y="20" class="d-s d-c">5</text><text x="448" y="20" class="d-s d-c">6</text><text x="508" y="20" class="d-s d-c">7</text><text x="568" y="20" class="d-s d-c">8</text>
+    <rect x="62" y="28" width="52" height="34" rx="5" class="d-ok"/><text x="88" y="50" class="d-t d-c">a1</text>
+    <rect x="122" y="28" width="52" height="34" rx="5" class="d-ok"/><text x="148" y="50" class="d-t d-c">a2</text>
+    <rect x="182" y="28" width="52" height="34" rx="5" class="d-ok"/><text x="208" y="50" class="d-t d-c">a3</text>
+    <rect x="242" y="28" width="52" height="34" rx="5" class="d-box"/><text x="268" y="50" class="d-s d-c">COMMIT</text>
+    <rect x="302" y="28" width="52" height="34" rx="5" class="d-bad"/><text x="328" y="50" class="d-t d-c">b1</text>
+    <rect x="362" y="28" width="52" height="34" rx="5" class="d-bad"/><text x="388" y="50" class="d-t d-c">b2</text>
+    <rect x="422" y="28" width="52" height="34" rx="5" class="d-box"/><text x="448" y="50" class="d-s d-c">ABORT</text>
+    <rect x="482" y="28" width="52" height="34" rx="5" class="d-ok"/><text x="508" y="50" class="d-t d-c">c1</text>
+    <rect x="542" y="28" width="52" height="34" rx="5" class="d-box"/><text x="568" y="50" class="d-s d-c">COMMIT</text>
+    <text x="62" y="96" class="d-s">read_committed:</text><text x="200" y="96" class="d-t">a1  a2  a3  c1</text>
+    <text x="62" y="122" class="d-s">read_uncommitted:</text><text x="200" y="122" class="d-t">a1  a2  a3  b1  b2  c1</text>
+    <text x="62" y="156" class="d-s">markers (control records) take offsets but are never returned to applications</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS4.1 · The transactional log from the run above. Aborted records stay in the log; isolation level decides who sees them.</p>
+
+  <div class="worked"><div class="w-head">The cost of a long transaction</div><div class="w-body">
+    <p>A producer opens a transaction on a partition that also receives 3,000 records/s from other, non-transactional producers, then hangs for 50 s before the coordinator times it out (<code>transaction.timeout.ms</code>, 60 s by default; the broker caps it at <code>transaction.max.timeout.ms</code>, 15 minutes).</p>
+    <ol class="w-steps">
+      <li>The LSO cannot pass the first record of the open transaction, so <code>read_committed</code> consumers of that partition stop at it, even for records from other producers that were committed long ago.</li>
+      <li>Behind the LSO, \( 3{,}000 \times 50 = 150{,}000 \) records pile up unread. Their consumers see lag grow for 50 s, then a burst when the transaction is aborted.</li>
+      <li><code>read_uncommitted</code> consumers are unaffected, but they may see the aborted records.</li>
+      <li>Lessons: keep transactions short (milliseconds to a few seconds), set <code>transaction.timeout.ms</code> to a small multiple of the expected duration, and alert on a partition's LSO falling behind its high watermark.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS4.2</span>
+    <ol>
+      <li>Two pods of a deployment both use <code>transactional.id = "billing"</code>. What happens, and how should <code>transactional.id</code> be chosen?</li>
+      <li>A transaction writes to partitions 0 and 3 of <code>orders</code> and to partition 1 of <code>audit</code>, then commits. The coordinator crashes after recording the commit decision but before writing the markers. What do <code>read_committed</code> consumers see, and what happens next?</li>
+      <li>Why is the default consumer isolation level a trap for anyone consuming a topic written transactionally?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> They fence each other: whichever calls <code>initTransactions()</code> last bumps the epoch, and the other's next transactional request fails with a fencing error, so it must close its producer. If each restarts and initializes again, they keep fencing each other. A <code>transactional.id</code> identifies one logical producer: it must be unique among concurrently running instances and stable across restarts of the same instance, for example <code>billing-</code> plus a StatefulSet pod ordinal, or, for consume-transform-produce on old clients, per input partition. Spring Kafka builds it from the configured prefix plus a suffix per producer.</p>
+      <p><b>2.</b> Until the markers are written, the transaction is open in all three partitions: their LSOs stay at its first records, so <code>read_committed</code> consumers of those partitions wait. The decision is durable in <code>__transaction_state</code>; the coordinator's successor (the new leader of that partition) reads it and completes the commit by writing the markers. Then all three partitions expose the records together. Atomicity holds because the decision was recorded before any marker.</p>
+      <p><b>3.</b> The default is <code>read_uncommitted</code>, which returns records of aborted transactions and of transactions not yet committed. A consumer that does not set <code>isolation.level=read_committed</code> processes data the producer explicitly rolled back. The Spring service in DS4.3 shows exactly that: its aborted attempts appear in a <code>read_uncommitted</code> read.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Transactions">
+    <div class="q" data-answer="2">
+      <div class="q-text">Where do records of an aborted transaction end up?</div>
+      <div class="q-opts"><button class="q-opt">They are deleted from the log at once</button><button class="q-opt">They are never written; the producer buffers until commit</button><button class="q-opt">They stay in the log, followed by an ABORT marker; read_committed consumers skip them</button><button class="q-opt">In a separate aborted-records topic</button></div>
+      <div class="q-explain"><b>Written immediately, filtered on read.</b> The lab's b1 and b2 sit at offsets 4 and 5.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What stops a "zombie" instance from committing after its replacement has started?</div>
+      <div class="q-opts"><button class="q-opt">The replacement's initTransactions() bumps the epoch for the shared transactional.id; the zombie's requests carry the old epoch and are rejected</button><button class="q-opt">A lock in ZooKeeper</button><button class="q-opt">The consumer group</button><button class="q-opt">Nothing; both commit</button></div>
+      <div class="q-explain"><b>Epochs are fencing tokens.</b> Java reported InvalidProducerEpochException, librdkafka _FENCED.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What is the last stable offset?</div>
+      <div class="q-opts"><button class="q-opt">The high watermark</button><button class="q-opt">The last committed consumer offset</button><button class="q-opt">The offset of the last commit marker</button><button class="q-opt">The first offset of the earliest still-open transaction (or the high watermark if none is open); read_committed consumers read only below it</button></div>
+      <div class="q-explain"><b>One open transaction holds back everything after it</b> for read_committed readers.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="eos">
+  <div class="section-head">
+    <span class="section-num">DS4.3</span>
+    <div><h2>Exactly-Once Processing, and Where It Ends</h2><p>Consume-transform-produce inside Kafka, and the patterns for everything outside it.</p></div>
+  </div>
+
+  <p class="lead-p">Transactions become exactly-once <em>processing</em> when the consumer's progress goes into the same transaction as its output. A service reads from an input topic, computes, writes to an output topic, and calls <code>sendOffsetsToTransaction</code> with the input offsets and its consumer group's metadata: the output records and the offset commit then commit or abort together. If the service crashes mid-way, the transaction aborts; the restarted service resumes from the last committed offset, which matches exactly the outputs that were committed. Reading the input with <code>read_committed</code> extends the guarantee across a chain of such services. This is what Kafka Streams does with <code>processing.guarantee=exactly_once_v2</code>.</p>
+
+  <h3 id="spring-eos">Spring Kafka: transactions managed by the container</h3>
+  <p>Spring Kafka hides the loop: give the producer factory a <code>transactionIdPrefix</code>, give the listener container a <code>KafkaTransactionManager</code>, and the container begins a transaction before invoking the listener, sends the consumed offsets to it, and commits after the listener returns, or aborts if it throws. Any <code>KafkaTemplate</code> send inside the listener joins the transaction. After a rollback, an <code>AfterRollbackProcessor</code> decides what happens next: here, retry the record twice, 200 ms apart, then publish it to a dead-letter topic and commit its offset, in a transaction of its own.</p>
+  <p>The service below receives five transfers; the third is a "poison" record that always fails <em>after</em> the listener has already written its output record and waited for the broker to accept it, as a service would if a database call after the send failed. The Python tab writes the same loop by hand with confluent-kafka, which is exactly what the Spring container does for you.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="eos_loop.py — consume-transform-produce by hand (confluent-kafka 2.16)"><code>"""Consume-transform-produce by hand: outputs and input offsets commit in one transaction."""
+import time
+import uuid
+from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaError, Producer, TopicPartition, OFFSET_BEGINNING
+from confluent_kafka.admin import AdminClient, NewTopic
+
+BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096"
+IN, OUT, DLT = "py-transfers-in", "py-transfers-out", "py-transfers-in-dlt"
+MAX_ATTEMPTS = 3                                     # first try + 2 retries, like FixedBackOff(200, 2)
+
+admin = AdminClient({"bootstrap.servers": BOOTSTRAP})
+for f in admin.create_topics([NewTopic(t, 1, 3) for t in (IN, OUT, DLT)]).values():
+    f.result()
+setup = Producer({"bootstrap.servers": BOOTSTRAP})
+for v in ["p1", "p2", "p3 poison", "p4", "p5"]:
+    setup.produce(IN, key="acct", value=v)
+setup.flush()
+
+consumer = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": "py-transfers", "auto.offset.reset": "earliest",
+                     "enable.auto.commit": False, "isolation.level": "read_committed"})
+producer = Producer({"bootstrap.servers": BOOTSTRAP, "transactional.id": "py-transfers-tx"})
+producer.init_transactions()
+consumer.subscribe([IN])
+attempts, done = {}, 0
+while done &lt; 5:
+    msg = consumer.poll(1.0)
+    if msg is None or msg.error():
+        continue
+    producer.begin_transaction()
+    try:
+        producer.produce(OUT, key=msg.key(), value=b"processed " + msg.value())
+        producer.flush()                             # in the log, inside the open transaction
+        if b"poison" in msg.value():
+            raise ValueError(f"cannot process {msg.value().decode()}")
+    except ValueError:
+        producer.abort_transaction()                 # rolls the output back
+        attempts[msg.offset()] = attempts.get(msg.offset(), 0) + 1
+        if attempts[msg.offset()] &lt; MAX_ATTEMPTS:
+            time.sleep(0.2)
+            consumer.seek(TopicPartition(IN, msg.partition(), msg.offset()))   # redeliver the same record
+            continue
+        producer.begin_transaction()                 # give up: dead-letter it, in a transaction of its own
+        producer.produce(DLT, key=msg.key(), value=msg.value())
+    producer.send_offsets_to_transaction([TopicPartition(IN, msg.partition(), msg.offset() + 1)],
+                                         consumer.consumer_group_metadata())
+    producer.commit_transaction()                    # outputs and the input offset, atomically
+    done += 1
+consumer.close()
+
+
+def read(topic, isolation):
+    reader = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": f"reader-{uuid.uuid4()}",
+                       "isolation.level": isolation, "enable.partition.eof": True})
+    reader.assign([TopicPartition(topic, 0, OFFSET_BEGINNING)])
+    seen = []
+    while True:
+        msg = reader.poll(1.0)
+        if msg is None:
+            continue                                 # nothing yet: keep waiting for the end of the partition
+        if msg.error() and msg.error().code() == KafkaError._PARTITION_EOF:
+            break
+        seen.append(f"[{msg.value().decode()}]@{msg.offset()}")
+    reader.close()
+    return " ".join(seen)
+
+
+print(f"{OUT}, read_uncommitted: {read(OUT, 'read_uncommitted')}")
+print(f"{OUT}, read_committed:   {read(OUT, 'read_committed')}")
+print(f"{DLT}:                {read(DLT, 'read_committed')}")
+committed = admin.list_consumer_group_offsets([ConsumerGroupTopicPartitions("py-transfers")])["py-transfers"].result()
+print(f"group py-transfers committed offset on {IN}: {committed.topic_partitions[0].offset}")</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>py-transfers-out, read_uncommitted: [processed p1]@0 [processed p2]@2 [processed p3 poison]@4 [processed p3 poison]@6 [processed p3 poison]@8 [processed p4]@10 [processed p5]@12
+py-transfers-out, read_committed:   [processed p1]@0 [processed p2]@2 [processed p4]@10 [processed p5]@12
+py-transfers-in-dlt:                [p3 poison]@0
+group py-transfers committed offset on py-transfers-in: 5</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="SpringEos.java — container-managed transactions (Spring Kafka 4.2, Spring Framework 7.1)"><code>import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.kafka.annotation.EnableKafka;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
+import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
+import org.springframework.kafka.listener.DefaultAfterRollbackProcessor;
+import org.springframework.kafka.transaction.KafkaTransactionManager;
+import org.springframework.util.backoff.FixedBackOff;
+
+/** Consume-transform-produce with Spring Kafka transactions: outputs and input offsets commit together. */
+@Configuration
+@EnableKafka
+public class SpringEos {
+    static final String BOOTSTRAP = "localhost:9092,localhost:9094,localhost:9096";
+
+    @Bean
+    DefaultKafkaProducerFactory&lt;String, String&gt; producerFactory() {
+        var pf = new DefaultKafkaProducerFactory&lt;String, String&gt;(Map.of("bootstrap.servers", BOOTSTRAP,
+            "key.serializer", StringSerializer.class, "value.serializer", StringSerializer.class));
+        pf.setTransactionIdPrefix("transfers-tx-");               // makes every producer transactional
+        return pf;
+    }
+
+    @Bean
+    KafkaTemplate&lt;String, String&gt; kafkaTemplate(DefaultKafkaProducerFactory&lt;String, String&gt; pf) { return new KafkaTemplate&lt;&gt;(pf); }
+
+    @Bean
+    KafkaTransactionManager&lt;String, String&gt; kafkaTransactionManager(DefaultKafkaProducerFactory&lt;String, String&gt; pf) {
+        return new KafkaTransactionManager&lt;&gt;(pf);
+    }
+
+    @Bean
+    ConcurrentKafkaListenerContainerFactory&lt;String, String&gt; kafkaListenerContainerFactory(
+            KafkaTransactionManager&lt;String, String&gt; tm, KafkaTemplate&lt;String, String&gt; template) {
+        var cf = new DefaultKafkaConsumerFactory&lt;String, String&gt;(Map.of("bootstrap.servers", BOOTSTRAP,
+            "group.id", "transfers", "auto.offset.reset", "earliest", "isolation.level", "read_committed",
+            "key.deserializer", StringDeserializer.class, "value.deserializer", StringDeserializer.class));
+        var factory = new ConcurrentKafkaListenerContainerFactory&lt;String, String&gt;();
+        factory.setConsumerFactory(cf);
+        factory.getContainerProperties().setKafkaAwareTransactionManager(tm);   // the container starts each transaction
+        var toDlt = new DeadLetterPublishingRecoverer(template, (rec, ex) -&gt; new TopicPartition(rec.topic() + "-dlt", rec.partition()));
+        // after a rollback: retry twice, 200 ms apart, then publish to the DLT and commit the offset, in one transaction
+        factory.setAfterRollbackProcessor(new DefaultAfterRollbackProcessor&lt;&gt;(toDlt, new FixedBackOff(200L, 2L), template, true));
+        return factory;
+    }
+
+    @Bean
+    TransferListener transferListener(KafkaTemplate&lt;String, String&gt; template) { return new TransferListener(template); }
+
+    public static class TransferListener {
+        private final KafkaTemplate&lt;String, String&gt; template;
+        TransferListener(KafkaTemplate&lt;String, String&gt; template) { this.template = template; }
+
+        @KafkaListener(topics = "transfers-in")
+        public void onTransfer(ConsumerRecord&lt;String, String&gt; in) {
+            template.send("transfers-out", in.key(), "processed " + in.value()).join();   // in the log, inside the open transaction
+            if (in.value().contains("poison")) throw new IllegalStateException("cannot process " + in.value());   // rolls it back
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOTSTRAP))) {
+            admin.createTopics(List.of(new NewTopic("transfers-in", 1, (short) 3), new NewTopic("transfers-out", 1, (short) 3),
+                new NewTopic("transfers-in-dlt", 1, (short) 3))).all().get();
+        }
+        try (var producer = new KafkaProducer&lt;String, String&gt;(Map.of("bootstrap.servers", BOOTSTRAP,
+                "key.serializer", StringSerializer.class, "value.serializer", StringSerializer.class))) {
+            for (String v : List.of("p1", "p2", "p3 poison", "p4", "p5")) producer.send(new ProducerRecord&lt;&gt;("transfers-in", "acct", v)).get();
+        }
+        try (var ctx = new AnnotationConfigApplicationContext(SpringEos.class)) {
+            Thread.sleep(15_000);                                   // let the listener work through the five records
+        }
+        System.out.println("transfers-out, read_uncommitted: " + read("transfers-out", "read_uncommitted"));
+        System.out.println("transfers-out, read_committed:   " + read("transfers-out", "read_committed"));
+        System.out.println("transfers-in-dlt:                " + read("transfers-in-dlt", "read_committed"));
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOTSTRAP))) {
+            var committed = admin.listConsumerGroupOffsets("transfers").partitionsToOffsetAndMetadata().get();
+            System.out.println("group transfers committed offset on transfers-in: " + committed.get(new TopicPartition("transfers-in", 0)).offset());
+        }
+    }
+
+    static String read(String topic, String isolation) {
+        List&lt;String&gt; seen = new ArrayList&lt;&gt;();
+        try (var consumer = new KafkaConsumer&lt;String, String&gt;(Map.of("bootstrap.servers", BOOTSTRAP, "group.id", "reader-" + UUID.randomUUID(),
+                "isolation.level", isolation, "key.deserializer", StringDeserializer.class, "value.deserializer", StringDeserializer.class))) {
+            TopicPartition tp = new TopicPartition(topic, 0);
+            consumer.assign(List.of(tp));
+            consumer.seekToBeginning(List.of(tp));
+            long end = consumer.endOffsets(List.of(tp)).get(tp);
+            while (consumer.position(tp) &lt; end)
+                for (ConsumerRecord&lt;String, String&gt; r : consumer.poll(Duration.ofSeconds(1))) seen.add("[" + r.value() + "]@" + r.offset());
+        }
+        return String.join(" ", seen);
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>transfers-out, read_uncommitted: [processed p1]@0 [processed p2]@2 [processed p3 poison]@4 [processed p3 poison]@6 [processed p3 poison]@8 [processed p4]@10 [processed p5]@12
+transfers-out, read_committed:   [processed p1]@0 [processed p2]@2 [processed p4]@10 [processed p5]@12
+transfers-in-dlt:                [p3 poison]@0
+group transfers committed offset on transfers-in: 5</code></pre>
+    </div>
+  </div>
+  <p>The two programs produce the same log. Each record's transaction used two offsets in the output topic (the output and a COMMIT marker), and the poison record's three attempts (the first try and two retries) each wrote <code>processed p3 poison</code> before failing: offsets 4, 6 and 8, each followed by an ABORT marker. A <code>read_committed</code> reader, which is every well-configured downstream consumer, sees exactly one output per good input and nothing from the failed attempts. A <code>read_uncommitted</code> reader sees three phantom outputs. The poison input sits in the dead-letter topic and the group's committed offset is 5: every input was handled exactly once.</p>
+  <div class="callout warn"><span class="callout-title">From the lab: the version without <code>.join()</code></span>A first version of the Spring listener sent its output without waiting (<code>template.send(...)</code>) and then threw. Then nothing from the failed attempts reached the log at all, not even for <code>read_uncommitted</code>: the record was still in the producer's buffer when the transaction aborted. That is harmless, but it shows that what a <code>read_uncommitted</code> reader sees depends on timing inside the producer. Only <code>read_committed</code> has a defined meaning.</div>
+
+  <h3 id="eos-limits">Where exactly-once ends</h3>
+  <p>The guarantee covers <em>records in Kafka and offsets in Kafka</em>. A listener that also inserts a row into PostgreSQL, calls a payment API, or sends an e-mail is outside it: when the Kafka transaction aborts and the record is retried, those effects happen again. In the Spring service above, a database insert before the failure would have run three times. Three patterns make external effects safe:</p>
+  <ul>
+    <li><strong>Idempotent consumer (deduplication).</strong> Give every event a unique id at its source. In the same database transaction as the effect, insert the id into a <code>processed_events</code> table with a unique key; a repeated delivery fails the insert and the effect is skipped. This catches consumer replays and producer duplicates alike (the Delivery Semantics Lab's "dedup by event id"). Expire old ids only after the longest possible redelivery window.</li>
+    <li><strong>Offsets stored with the result.</strong> Keep the consumer's position in the database, updated in the same transaction as the effect, and on startup seek to it instead of using Kafka's committed offset. Replays become impossible, but duplicate records written by a producer, at different offsets, are still applied twice.</li>
+    <li><strong>Natural idempotence.</strong> Make the effect itself repeatable: an upsert by key instead of an insert, "set balance to X with version 7" instead of "add 10", an API call with an idempotency key that the provider deduplicates (Stripe and most payment APIs support this).</li>
+  </ul>
+
+  <h3 id="outbox">The other direction: the transactional outbox</h3>
+  <p>The mirror-image problem: a service must update its database <em>and</em> publish an event, for example "order placed". Writing to the database, then sending to Kafka loses the event if the service crashes in between; sending first publishes events for orders that were never stored. There is no transaction spanning PostgreSQL and Kafka (two-phase commit across them is not supported in practice). The <strong>transactional outbox</strong> avoids the need: in the <em>same database transaction</em> as the business change, insert the event into an <code>outbox</code> table. A separate relay publishes outbox rows to Kafka: either change data capture reading the database's log (Debezium's outbox event router), or a poller that publishes unsent rows and marks them sent. Delivery is at-least-once, because the relay can crash after publishing and before marking, so each event carries its id and consumers deduplicate.</p>
+  <figure class="diagram" role="img" aria-label="The transactional outbox. The order service writes the order row and the outbox row in one database transaction. A relay, either Debezium reading the database log or a poller, publishes outbox rows to a Kafka topic. Consumers deduplicate by event id"><svg viewBox="0 0 640 200"><defs><marker id="ah-ds4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="14" y="66" width="120" height="56" rx="8" class="d-box"/><text x="74" y="90" class="d-t d-c">order service</text><text x="74" y="108" class="d-s d-c">one DB transaction</text>
+    <rect x="176" y="22" width="164" height="150" rx="10" class="d-acc"/><text x="258" y="44" class="d-t d-c">PostgreSQL</text>
+    <rect x="196" y="58" width="124" height="40" rx="6" class="d-box"/><text x="258" y="83" class="d-s d-c">orders: row inserted</text>
+    <rect x="196" y="110" width="124" height="40" rx="6" class="d-ok"/><text x="258" y="135" class="d-s d-c">outbox: event row</text>
+    <path d="M134,90 L194,78" class="d-arrow" marker-end="url(#ah-ds4b)"/><path d="M134,100 L194,128" class="d-arrow" marker-end="url(#ah-ds4b)"/>
+    <rect x="376" y="98" width="110" height="56" rx="8" class="d-box"/><text x="431" y="122" class="d-t d-c">relay</text><text x="431" y="140" class="d-s d-c">Debezium / poller</text>
+    <path d="M322,130 L374,128" class="d-arrow" marker-end="url(#ah-ds4b)"/>
+    <rect x="520" y="98" width="106" height="56" rx="8" class="d-box"/><text x="573" y="122" class="d-t d-c">Kafka topic</text><text x="573" y="140" class="d-s d-c">order-events</text>
+    <path d="M486,126 L518,126" class="d-arrow" marker-end="url(#ah-ds4b)"/>
+    <text x="376" y="40" class="d-s">at-least-once: the relay may publish</text><text x="376" y="58" class="d-s">an event twice, so it carries an id</text><text x="376" y="76" class="d-s">and consumers deduplicate</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS4.2 · The transactional outbox. The business change and the event commit atomically in the database; publishing happens afterwards, reliably and at least once.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS4.3</span>
+    <ol>
+      <li>A Spring Kafka listener with a <code>KafkaTransactionManager</code> reads payments, writes a row to PostgreSQL through a <code>JdbcTemplate</code>, and produces a confirmation to Kafka. Which of these effects are exactly-once? Fix the others.</li>
+      <li>Design the <code>processed_events</code> deduplication for a consumer handling 5,000 events/s. How long must ids be kept, and what does that cost?</li>
+      <li>Why is the outbox relay at-least-once, and why does that not matter?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The confirmation record and the input offset are exactly-once (same Kafka transaction). The PostgreSQL row is not: if anything fails after the insert and the Kafka transaction aborts, the record is redelivered and the insert repeats. Fix: insert the payment's id into a unique-keyed table in the same database transaction as the row, and skip if it is already there (or make the write an upsert keyed by payment id). Spring can synchronize a JDBC transaction with the Kafka one (commit the database first, then Kafka), but that is still two commits, not one: a crash between them leaves the database committed and Kafka aborted, so the redelivered record must be recognised by its id anyway.</p>
+      <p><b>2.</b> A table with the event id as primary key (UUID, or source plus sequence), inserted in the same transaction as the effect. Keep ids at least as long as the longest window in which a duplicate can arrive: the topic's retention if a consumer can be rewound, plus any replay from a dead-letter topic; often 7 days. At 5,000 events/s that is \( 5{,}000 \times 604{,}800 \approx 3 \times 10^9 \) ids, about 50–100 GB with index: partition the table by day and drop old partitions, or shard it by key alongside the data it protects. If the effect is naturally idempotent (an upsert), no table is needed at all.</p>
+      <p><b>3.</b> The relay publishes a row and then marks it sent (or advances its log position); a crash between the two republishes it. Each event carries its id, so idempotent consumers drop the second copy. What matters is that no event is lost, and that only events whose business transaction committed are ever published, which the outbox guarantees because both are in one database transaction.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Exactly-once">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does sendOffsetsToTransaction achieve?</div>
+      <div class="q-opts"><button class="q-opt">It makes the consumer read faster</button><button class="q-opt">The consumer group's offset commit becomes part of the producer's transaction, so outputs and progress commit or abort together</button><button class="q-opt">It deduplicates input records</button><button class="q-opt">It sends offsets to a dead-letter topic</button></div>
+      <div class="q-explain"><b>Progress and output, atomically.</b> The heart of consume-transform-produce.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A transactional listener calls an e-mail API and then throws. The transaction aborts and the record is retried twice. How many e-mails are sent?</div>
+      <div class="q-opts"><button class="q-opt">One: Kafka transactions are exactly-once</button><button class="q-opt">None: the transaction aborted</button><button class="q-opt">Three: effects outside Kafka are not rolled back</button><button class="q-opt">Two</button></div>
+      <div class="q-explain"><b>Exactly-once covers Kafka records and offsets only.</b> Use an idempotency key for the API.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What problem does the transactional outbox solve?</div>
+      <div class="q-opts"><button class="q-opt">Atomically updating a database and publishing an event, without a transaction spanning both</button><button class="q-opt">Ordering events across partitions</button><button class="q-opt">Deduplicating consumers</button><button class="q-opt">Compacting topics</button></div>
+      <div class="q-explain"><b>One database transaction holds both;</b> a relay publishes afterwards, at least once.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="retries">
+  <div class="section-head">
+    <span class="section-num">DS4.4</span>
+    <div><h2>Retries, Dead Letters, Ordering and Sagas</h2><p>What to do with a record that fails, and what each answer does to ordering.</p></div>
+  </div>
+
+  <p class="lead-p">Some failures are <strong>transient</strong> (a database failover, a rate-limited API, a downstream outage) and succeed on a later attempt; others are <strong>permanent</strong> (a malformed record, a business rule that will never pass, a bug). A record that fails permanently and is retried forever is a <strong>poison pill</strong>: in a partition it blocks everything behind it. Every retry strategy is a choice between blocking the partition, which keeps order, and moving the record aside, which keeps throughput.</p>
+
+  <h3 id="retry-strategies">Strategies</h3>
+  <ul>
+    <li><strong>Blocking retries.</strong> Retry the record in place with a backoff, then give up (log it, or publish it to a dead-letter topic). Spring Kafka's <code>DefaultErrorHandler</code> does this: by default 10 attempts with no backoff, then it logs the record and moves on; a <code>DeadLetterPublishingRecoverer</code> sends it to a dead-letter topic instead. Order is preserved, but the partition stops while the record fails, and the total time spent retrying one record must stay well within <code>max.poll.interval.ms</code>, or the consumer is removed from its group.</li>
+    <li><strong>Non-blocking retries (retry topics).</strong> Publish the failed record to a retry topic, where another consumer retries it after a delay; after a few rounds it goes to the dead-letter topic. Spring Kafka's <code>@RetryableTopic</code> creates the retry topics, the delays and the dead-letter topic for you. The main partition keeps flowing, but later records for the same key overtake the failed one.</li>
+    <li><strong>Dead-letter at once.</strong> The simplest non-blocking choice: anything that fails goes straight to the dead-letter topic for inspection and replay. Same ordering problem.</li>
+    <li><strong>Park the key.</strong> When a record fails, hold every later record <em>with the same key</em> behind it (in memory, a store or a per-key retry queue), and retry the head until it succeeds; other keys continue. It keeps per-key order and isolates healthy keys, at the cost of more machinery. Some teams implement it with a retry topic plus a "key currently failing" set that routes all later records of those keys to the same retry path.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔁</span><h4>Retry Strategy Lab: ordering, delay and dead letters during an outage</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-retry"></div>
+  </div>
+  <p id="retry-notes">With an 8 s outage affecting 5 of 20 accounts: <strong>blocking retries</strong> lose nothing and keep every account in order, but the whole partition waits, so unaffected accounts are delayed by up to 8.03 s. <strong>Retry topics</strong> keep unaffected accounts at 4 ms, but later events of the affected accounts overtake their failed ones: 176 events are applied out of order, and 28 that were still failing after 3 retries (1 + 2 + 4 = 7 s of waiting) end in the dead-letter topic. With 6 retries nothing is dead-lettered, but 204 events are applied out of order; with 1 retry, 185 are dead-lettered. <strong>Dead-letter at once</strong> skips 209 events of the affected accounts, which will be out of order whenever they are replayed. <strong>Parking the key</strong> applies everything in order and dead-letters nothing; affected accounts wait for the outage (up to 8.46 s), and unaffected ones are delayed only while the parked backlog is drained, up to 842 ms in this single-threaded model. For a 20 s outage, blocking delays everyone by 20.1 s, parking delays unaffected accounts by 2.04 s.</p>
+
+  <div class="worked"><div class="w-head">Choosing a strategy for account events</div><div class="w-body">
+    <p>A ledger service applies deposits and withdrawals per account; a withdrawal applied before the deposit that funds it is rejected. A downstream fraud-check API sometimes fails for a few seconds, and about one event in a million is malformed.</p>
+    <ol class="w-steps">
+      <li><strong>Per-key order matters</strong>, so retry topics and dead-lettering at once are out for transient failures: they would reorder deposits and withdrawals of the same account.</li>
+      <li><strong>Blocking retries</strong> keep order; a few seconds of fraud-API failure stalls the partition for a few seconds. Acceptable if the latency target allows it; with many partitions, only the partitions holding failing records stall.</li>
+      <li><strong>Malformed records</strong> are permanent failures. Classify exceptions: Spring's <code>DefaultErrorHandler</code> can treat deserialization and validation exceptions as not retryable and dead-letter them immediately. The account's later events then proceed without that event; whether that is correct is a business decision (often: park the account and alert an operator).</li>
+      <li>If the fraud API's outages grow to minutes, move to <strong>parking per account</strong>, so one failing account no longer stalls the others.</li>
+    </ol>
+  </div></div>
+
+  <h3 id="sagas">Sagas: multi-step business transactions</h3>
+  <p>A business process that spans services, "place order: reserve stock, charge card, schedule shipping", cannot be one ACID transaction. A <strong>saga</strong> runs it as a sequence of local transactions, each publishing an event or command that triggers the next; if a step fails, <strong>compensating transactions</strong> undo the earlier steps (release the stock, refund the card). Two styles:</p>
+  <ul>
+    <li><strong>Choreography:</strong> each service reacts to the previous service's events (<code>OrderPlaced</code> → stock service reserves → <code>StockReserved</code> → payment service charges …). No central component, but the flow exists only implicitly, spread across services, and gets hard to follow beyond a few steps.</li>
+    <li><strong>Orchestration:</strong> a saga orchestrator (a state machine, often persisted in a database, or a workflow engine such as Temporal or Camunda) sends commands to each service and decides the next step or compensation from the replies. The flow is explicit and testable, at the price of one more component.</li>
+  </ul>
+  <p>Everything in this chapter applies to every step: each step's local transaction and the event it publishes go through an outbox; each handler is idempotent, because commands and events arrive at least once; and compensations must be idempotent and commutative enough to cope with arriving before, or twice after, the step they undo. Sagas give no isolation: other transactions can observe the intermediate states (stock reserved, card not yet charged), so the design must tolerate them, for example with "pending" states.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS4.4</span>
+    <ol>
+      <li>A team uses <code>@RetryableTopic</code> with 4 attempts for an inventory topic keyed by SKU, carrying "set stock level" events. Stock levels are sometimes wrong after downstream outages. Why?</li>
+      <li>Your dead-letter topic holds 3,000 records after an outage. How do you replay them safely?</li>
+      <li>In an order saga, the payment step times out: the orchestrator does not know whether the card was charged. What should it do?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Non-blocking retries reorder events per key: an older "set stock to 10" that failed is retried after a newer "set stock to 7" succeeded, and overwrites it. Last-writer-wins events are the worst case for reordering. Fixes: blocking retries for this topic; or attach a version or timestamp to each event and have the consumer ignore events older than the stored version (making the effect order-insensitive); or park the SKU.</p>
+      <p><b>2.</b> First fix the cause and classify the failures (transient ones can be replayed; malformed ones need correction or deletion). Replay into the original topic or directly through the consumer, with the consumer idempotent so records that had partly succeeded do no harm, and with a version check if newer events for the same keys have been applied since (otherwise replay reintroduces the ordering problem). Replay at a controlled rate, and keep the dead-letter records until the replay is verified.</p>
+      <p><b>3.</b> Not assume either outcome. Query the payment service for the status of this payment (by the payment's idempotency key), or retry the charge with the same idempotency key, which the provider deduplicates: either way the charge happens exactly once. Only if the outcome is a definite failure does the saga compensate (release the stock). Timeouts are "unknown", never "failed" (Chapter 1).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Retries and sagas">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which retry strategy preserves per-key ordering without stalling other keys?</div>
+      <div class="q-opts"><button class="q-opt">Blocking retries</button><button class="q-opt">Retry topics</button><button class="q-opt">Dead-letter at once</button><button class="q-opt">Parking the failing key: hold its later records behind the failed one while other keys continue</button></div>
+      <div class="q-explain"><b>Order per key, isolation across keys.</b> Blocking keeps order but stalls everyone.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What is a compensating transaction in a saga?</div>
+      <div class="q-opts"><button class="q-opt">A database rollback</button><button class="q-opt">A new local transaction that semantically undoes an earlier step, such as a refund for a charge</button><button class="q-opt">A retry of the failed step</button><button class="q-opt">A distributed two-phase commit</button></div>
+      <div class="q-explain"><b>Undo by doing,</b> because the earlier step already committed.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Spring Kafka's DefaultErrorHandler with default settings, for a record that always fails:</div>
+      <div class="q-opts"><button class="q-opt">Retries forever</button><button class="q-opt">Sends it to a retry topic</button><button class="q-opt">Attempts it 10 times without backoff, then logs it and continues with the next record</button><button class="q-opt">Stops the container</button></div>
+      <div class="q-explain"><b>Configure a recoverer</b> (DeadLetterPublishingRecoverer) and a backoff for real use.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>For each pipeline, name the semantics: (a) producer without retries, consumer commits after processing; (b) idempotent producer, consumer commits before processing; (c) idempotent producer, consumer stores offsets with its results in the same database transaction.</li>
+      <li><span class="lvl e">warm-up</span>A transactional producer commits a transaction containing 4 records to one partition, starting at offset 120. What are the offsets of the records and the marker, and what offset does the next transaction's first record get?</li>
+      <li><span class="lvl m">core</span>A Kafka Streams application with <code>exactly_once_v2</code> reads payments and writes balances to a compacted topic, and a separate Spring service reads the balances and updates a cache in Redis. Where can a balance update be lost or duplicated, end to end?</li>
+      <li><span class="lvl m">core</span>Design the deduplication for an e-mail notification consumer that must never send the same notification twice, given that the e-mail provider has no idempotency keys.</li>
+      <li><span class="lvl m">core</span>Explain why "exactly-once delivery" is impossible in the presence of crashes, while "exactly-once processing" is achievable. Use the two-generals reasoning of Chapter 1.</li>
+      <li><span class="lvl h">challenge</span>Design an order-processing flow across an order service (PostgreSQL), an inventory service, and a payment service, communicating over Kafka, such that no order is charged without stock, no charge is lost or doubled, and every order reaches a final state. Specify topics, keys, the saga style, outboxes, idempotency and the handling of timeouts.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> (a) At-most-once on the producer side (failed sends are lost) and at-least-once on the consumer side (replays): overall, neither; events can be lost and duplicated. (b) At-most-once: no duplicates in the topic, but a crash after the commit loses the rest of the batch. (c) Exactly-once effects: no producer duplicates (idempotence within the session; a producer restart could still re-send), and no replays, because the position moves atomically with the effect.</p>
+      <p><b>2.</b> Records at 120, 121, 122, 123; the COMMIT marker at 124; the next transaction's first record at 125. Consumers see 120–123 and then 125: offsets are not contiguous on transactional topics, which is why "committed offset = last offset + 1" must use the last <em>processed</em> record's offset, and why lag computed from offsets slightly overstates the number of records.</p>
+      <p><b>3.</b> Inside Kafka Streams, the balance update and the input offset commit atomically: no loss or duplication. The Spring service is outside: if it uses <code>read_uncommitted</code>, it can apply balances from aborted transactions (wrong values). With <code>read_committed</code>, it receives each committed balance at least once; a crash after updating Redis and before committing replays the update. Since a balance is a state ("set balance to X") keyed by account, replaying it is harmless, as long as an older balance never overwrites a newer one; on a single partition per key, order is preserved, so only replays of the same or older values occur, and a version check makes even those safe.</p>
+      <p><b>4.</b> An external, non-idempotent effect can be made at-most-once or at-least-once, never exactly-once, because the consumer can crash between "sent" and "recorded as sent". Choose which failure is acceptable. For notifications, usually at-most-once is preferred: insert the notification id into a <code>sent_notifications</code> table (unique key) and commit <em>before</em> calling the provider; a crash between commit and call loses that one notification. Reduce the window: record a "sending" state, call, then mark "sent", and have an operator or a reconciliation job (using the provider's delivery logs) resolve rows stuck in "sending".</p>
+      <p><b>5.</b> Delivery is a message crossing a channel to a process that may crash. The sender cannot know whether a message arrived and was handled if the acknowledgement can be lost (the two generals): to avoid loss it must retry, and a retry can duplicate; to avoid duplicates it must not retry, and then a message can be lost. No protocol makes the <em>delivery</em> happen exactly once. Processing is different: the receiver can make repeated deliveries have the effect of one, by recording what it has processed atomically with the effect (transactions with offsets, dedup ids) or by idempotent effects. Exactly-once processing is at-least-once delivery plus idempotence.</p>
+      <p><b>6.</b> One design, orchestrated. <em>Topics</em> (all keyed by order id, so each order's messages stay in order): <code>order-commands</code> and <code>order-events</code> per service, or per-service command and reply topics. <em>Order service</em> (the orchestrator): on a new order, insert the order in state PENDING and an outbox command <code>ReserveStock</code> in one transaction. <em>Inventory</em>: idempotent handler keyed by order id (a reservation table with the order id as key), replies <code>StockReserved</code> or <code>OutOfStock</code> via its own outbox. <em>Orchestrator</em>: on <code>StockReserved</code>, state RESERVED and command <code>Charge</code> with idempotency key = order id; on <code>OutOfStock</code>, state REJECTED (final). <em>Payment</em>: calls the card provider with the idempotency key, records the charge, replies <code>Charged</code> or <code>Declined</code>; on a provider timeout it queries or retries with the same key, never replies "declined" for an unknown outcome. <em>Orchestrator</em>: on <code>Charged</code>, CONFIRMED and command <code>Ship</code>; on <code>Declined</code>, command <code>ReleaseStock</code> (compensation, idempotent), then CANCELLED. <em>Timeouts</em>: the orchestrator keeps a deadline per state; when it expires it re-sends the current command (handlers are idempotent) and, after a limit, escalates to manual handling, never guessing an outcome. Every transition is a database transaction plus an outbox row, so no event is lost; every handler deduplicates by order id, so redelivery never double-charges; and every order ends in CONFIRMED, REJECTED or CANCELLED, or in an explicit "needs attention" state.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">KIP-98: Exactly Once Delivery and Transactional Messaging</span><span class="rl-meta">Apache Kafka, 2017</span><span class="rl-why">The design of idempotent producers and transactions: producer ids, epochs, the coordinator, markers and the LSO.</span></li>
+    <li><span class="rl-title">KIP-447: Producer scalability for exactly once semantics, and KIP-890: Transactions Server-Side Defense</span><span class="rl-meta">Apache Kafka</span><span class="rl-why">Why one transactional producer per thread is enough (exactly_once_v2), and the epoch-per-transaction protocol the lab cluster runs.</span></li>
+    <li><span class="rl-title">Exactly-Once Semantics Are Possible: Here's How Kafka Does It</span><span class="rl-meta">Narkhede · Confluent blog, 2017</span><span class="rl-why">The motivation and guarantees, from the team that built them.</span></li>
+    <li><span class="rl-title">Spring for Apache Kafka reference: Transactions, Exactly Once Semantics, Handling Exceptions, Non-Blocking Retries</span><span class="rl-meta">docs.spring.io</span><span class="rl-why">KafkaTransactionManager, AfterRollbackProcessor, DefaultErrorHandler and @RetryableTopic in full.</span></li>
+    <li><span class="rl-title">Pattern: Transactional outbox, and Pattern: Saga</span><span class="rl-meta">Richardson · microservices.io; and Microservices Patterns, Manning, 2018</span><span class="rl-why">The outbox, polling publisher and log tailing, choreography and orchestration, with compensations.</span></li>
+    <li><span class="rl-title">Debezium documentation: Outbox Event Router</span><span class="rl-meta">debezium.io</span><span class="rl-why">Change data capture of an outbox table into Kafka topics, in production form.</span></li>
+    <li><span class="rl-title">Sagas</span><span class="rl-meta">Garcia-Molina &amp; Salem · SIGMOD, 1987</span><span class="rl-why">The original paper: long-lived transactions as sequences of steps with compensations.</span></li>
+    <li><span class="rl-title">Designing Data-Intensive Applications, chapters 11 and 12</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Exactly-once, idempotence, end-to-end arguments and why correctness must be built into the application.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Deliveries repeat; effects need not.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Two sources of uncertainty">Producer: lost acknowledgement (written or not?). Consumer: crash between effect and offset commit.</div>
+    <div class="flash" data-front="At-most / at-least once">Most: never retry, or commit before processing. Least: retry, commit after processing.</div>
+    <div class="flash" data-front="Idempotent producer">PID + epoch + per-partition sequence; broker drops retried batches. One session only. Default since 3.0.</div>
+    <div class="flash" data-front="max.in.flight and ordering">Without idempotence, &gt; 1 in flight + retries can reorder. Idempotence keeps order with up to 5.</div>
+    <div class="flash" data-front="transactional.id">Stable identity of one logical producer; initTransactions() bumps its epoch and fences zombies.</div>
+    <div class="flash" data-front="Transaction markers">COMMIT/ABORT control records written to each touched partition; they take offsets, never reach applications.</div>
+    <div class="flash" data-front="Last stable offset">First offset of the earliest open transaction; read_committed reads only below it.</div>
+    <div class="flash" data-front="read_committed">Not the default! read_uncommitted returns aborted records.</div>
+    <div class="flash" data-front="Transactions v2 (KIP-890)">Epoch bumped at the end of every transaction; sequences restart. Seen in the lab's dump.</div>
+    <div class="flash" data-front="Consume-transform-produce">Outputs + sendOffsetsToTransaction in one transaction. Spring: KafkaTransactionManager on the container.</div>
+    <div class="flash" data-front="Limits of exactly-once">Kafka records and offsets only. DB writes, API calls, e-mails repeat on retry.</div>
+    <div class="flash" data-front="Idempotent consumer">Unique event id inserted with the effect in one DB transaction; catches replays and producer duplicates.</div>
+    <div class="flash" data-front="Transactional outbox">Business row + event row in one DB transaction; relay (CDC or poller) publishes at least once.</div>
+    <div class="flash" data-front="Retry strategies">Blocking (order, stalls), retry topics / DLT (flow, reorders), park the key (both, more machinery).</div>
+    <div class="flash" data-front="Saga">Local transactions + events/commands + compensations. Choreography or orchestration; idempotent steps; no isolation.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>For one of your Kafka consumers, write down the exact semantics: when offsets are committed, what a crash in each step does, and which effects are idempotent.</li>
+      <li>Check that every consumer of a transactionally written topic sets <code>isolation.level=read_committed</code>.</li>
+      <li>Run <code>SpringEos.java</code> against a local cluster, add a JDBC insert before the failure, and count the rows after the run; then add a dedup table and count again.</li>
+      <li>Find a business flow in your systems that writes to a database and publishes an event; check whether it can lose or invent events, and sketch the outbox that would fix it.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-ds-04.js"></script>
+</body>
+</html>

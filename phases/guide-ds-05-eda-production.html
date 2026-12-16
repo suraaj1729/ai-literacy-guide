@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Distributed Systems 5 · Event-Driven Architecture in Production — The One Guide</title>
+<meta name="description" content="Running event-driven systems on Kafka: sizing partitions, finding and fixing key skew, measuring consumer lag and autoscaling consumers on Kubernetes, evolving Avro schemas safely with a schema registry, event sourcing and CQRS, the common anti-patterns, and operating Kafka at scale, with every program run against a Kafka 4.4 cluster.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="31">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Distributed Systems &amp; Kafka · Chapter 5 · The One Guide Library</span>
+      <h1>Event-Driven Architecture <span class="accent">in Production</span></h1>
+      <p class="lede">The first four chapters explained how Kafka works and what it guarantees. This one is about living with it: choosing how many partitions a topic needs and what happens when one key is far more popular than the rest; knowing whether consumers are keeping up and scaling them when they are not; changing the shape of events without breaking the services that read them; using the log itself as the system of record; and the mistakes and operational habits that decide whether an event-driven system is calm or constantly on fire. As before, every program was run against the three-broker lab cluster, and the demos' numbers are quoted as measured.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 3–4</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="210" cy="110" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">DS5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Size a topic's partitions from throughput, consumer cost, catch-up and growth, and detect and fix key skew</li>
+      <li>Measure consumer lag in offsets and in time, alert on it sensibly, and autoscale a consumer group without flapping</li>
+      <li>Evolve Avro schemas under a schema registry's compatibility rules, and know which changes break which readers</li>
+      <li>Decide when event sourcing and CQRS fit, recognise the common event-driven anti-patterns, and plan the capacity and operations of a production Kafka cluster</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="partitions">
+  <div class="section-head">
+    <span class="section-num">DS5.1</span>
+    <div><h2>Sizing Partitions and Taming Key Skew</h2><p>The partition is the unit of parallelism, of ordering, and of trouble.</p></div>
+  </div>
+
+  <p class="lead-p">Chapter 3 showed what a partition is: an ordered log, replicated, read by exactly one consumer of each group. That last fact makes the partition count the most consequential number in a topic's configuration. It caps how many consumers can work in parallel, and it is hard to change later, because adding partitions moves keys to different partitions (Chapter 3 measured 75.1% of keys moving when a topic grew from 6 to 8 partitions), which breaks per-key ordering during the change.</p>
+
+  <h3 id="sizing">How many partitions</h3>
+  <p>A topic needs enough partitions for its slowest stage to keep up, with room to catch up after an outage and to grow. With a target throughput \(T\), a throughput per partition on the producing side \(p\), and on the consuming side \(c\) (what one consumer instance can process), the minimum is</p>
+  <p>\[ P \;\ge\; \max\!\left(\frac{T}{p},\; \frac{T}{c}\right). \]</p>
+  <p>In practice the consumer side decides. A producer can write tens of megabytes per second to a single partition, while a consumer that writes each event to a database or calls an API often manages a few thousand events per second. Then come two multipliers that people forget:</p>
+  <ul>
+    <li><strong>Catch-up.</strong> After an outage or a deployment, the group must process the backlog <em>and</em> the live traffic. To drain a backlog in the same time it took to build, the group needs twice the normal capacity, so twice the consumers, so twice the partitions.</li>
+    <li><strong>Growth.</strong> Since adding partitions later reshuffles keys, size for the traffic expected over the topic's next year or two, not for today's.</li>
+  </ul>
+  <p>Partitions are not free either. Every partition replica is a directory of segment and index files on a broker; every partition has a leader to elect when a broker fails; producers keep a batch per partition (so more partitions means smaller batches, which compress less well); and followers replicate every partition separately. A topic with thousands of partitions for a few megabytes per second is as much a mistake as one with three partitions for a hundred thousand events per second. In the ZooKeeper era the guidance was at most about 4,000 partition replicas per broker; KRaft raised the cluster-wide limits, but the cost per partition is still real.</p>
+
+  <div class="worked"><div class="w-head">Worked example: sizing a payments topic</div><div class="w-body">
+    <p>A payments topic must carry 50,000 events/s at peak, about 1 KB each. Each consumer instance writes events to PostgreSQL and has been measured at 6,000 events/s. The business expects traffic to double within two years.</p>
+    <ol class="w-steps">
+      <li>Producer side: 50 MB/s is easily handled by a handful of partitions; it is not the constraint.</li>
+      <li>Consumer side: \( \lceil 50{,}000 / 6{,}000 \rceil = 9 \) consumers, so at least 9 partitions to keep up at peak.</li>
+      <li>Catch-up: to drain a 15-minute backlog in 15 minutes while live traffic continues, the group needs \(2 \times 50{,}000 = 100{,}000\) events/s, so \( \lceil 100{,}000/6{,}000 \rceil = 17 \) consumers.</li>
+      <li>Growth: doubling traffic doubles both figures, to 17 and 34.</li>
+      <li>Choose a number at or above 34 that divides evenly among likely consumer counts: 36 works for 1, 2, 3, 4, 6, 9, 12, 18 or 36 consumers, so every consumer gets the same number of partitions.</li>
+    </ol>
+    <p>36 partitions. If the consumers become faster (batching the database writes, Section DS5.4), the topic has headroom instead of a problem.</p>
+  </div></div>
+
+  <h3 id="skew">Key skew: when one partition does all the work</h3>
+  <p>The formula assumes that load spreads evenly over partitions. It does when keys are many and similarly popular, because the default partitioner hashes the key (murmur2, Chapter 3) and the hash spreads keys uniformly. It does not when a few keys carry a large share of the traffic: a marketplace's largest seller, a bank's biggest corporate customer, a popular product, a misconfigured device that sends a thousand events a second. Each key lives on one partition, so its partition carries that key's whole load, and <strong>a partition is consumed by one consumer</strong>. If one key's traffic exceeds what one consumer can process, no number of consumers or partitions helps: the lag on that partition grows without limit while the other consumers idle.</p>
+  <p>The program below reproduces this on the lab cluster. It sends 12,000 events to a topic with 6 partitions: one customer sends 20% of them, 2,000 others share the rest. It then reads each partition's end offset, which is the number of records the partition received. The second run <strong>salts</strong> the hot key: instead of <code>customer-42</code> it uses <code>customer-42#0</code> … <code>customer-42#3</code>, chosen per event, so the hot customer's events are spread over up to four partitions.</p>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="skew.py — measure skew on a real topic, then salt the hot key (confluent-kafka 2.16)"><code>"""Measure key skew on a real topic, then salt the hot key. Usage: skew.py topic"""
+import sys
+from confluent_kafka import Consumer, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, NewTopic
+
+BOOT, PARTITIONS, N = "localhost:9092,localhost:9094,localhost:9096", 6, 12_000
+base = sys.argv[1]
+admin = AdminClient({"bootstrap.servers": BOOT})
+futures = admin.create_topics([NewTopic(t, PARTITIONS, 3) for t in (base, base + "-salted")])
+for f in futures.values():
+    f.result()
+
+
+def key_of(i, salted):
+    if i % 5 == 0:                                   # one customer sends 20% of all events
+        return f"customer-42#{(i // 5) % 4}" if salted else "customer-42"
+    return f"customer-{(i * 7919) % 2000}"           # 2,000 ordinary customers
+
+
+def produce(topic, salted):
+    # murmur2_random is the Java client's partitioner; librdkafka's default hashes differently
+    p = Producer({"bootstrap.servers": BOOT, "partitioner": "murmur2_random", "linger.ms": 20})
+    for i in range(N):
+        p.produce(topic, key=key_of(i, salted), value=f"click {i}")
+        p.poll(0)
+    if p.flush(60):                                  # returns the number still unsent
+        raise RuntimeError("records still unsent after 60 s")
+
+
+def counts(topic):
+    c = Consumer({"bootstrap.servers": BOOT, "group.id": "skew-probe"})
+    out = [c.get_watermark_offsets(TopicPartition(topic, p), timeout=10)[1] for p in range(PARTITIONS)]
+    c.close()
+    return out
+
+
+def report(label, n):
+    mean = sum(n) / len(n)
+    print(f"{label:&lt;9} per partition {n}  max/mean = {max(n) / mean:.2f}")
+
+
+produce(base, False)
+produce(base + "-salted", True)
+report("plain", counts(base))
+report("salted", counts(base + "-salted"))</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>plain     per partition [1770, 1578, 1440, 3984, 1644, 1584]  max/mean = 1.99
+salted    per partition [1770, 2178, 2640, 1584, 1644, 2184]  max/mean = 1.32</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Skew.java — measure skew on a real topic, then salt the hot key (kafka-clients 4.4)"><code>import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringSerializer;
+
+/** Measure key skew on a real topic, then salt the hot key. Usage: Skew topic */
+public class Skew {
+    static final String BOOT = "localhost:9092,localhost:9094,localhost:9096";
+    static final int PARTITIONS = 6, N = 12_000;
+
+    static String keyOf(int i, boolean salted) {
+        if (i % 5 == 0)                                      // one customer sends 20% of all events
+            return salted ? "customer-42#" + (i / 5) % 4 : "customer-42";
+        return "customer-" + (int) ((long) i * 7919 % 2000); // 2,000 ordinary customers
+    }
+
+    static void produce(String topic, boolean salted) {
+        Properties p = new Properties();
+        p.put("bootstrap.servers", BOOT);
+        p.put("linger.ms", 20);
+        try (var producer = new KafkaProducer&lt;&gt;(p, new StringSerializer(), new StringSerializer())) {
+            for (int i = 0; i &lt; N; i++)
+                producer.send(new ProducerRecord&lt;&gt;(topic, keyOf(i, salted), "click " + i));
+        }
+    }
+
+    static long[] counts(Admin admin, String topic) throws Exception {
+        Map&lt;TopicPartition, OffsetSpec&gt; req = new java.util.HashMap&lt;&gt;();
+        for (int p = 0; p &lt; PARTITIONS; p++) req.put(new TopicPartition(topic, p), OffsetSpec.latest());
+        var res = admin.listOffsets(req).all().get();
+        long[] out = new long[PARTITIONS];
+        res.forEach((tp, info) -&gt; out[tp.partition()] = info.offset());
+        return out;
+    }
+
+    static void report(String label, long[] n) {
+        double mean = Arrays.stream(n).average().orElse(0);
+        long max = Arrays.stream(n).max().orElse(0);
+        System.out.printf("%-9s per partition %s  max/mean = %.2f%n", label, Arrays.toString(n), max / mean);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String base = args[0];
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOT))) {
+            List&lt;NewTopic&gt; topics = new ArrayList&lt;&gt;();
+            for (String t : List.of(base, base + "-salted")) topics.add(new NewTopic(t, PARTITIONS, (short) 3));
+            admin.createTopics(topics).all().get();
+            produce(base, false);
+            produce(base + "-salted", true);
+            report("plain", counts(admin, base));
+            report("salted", counts(admin, base + "-salted"));
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>plain     per partition [1770, 1578, 1440, 3984, 1644, 1584]  max/mean = 1.99
+salted    per partition [1770, 2178, 2640, 1584, 1644, 2184]  max/mean = 1.32</code></pre>
+    </div>
+  </div>
+
+  <p>The two languages agree to the record, because the Python producer was told to use <code>murmur2_random</code>, Java's partitioner (librdkafka's default hashes differently, Chapter 3). Read the output closely:</p>
+  <ul>
+    <li><strong>Plain:</strong> the hot customer's 2,400 events all landed on partition 3, which received 3,984 records (2,400 plus 1,584 from ordinary customers), twice the mean of 2,000. If a consumer can handle the mean but not twice the mean, the group falls behind on partition 3 alone.</li>
+    <li><strong>Salted:</strong> the four sub-keys spread 600 events each, but two of them hashed to the same partition: partition 2 went from 1,440 to 2,640 (1,440 + 1,200), and partitions 1 and 5 got 600 each. The maximum fell to 1.32 times the mean. Salts are keys like any other and collide like any other: with \(s\) salts over \(P\) partitions, the expected number of distinct partitions is \( P\,(1 - (1 - 1/P)^s) \), here \( 6\,(1 - (5/6)^4) \approx 3.1 \).</li>
+  </ul>
+  <p>Salting has a price: the hot key's events are no longer in one partition, so <strong>they are no longer ordered</strong>. That is acceptable for events whose order does not matter (page views, metrics, independent orders of one seller), or when the consumer aggregates per sub-key and a later stage combines the partial results. It is not acceptable for a stream of balance changes. Other remedies:</p>
+  <ul>
+    <li><strong>Choose a finer key.</strong> If ordering is needed per order, not per customer, key by order id: the big customer's orders spread naturally.</li>
+    <li><strong>Make each event cheaper.</strong> Batch database writes, cache lookups, move slow calls out of the hot path. Doubling a consumer's throughput raises the ceiling for every key.</li>
+    <li><strong>Isolate the giant.</strong> A dedicated topic (or a custom partitioner that gives known hot keys their own partitions) for the few tenants that are larger than everyone else.</li>
+    <li><strong>Parallelise inside the consumer.</strong> Confluent's Parallel Consumer, or a key-ordered thread pool, processes different keys of one partition concurrently while keeping per-key order. This helps when the partition is hot because of many moderately busy keys; a single dominant key still runs on one thread.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔥</span><h4>Partition Sizing and Key Skew Lab</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-skew"></div>
+  </div>
+  <p id="skew-notes">The demo uses the same murmur2 hash as the Java client; fed the program's 12,000 keys it reproduces the cluster's counts exactly, both plain and salted. With the defaults (50,000 events/s, consumers that handle 6,000/s, 12 partitions and consumers, skew s = 0.8), the even-load minimum would be 9 partitions, yet the group falls behind: partition 7 collects several popular keys and receives 6.3k events/s, 105% of what its consumer can do, and the lag grows by 282 events/s. Adding consumers does nothing (at 16 consumers, 4 are idle and partition 7 is still at 6.3k/s); halving them to 6 makes it worse (174%, lag growing by 14k/s). Two changes fix it: salting the ten hottest keys (busiest consumer 82%), or doubling to 24 partitions and consumers (hottest partition 4.1k/s, busiest consumer 68%), although the hottest of the 24 partitions still carries 1.96 times the mean. Without skew (s = 0) the busiest consumer is at 73% and the hottest partition carries 1.05 times the mean. At s = 1, a typical popularity curve, the most popular key alone sends 5.1k events/s and its partition 9.5k/s (159%); salting brings the busiest consumer to 95%.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS5.1</span>
+    <ol>
+      <li>A topic must carry 12,000 events/s; one consumer handles 1,500/s; traffic is expected to grow by 50%. How many partitions, with catch-up at twice normal capacity?</li>
+      <li>One customer produces 15% of a topic's 40,000 events/s, and a consumer handles 5,000/s. Will adding partitions and consumers help? What will?</li>
+      <li>Why is a null key not a skew problem, and what do you lose with it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Today: \(12{,}000/1{,}500 = 8\); with catch-up 16; with 50% growth \(16 \times 1.5 = 24\). 24 partitions (divisible by 1, 2, 3, 4, 6, 8, 12, 24).</p>
+      <p><b>2.</b> The customer sends \(0.15 \times 40{,}000 = 6{,}000\) events/s, more than one consumer can handle, and all of them go to one partition. More partitions or consumers cannot help, because that key stays on one partition read by one consumer. Options: key by something finer if ordering allows (order id), salt that customer's key if ordering across its events does not matter, give it its own topic with a faster or parallel consumer, or make processing at least 20% cheaper so one consumer reaches 6,000/s, and preferably much more.</p>
+      <p><b>3.</b> Records without a key are spread by the sticky partitioner (Chapter 3): it fills a batch for one partition, then switches, so over time the load is even. The loss is ordering: two events about the same entity may land on different partitions and be processed in either order. Use null keys only for events that are independent of each other.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Partitions and skew">
+    <div class="q" data-answer="2">
+      <div class="q-text">A consumer group has 12 consumers on a 12-partition topic, and one partition's lag keeps growing while the others are near zero. What is the most likely cause?</div>
+      <div class="q-opts"><button class="q-opt">Too few consumers</button><button class="q-opt">Too few brokers</button><button class="q-opt">One or a few keys on that partition carry more traffic than one consumer can process</button><button class="q-opt">The topic's retention is too short</button></div>
+      <div class="q-explain"><b>Key skew.</b> Extra consumers would sit idle: a partition has one consumer per group.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does salting a hot key cost?</div>
+      <div class="q-opts"><button class="q-opt">Durability</button><button class="q-opt">The ordering of that key's events, which now live in several partitions</button><button class="q-opt">Compression</button><button class="q-opt">Exactly-once semantics for all keys</button></div>
+      <div class="q-explain"><b>Order is per partition.</b> Use it only where the order of that key's events does not matter, or is restored later.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why is it better to choose the partition count generously at creation than to add partitions later?</div>
+      <div class="q-opts"><button class="q-opt">Kafka cannot add partitions</button><button class="q-opt">Adding partitions deletes data</button><button class="q-opt">Adding partitions requires a cluster restart</button><button class="q-opt">Adding partitions changes which partition most keys hash to, so per-key ordering breaks during the transition</button></div>
+      <div class="q-explain"><b>hash(key) mod P</b> changes with P. Chapter 3 measured 75.1% of keys moving from 6 to 8 partitions.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="lag">
+  <div class="section-head">
+    <span class="section-num">DS5.2</span>
+    <div><h2>Consumer Lag and Autoscaling</h2><p>The one metric every consumer group needs, and what to do when it grows.</p></div>
+  </div>
+
+  <p class="lead-p">A consumer group is healthy when it keeps up with the topic. The measure of that is <strong>lag</strong>: how far the group's position is behind the end of each partition. Lag is the first thing to look at when users report that "events take a while to show up", and the right input for scaling consumers. It is also easy to misread.</p>
+
+  <div class="defn"><span class="defn-term">Offset lag</span>For one partition, the log end offset minus the group's committed offset: how many records the group has not yet confirmed processing. The group's total lag is the sum over partitions.</div>
+  <div class="defn"><span class="defn-term">Time lag</span>How old the oldest unprocessed record is, or equivalently how long a record arriving now will wait. It is what users feel, and it is what a service-level objective should be written in.</div>
+
+  <figure class="diagram" role="img" aria-label="One partition as a row of offsets. Records up to the committed offset are processed and committed; the next two are processed but not yet committed, up to the consumer's position; the rest up to the log end offset are not read yet. Lag, as tools report it, spans from the committed offset to the log end offset"><svg viewBox="0 0 640 170">
+    <text x="40" y="22" class="d-s">offsets of one partition →</text>
+    <g>
+      <rect x="40" y="56" width="34" height="34" class="d-ok"/><rect x="74" y="56" width="34" height="34" class="d-ok"/><rect x="108" y="56" width="34" height="34" class="d-ok"/><rect x="142" y="56" width="34" height="34" class="d-ok"/><rect x="176" y="56" width="34" height="34" class="d-ok"/><rect x="210" y="56" width="34" height="34" class="d-ok"/><rect x="244" y="56" width="34" height="34" class="d-ok"/><rect x="278" y="56" width="34" height="34" class="d-ok"/>
+      <rect x="312" y="56" width="34" height="34" class="d-acc"/><rect x="346" y="56" width="34" height="34" class="d-acc"/>
+      <rect x="380" y="56" width="34" height="34" class="d-box"/><rect x="414" y="56" width="34" height="34" class="d-box"/><rect x="448" y="56" width="34" height="34" class="d-box"/><rect x="482" y="56" width="34" height="34" class="d-box"/><rect x="516" y="56" width="34" height="34" class="d-box"/><rect x="550" y="56" width="34" height="34" class="d-box"/>
+    </g>
+    <path d="M312,36 L312,54" class="d-arrow"/><text x="312" y="32" class="d-s d-c">committed</text>
+    <path d="M380,36 L380,54" class="d-arrow"/><text x="392" y="32" class="d-s">position</text>
+    <path d="M584,36 L584,54" class="d-arrow"/><text x="584" y="32" class="d-s d-c">log end</text>
+    <path d="M40,104 L40,112 L310,112 L310,104" class="d-arrow"/><text x="175" y="130" class="d-s d-c">processed and committed</text>
+    <path d="M314,104 L314,112 L584,112 L584,104" class="d-arrow"/><text x="449" y="130" class="d-s d-c">lag = log end − committed</text>
+    <text x="449" y="150" class="d-s d-c">(includes processed, not yet committed)</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS5.1 · What lag measures. Tools read committed offsets, so a group that commits every 5 seconds always shows a few seconds' worth of lag even when it is fully caught up.</p>
+
+  <p>Lag is computed from two numbers the cluster already has: the log end offset of each partition, and the offsets the group has committed. Monitoring tools (<code>kafka-consumer-groups.sh</code>, Burrow, Kafka Exporter for Prometheus, KEDA) do exactly what the program below does with the Admin API. It consumes the skewed topic from DS5.1 as a consumer that manages 1,500 records per partition in the time it has, commits, and reports the lag.</p>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="lag.py — consume, commit, then compute lag with the Admin API (confluent-kafka 2.16)"><code>"""Consume part of a skewed topic, commit, then compute the group's lag per partition. Usage: lag.py topic"""
+import sys
+from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaError, TopicPartition
+from confluent_kafka.admin import AdminClient, OffsetSpec
+
+BOOT, PARTITIONS, BUDGET = "localhost:9092,localhost:9094,localhost:9096", 6, 1_500
+topic = sys.argv[1]
+group = f"{topic}-billing"
+
+# 1. a consumer that manages BUDGET records per partition in the time it has
+c = Consumer({"bootstrap.servers": BOOT, "group.id": group, "enable.auto.commit": False,
+              "auto.offset.reset": "earliest", "enable.partition.eof": True})
+parts = [TopicPartition(topic, p) for p in range(PARTITIONS)]
+c.assign(parts)
+done, nxt, count = set(), {}, {p: 0 for p in range(PARTITIONS)}
+while len(done) &lt; PARTITIONS:
+    m = c.poll(1.0)
+    if m is None:
+        continue
+    p = m.partition()
+    if m.error():
+        if m.error().code() == KafkaError._PARTITION_EOF:
+            done.add(p)
+        continue
+    if p in done:
+        continue
+    count[p] += 1
+    nxt[p] = m.offset() + 1                          # commit the NEXT offset to read
+    if count[p] == BUDGET:
+        c.pause([TopicPartition(topic, p)])
+        done.add(p)
+c.commit(offsets=[TopicPartition(topic, p, o) for p, o in nxt.items()], asynchronous=False)
+c.close()
+print(f"processed up to {BUDGET:,} records per partition, committed")
+
+# 2. lag = log end offset - committed offset, from the Admin API (what lag exporters do)
+admin = AdminClient({"bootstrap.servers": BOOT})
+res = admin.list_consumer_group_offsets([ConsumerGroupTopicPartitions(group)])[group].result()
+committed = {tp.partition: tp.offset for tp in res.topic_partitions}
+ends = admin.list_offsets({tp: OffsetSpec.latest() for tp in parts})
+end = {tp.partition: f.result().offset for tp, f in ends.items()}
+lag = {p: end[p] - committed[p] for p in range(PARTITIONS)}
+print("partition  committed    end    lag")
+for p in range(PARTITIONS):
+    print(f"{p:&gt;9} {committed[p]:&gt;10} {end[p]:&gt;6} {lag[p]:&gt;6}")
+total = sum(lag.values())
+worst = max(lag, key=lag.get)
+print(f"total lag {total:,}; partition {worst} holds {lag[worst] / total:.0%} of it")</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster, on the topic written by skew.py)"><code>processed up to 1,500 records per partition, committed
+partition  committed    end    lag
+        0       1500   1770    270
+        1       1500   1578     78
+        2       1440   1440      0
+        3       1500   3984   2484
+        4       1500   1644    144
+        5       1500   1584     84
+total lag 3,060; partition 3 holds 81% of it</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Lag.java — consume, commit, then compute lag with the Admin API (kafka-clients 4.4)"><code>import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+
+/** Consume part of a skewed topic, commit, then compute the group's lag per partition. Usage: Lag topic */
+public class Lag {
+    static final String BOOT = "localhost:9092,localhost:9094,localhost:9096";
+    static final int PARTITIONS = 6, BUDGET = 1_500;
+
+    public static void main(String[] args) throws Exception {
+        String topic = args[0], group = topic + "-billing";
+        List&lt;TopicPartition&gt; parts = new ArrayList&lt;&gt;();
+        for (int p = 0; p &lt; PARTITIONS; p++) parts.add(new TopicPartition(topic, p));
+
+        // 1. a consumer that manages BUDGET records per partition in the time it has
+        Properties props = new Properties();
+        props.put("bootstrap.servers", BOOT);
+        props.put("group.id", group);
+        props.put("enable.auto.commit", false);
+        props.put("auto.offset.reset", "earliest");
+        try (var c = new KafkaConsumer&lt;&gt;(props, new StringDeserializer(), new StringDeserializer())) {
+            c.assign(parts);
+            Map&lt;TopicPartition, Long&gt; end = c.endOffsets(parts);
+            Map&lt;TopicPartition, OffsetAndMetadata&gt; next = new HashMap&lt;&gt;();
+            Map&lt;TopicPartition, Integer&gt; count = new HashMap&lt;&gt;();
+            // until every partition has used its budget or reached the end of the log
+            while (parts.stream().anyMatch(tp -&gt; count.getOrDefault(tp, 0) &lt; BUDGET &amp;&amp; c.position(tp) &lt; end.get(tp))) {
+                for (ConsumerRecord&lt;String, String&gt; r : c.poll(Duration.ofSeconds(1))) {
+                    TopicPartition tp = new TopicPartition(r.topic(), r.partition());
+                    if (count.getOrDefault(tp, 0) == BUDGET) continue;
+                    count.merge(tp, 1, Integer::sum);
+                    next.put(tp, new OffsetAndMetadata(r.offset() + 1));   // commit the NEXT offset to read
+                    if (count.get(tp) == BUDGET) c.pause(List.of(tp));
+                }
+            }
+            c.commitSync(next);
+        }
+        System.out.printf("processed up to %,d records per partition, committed%n", BUDGET);
+
+        // 2. lag = log end offset - committed offset, from the Admin API (what lag exporters do)
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOT))) {
+            Map&lt;TopicPartition, OffsetAndMetadata&gt; committed =
+                    admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get();
+            Map&lt;TopicPartition, OffsetSpec&gt; req = new HashMap&lt;&gt;();
+            parts.forEach(tp -&gt; req.put(tp, OffsetSpec.latest()));
+            var ends = admin.listOffsets(req).all().get();
+            long total = 0, worstLag = -1;
+            int worst = -1;
+            System.out.println("partition  committed    end    lag");
+            for (TopicPartition tp : parts) {
+                long c = committed.get(tp).offset(), e = ends.get(tp).offset(), lag = e - c;
+                System.out.printf("%9d %10d %6d %6d%n", tp.partition(), c, e, lag);
+                total += lag;
+                if (lag &gt; worstLag) { worstLag = lag; worst = tp.partition(); }
+            }
+            System.out.printf("total lag %,d; partition %d holds %.0f%% of it%n", total, worst, 100.0 * worstLag / total);
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster, on the topic written by Skew.java)"><code>processed up to 1,500 records per partition, committed
+partition  committed    end    lag
+        0       1500   1770    270
+        1       1500   1578     78
+        2       1440   1440      0
+        3       1500   3984   2484
+        4       1500   1644    144
+        5       1500   1584     84
+total lag 3,060; partition 3 holds 81% of it</code></pre>
+    </div>
+  </div>
+  <p>The command-line tool shows the same numbers for the Java group, plus the members, of which there are none because the program has exited:</p>
+  <pre data-lang="text" data-title="kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group clicks-java2-billing"><code>Consumer group 'clicks-java2-billing' has no active members.
+
+GROUP                TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID     HOST            CLIENT-ID
+clicks-java2-billing clicks-java2    0          1500            1770            270             -               -               -
+clicks-java2-billing clicks-java2    1          1500            1578            78              -               -               -
+clicks-java2-billing clicks-java2    2          1440            1440            0               -               -               -
+clicks-java2-billing clicks-java2    3          1500            3984            2484            -               -               -
+clicks-java2-billing clicks-java2    4          1500            1644            144             -               -               -
+clicks-java2-billing clicks-java2    5          1500            1584            84              -               -               -</code></pre>
+  <p>Partition 2 received only 1,440 records, so the consumer read all of them and its lag is 0. The hot partition 3 holds 2,484 of the 3,060 records of lag, 81%: a group-level total would hide that one consumer is drowning while five are idle. <strong>Always look at lag per partition</strong>, not only the sum.</p>
+
+  <h3 id="alerting">Alerting on lag</h3>
+  <p>An absolute lag threshold is a poor alert. 100,000 records of lag is two seconds of work on a topic that receives 50,000 events/s, and three hours on one that receives 10. Better signals:</p>
+  <ul>
+    <li><strong>Time lag against an objective.</strong> "Events are processed within 60 s." Estimate it as the lag divided by the recent consumption rate, or measure it: the consumer compares each record's timestamp with the clock and publishes the difference (Spring Kafka and Micrometer make this a few lines).</li>
+    <li><strong>Lag that only grows.</strong> Lag that rises and falls with traffic is normal. Lag that rises for 10 minutes without ever falling means the group is slower than the topic. Burrow's evaluation rules are built on this idea: they look at the trend of committed offsets and lag over a window, not at one value.</li>
+    <li><strong>A stalled partition.</strong> Committed offset not moving while records arrive: a poison record retried forever, a consumer stuck in a call (Chapter 4's <code>max.poll.interval.ms</code>), or a partition left unassigned.</li>
+  </ul>
+  <p>The Java consumer also reports its own view: the fetch metric <code>records-lag-max</code> (exposed by Spring Boot as <code>kafka.consumer.fetch.manager.records.lag.max</code>) is the largest lag, in records, over the partitions the consumer is assigned, measured from its position rather than its commits. It disappears when the consumer dies, which is exactly when you need it, so external lag monitoring is still required.</p>
+
+  <h3 id="autoscaling">Autoscaling consumers</h3>
+  <p>On Kubernetes, consumers are usually a Deployment, and the obvious way to scale it is the Horizontal Pod Autoscaler on CPU. For consumers this is often wrong, and even when it works it has a ceiling that no autoscaler can raise:</p>
+  <ul>
+    <li><strong>The ceiling is the partition count.</strong> Beyond one consumer per partition, extra pods are idle. Set the autoscaler's maximum to the partition count.</li>
+    <li><strong>Every change is a rebalance.</strong> Adding or removing a consumer changes the group's membership. With the cooperative assignor and static membership (Chapter 3) the pause is short, but an autoscaler that changes the group every minute keeps the group rebalancing.</li>
+    <li><strong>CPU is the wrong signal for I/O-bound consumers.</strong> A consumer that spends most of its time waiting for a database or an API may process at full speed at 30–40% CPU. The autoscaler sees spare capacity, and may even remove pods, while lag grows.</li>
+    <li><strong>Lag is the right input, but not alone.</strong> KEDA's Kafka scaler asks for \( \lceil \text{total lag} / \texttt{lagThreshold} \rceil \) consumers, at most one per partition by default (<code>allowIdleConsumers: false</code>). When the group has caught up, lag is near zero and the formula asks for a single consumer; the group shrinks, falls behind, and is scaled up again.</li>
+  </ul>
+
+  <div class="demo">
+    <div class="demo-head"><span>📈</span><h4>Consumer Autoscaling Lab: CPU, lag and arrival rate</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-scale"></div>
+  </div>
+  <p id="scale-notes">With the spike traffic (20k events/s, then 50k/s for 15 minutes) and defaults (12 partitions, consumers at 5,000/s that take 45 s to start, a 5-second pause per rebalance, a 5-minute scale-down window), a <strong>fixed</strong> group of 6 consumers is cheapest (6.0 consumer-hours) but falls 18 million events behind during the spike: events wait up to 10 minutes, and for 40 minutes the delay exceeds one minute. <strong>CPU scaling</strong> of a CPU-bound consumer works: at most 37 s of delay for 8.1 consumer-hours and 13 rebalances. The same policy on an <strong>I/O-bound</strong> consumer is a disaster: it never shows more than 40% CPU, so the autoscaler removes consumers while 61 million events pile up and wait up to 38.5 minutes. <strong>Lag alone</strong> keeps the delay to 60 s but flaps: 102 rebalances in the hour, and 10.0 consumer-hours because every recovery overshoots. A longer scale-down window (900 s) halves the flapping to 42 rebalances; a larger lag target (500k) cuts it to 39, but lets delays exceed a minute for 38 minutes. <strong>Arrival rate plus lag</strong> (consumers for the incoming rate at 70% utilisation, plus consumers for the backlog) does best: at most 28 s of delay, 8.1 consumer-hours, 11 rebalances. With steady traffic, lag alone still flaps (124 rebalances), while rate plus lag settles (12). Finally, set the partitions to 8: no policy can process more than 40k/s, and even rate plus lag lets events wait 4.1 minutes.</p>
+
+  <div class="callout tip"><span class="callout-title">A KEDA configuration that does not flap</span>
+    <p>KEDA can combine triggers: the scaled object takes the highest recommendation. Pair the Kafka lag trigger with a Prometheus trigger on the topic's incoming rate (for example <code>sum(rate(kafka_topic_partition_current_offset{topic="payments"}[2m]))</code> from Kafka Exporter, with a target of 70% of one consumer's throughput), set <code>maxReplicaCount</code> to the partition count, set <code>minReplicaCount</code> to what normal traffic needs, and keep the HPA's default 5-minute scale-down stabilization window. Use the cooperative assignor and static membership so each scaling step costs little.</p>
+  </div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS5.2</span>
+    <ol>
+      <li>A group's lag is 2,000,000 records and it consumes 40,000 records/s, while the topic receives 30,000/s. How long until it has caught up? What is a newly arriving event's delay right now?</li>
+      <li>A team alerts when lag exceeds 10,000 records. Give two situations where this pages someone for nothing, and one where it stays silent during a real incident.</li>
+      <li>KEDA with <code>lagThreshold: 50000</code>, 24 partitions, and a backlog of 3,000,000: how many consumers does it ask for? What happens at the same backlog with 12 partitions?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The backlog shrinks at \(40{,}000 - 30{,}000 = 10{,}000\) records/s, so it is gone after \(2{,}000{,}000 / 10{,}000 = 200\) s. A record arriving now waits behind 2,000,000 others processed at 40,000/s: about 50 s. Time lag is lag divided by the consumption rate, not the net drain rate.</p>
+      <p><b>2.</b> False alarms: a busy topic (100,000 events/s) where 10,000 records of lag is a tenth of a second during a short burst; a consumer that commits every few seconds and shows a commit interval's worth of lag. Silent incident: a low-volume topic (10 events/minute) whose consumer is stuck: lag reaches 10,000 only after 16 hours. Alert on time lag and on lag that only grows instead.</p>
+      <p><b>3.</b> \( \lceil 3{,}000{,}000 / 50{,}000 \rceil = 60 \), capped at 24, one per partition. With 12 partitions, it asks for 12: the cap is the partition count, which is why partitions must be sized for the peak and for catch-up.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Lag and autoscaling">
+    <div class="q" data-answer="0">
+      <div class="q-text">Which lag measure should a service-level objective be written in?</div>
+      <div class="q-opts"><button class="q-opt">Time: how long events wait before being processed</button><button class="q-opt">Records summed over all partitions</button><button class="q-opt">Bytes</button><button class="q-opt">Number of rebalances</button></div>
+      <div class="q-explain"><b>Users feel time.</b> The same record count means seconds on one topic and hours on another.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why can CPU-based autoscaling remove consumers from a group that is falling behind?</div>
+      <div class="q-opts"><button class="q-opt">Kafka reports CPU incorrectly</button><button class="q-opt">The HPA ignores CPU during rebalances</button><button class="q-opt">An I/O-bound consumer at full throughput may use well under the CPU target, so the autoscaler sees spare capacity</button><button class="q-opt">Consumers stop using CPU when lag grows</button></div>
+      <div class="q-explain"><b>CPU measures work done, not work waiting.</b> Lag measures what is waiting.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does scaling on lag alone tend to flap?</div>
+      <div class="q-opts"><button class="q-opt">Lag metrics are delayed by 5 minutes</button><button class="q-opt">When the group catches up, lag is near zero and the formula asks for a minimal group, which then falls behind again</button><button class="q-opt">KEDA ignores the partition count</button><button class="q-opt">Rebalances reset the lag</button></div>
+      <div class="q-explain"><b>Lag measures the backlog, not the load.</b> Add a rate-based signal or a sensible minimum.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="schemas">
+  <div class="section-head">
+    <span class="section-num">DS5.3</span>
+    <div><h2>Schema Evolution with Avro</h2><p>Changing the shape of events without breaking anyone.</p></div>
+  </div>
+
+  <p class="lead-p">An event is a contract between a producer and every consumer, including consumers that do not exist yet and consumers that will replay the topic in a year. Producers and consumers are deployed independently, so at any moment some of them run the old version of the contract and some the new. Events also outlive code: a compacted topic or an event-sourced log keeps records written by programs that were retired long ago. Schema evolution is the discipline of changing the contract so that every reader can still read every record it may meet.</p>
+
+  <h3 id="avro">Avro: schemas, binary encoding, and resolution</h3>
+  <p><strong>Avro</strong> is the most common schema format on Kafka (Protobuf and JSON Schema are the alternatives; Schema Registry supports all three). An Avro schema is JSON that names a record's fields and their types. The binary encoding contains <em>only the values</em>, in schema order, with no field names or tags, so it is compact, and it is unreadable without the exact schema that wrote it, the <strong>writer's schema</strong>. A reader decodes with the writer's schema and its own <strong>reader's schema</strong>, and Avro <em>resolves</em> the two: fields are matched by name (or alias), fields the reader does not know are skipped, fields the writer did not have take the reader's default, and some types are promoted (int to long, float or double; long to float or double; string to bytes and back). Anything else is an error.</p>
+
+  <div class="worked"><div class="w-head">Worked example: ten bytes for a payment</div><div class="w-body">
+    <p>The program below encodes <code>{"id": "p-1", "amountCents": 1999, "currency": "EUR"}</code> with the schema <code>Payment(id: string, amountCents: long, currency: string)</code>. Both languages produce the same 10 bytes: <code>06 70 2d 31 9e 1f 06 45 55 52</code>.</p>
+    <ol class="w-steps">
+      <li>Avro writes integers as variable-length <em>zig-zag</em> numbers: \(n \ge 0\) becomes \(2n\), negative \(n\) becomes \(-2n-1\), then 7 bits per byte, low bits first, with the top bit meaning "more bytes follow".</li>
+      <li><code>06</code>: the string length, zig-zag 6 = 3. Then <code>70 2d 31</code>: the UTF-8 bytes of "p-1".</li>
+      <li><code>9e 1f</code>: 0x9e has the top bit set, so take its low 7 bits (0x1e = 30) and continue; 0x1f = 31 is the last byte. \(30 + 31 \times 128 = 3{,}998\), zig-zag decoded \(3{,}998 / 2 = 1{,}999\).</li>
+      <li><code>06 45 55 52</code>: length 3, then "EUR".</li>
+    </ol>
+    <p>The same record as JSON is 48 bytes, because JSON repeats every field name in every record. The price of the compact encoding is that the bytes mean nothing without the writer's schema, which is what a schema registry provides.</p>
+  </div></div>
+
+  <h3 id="registry">Schema Registry and the wire format</h3>
+  <p>A schema registry (Confluent Schema Registry, Apicurio, AWS Glue Schema Registry) stores schemas and gives each a numeric id. Confluent's serializers prefix every record value with five bytes: a magic byte <code>0</code> and the 4-byte schema id, followed by the Avro binary. A consumer reads the id, fetches the writer's schema once and caches it, and decodes with its own reader's schema. When a producer registers a new schema version under a <em>subject</em> (by default <code>&lt;topic&gt;-value</code>), the registry checks it against earlier versions using the subject's <strong>compatibility mode</strong>, and rejects the registration, so the producer fails at startup instead of breaking its consumers in production.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mode</th><th>Guarantee</th><th>Deploy order</th><th>Allowed changes (Avro)</th></tr></thead>
+    <tbody>
+      <tr><td>BACKWARD (default)</td><td>The new schema can read data written with the previous one</td><td>Consumers first, then producers</td><td>Delete fields; add fields with a default</td></tr>
+      <tr><td>FORWARD</td><td>The previous schema can read data written with the new one</td><td>Producers first, then consumers</td><td>Add fields; delete fields that have a default</td></tr>
+      <tr><td>FULL</td><td>Both</td><td>Any order</td><td>Add or delete fields that have a default</td></tr>
+      <tr><td>…_TRANSITIVE</td><td>As above, against <em>all</em> earlier versions, not only the previous</td><td>As above</td><td>As above</td></tr>
+      <tr><td>NONE</td><td>No check</td><td>Coordinated</td><td>Anything, including what breaks readers</td></tr>
+    </tbody>
+  </table></div>
+  <p>Use a transitive mode for topics that are replayed or retained for a long time: a reader may meet records written with version 1 long after version 4 is current, and non-transitive modes only check neighbouring versions.</p>
+
+  <p>The program below takes five common changes to the payment schema and asks both questions for each: can the new schema read old data (backward), and can the old schema read new data (forward)? The Java version uses Avro's <code>SchemaCompatibility</code>, the same check a schema registry runs. fastavro has no such checker, so the Python version tries the actual decode in both directions; a single successful decode proves less than the schema check, but here they agree on every change.</p>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="evolution.py — five schema changes, both directions (fastavro 1.12)"><code>"""Five schema changes: can the new schema read old data, and the old schema read new data?"""
+import io
+from fastavro import parse_schema, schemaless_reader, schemaless_writer
+
+
+def payment(*fields):
+    return {"type": "record", "name": "Payment", "namespace": "shop", "fields": list(fields)}
+
+
+ID = {"name": "id", "type": "string"}
+AMOUNT = {"name": "amountCents", "type": "long"}
+CURRENCY = {"name": "currency", "type": "string"}
+V1 = payment(ID, AMOUNT, CURRENCY)
+CHANGES = {
+    "add channel with default": payment(ID, AMOUNT, CURRENCY, {"name": "channel", "type": "string", "default": "web"}),
+    "add merchant, no default": payment(ID, AMOUNT, CURRENCY, {"name": "merchant", "type": "string"}),
+    "remove currency": payment(ID, AMOUNT),
+    "rename amountCents (alias)": payment(ID, {"name": "amount", "type": "long", "aliases": ["amountCents"]}, CURRENCY),
+    "amountCents long -&gt; int": payment(ID, {"name": "amountCents", "type": "int"}, CURRENCY),
+}
+SAMPLE = {"id": "p-1", "amountCents": 1999, "currency": "EUR", "channel": "app",
+          "merchant": "m-7", "amount": 1999}
+
+
+def encode(schema, record):
+    buf = io.BytesIO()
+    schemaless_writer(buf, parse_schema(schema), record)   # extra keys in the dict are ignored
+    return buf.getvalue()
+
+
+def decode(data, writer, reader):
+    return schemaless_reader(io.BytesIO(data), parse_schema(writer), parse_schema(reader))
+
+
+def reads(writer, reader):
+    try:
+        decode(encode(writer, SAMPLE), writer, reader)
+        return True
+    except Exception:                                       # SchemaResolutionError and friends
+        return False
+
+
+data = encode(V1, SAMPLE)
+print(f"a v1 record is {len(data)} bytes: {data.hex(' ')}")
+print(f"{'change':&lt;28}{'new reads old':&lt;15}{'old reads new':&lt;15}compatibility")
+for name, new in CHANGES.items():
+    back, fwd = reads(V1, new), reads(new, V1)
+    mode = "FULL" if back and fwd else "BACKWARD" if back else "FORWARD" if fwd else "NONE"
+    print(f"{name:&lt;28}{'yes' if back else 'no':&lt;15}{'yes' if fwd else 'no':&lt;15}{mode}")
+print("v1 bytes read with 'add channel':", decode(data, V1, CHANGES["add channel with default"]))
+print("v1 bytes read with 'rename':     ", decode(data, V1, CHANGES["rename amountCents (alias)"]))</code></pre>
+    <pre data-lang="text" data-title="output"><code>a v1 record is 10 bytes: 06 70 2d 31 9e 1f 06 45 55 52
+change                      new reads old  old reads new  compatibility
+add channel with default    yes            yes            FULL
+add merchant, no default    no             yes            FORWARD
+remove currency             yes            no             BACKWARD
+rename amountCents (alias)  yes            no             BACKWARD
+amountCents long -&gt; int     no             yes            FORWARD
+v1 bytes read with 'add channel': {'id': 'p-1', 'amountCents': 1999, 'currency': 'EUR', 'channel': 'web'}
+v1 bytes read with 'rename':      {'id': 'p-1', 'amount': 1999, 'currency': 'EUR'}</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Evolution.java — five schema changes, both directions (Apache Avro 1.12)"><code>import java.io.ByteArrayOutputStream;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.apache.avro.Schema;
+import org.apache.avro.SchemaCompatibility;
+import org.apache.avro.SchemaCompatibility.SchemaCompatibilityType;
+import org.apache.avro.generic.GenericData;
+import org.apache.avro.generic.GenericDatumReader;
+import org.apache.avro.generic.GenericDatumWriter;
+import org.apache.avro.generic.GenericRecord;
+import org.apache.avro.io.BinaryEncoder;
+import org.apache.avro.io.DecoderFactory;
+import org.apache.avro.io.EncoderFactory;
+
+/** Five schema changes: can the new schema read old data, and the old schema read new data? */
+public class Evolution {
+    static Schema payment(String fields) {
+        return new Schema.Parser().parse(
+            "{\"type\":\"record\",\"name\":\"Payment\",\"namespace\":\"shop\",\"fields\":[" + fields + "]}");
+    }
+
+    static final String ID = "{\"name\":\"id\",\"type\":\"string\"}";
+    static final String AMOUNT = "{\"name\":\"amountCents\",\"type\":\"long\"}";
+    static final String CURRENCY = "{\"name\":\"currency\",\"type\":\"string\"}";
+
+    /** Schema Registry runs this same check: can a reader with schema r decode data written with w? */
+    static boolean reads(Schema writer, Schema reader) {
+        return SchemaCompatibility.checkReaderWriterCompatibility(reader, writer).getType()
+                == SchemaCompatibilityType.COMPATIBLE;
+    }
+
+    static GenericRecord decode(byte[] data, Schema writer, Schema reader) throws Exception {
+        return new GenericDatumReader&lt;GenericRecord&gt;(writer, reader)
+                .read(null, DecoderFactory.get().binaryDecoder(data, null));
+    }
+
+    public static void main(String[] args) throws Exception {
+        Schema v1 = payment(String.join(",", ID, AMOUNT, CURRENCY));
+        Map&lt;String, Schema&gt; changes = new LinkedHashMap&lt;&gt;();
+        changes.put("add channel with default", payment(String.join(",", ID, AMOUNT, CURRENCY,
+                "{\"name\":\"channel\",\"type\":\"string\",\"default\":\"web\"}")));
+        changes.put("add merchant, no default", payment(String.join(",", ID, AMOUNT, CURRENCY,
+                "{\"name\":\"merchant\",\"type\":\"string\"}")));
+        changes.put("remove currency", payment(String.join(",", ID, AMOUNT)));
+        changes.put("rename amountCents (alias)", payment(String.join(",", ID,
+                "{\"name\":\"amount\",\"type\":\"long\",\"aliases\":[\"amountCents\"]}", CURRENCY)));
+        changes.put("amountCents long -&gt; int", payment(String.join(",", ID,
+                "{\"name\":\"amountCents\",\"type\":\"int\"}", CURRENCY)));
+
+        GenericRecord rec = new GenericData.Record(v1);
+        rec.put("id", "p-1");
+        rec.put("amountCents", 1999L);
+        rec.put("currency", "EUR");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        BinaryEncoder enc = EncoderFactory.get().binaryEncoder(out, null);
+        new GenericDatumWriter&lt;GenericRecord&gt;(v1).write(rec, enc);
+        enc.flush();
+        byte[] data = out.toByteArray();
+        System.out.printf("a v1 record is %d bytes: %s%n", data.length, HexFormat.ofDelimiter(" ").formatHex(data));
+
+        System.out.printf("%-28s%-15s%-15s%s%n", "change", "new reads old", "old reads new", "compatibility");
+        for (var e : changes.entrySet()) {
+            boolean back = reads(v1, e.getValue()), fwd = reads(e.getValue(), v1);
+            String mode = back &amp;&amp; fwd ? "FULL" : back ? "BACKWARD" : fwd ? "FORWARD" : "NONE";
+            System.out.printf("%-28s%-15s%-15s%s%n", e.getKey(), back ? "yes" : "no", fwd ? "yes" : "no", mode);
+        }
+        System.out.println("v1 bytes read with 'add channel': " + decode(data, v1, changes.get("add channel with default")));
+        System.out.println("v1 bytes read with 'rename':      " + decode(data, v1, changes.get("rename amountCents (alias)")));
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>a v1 record is 10 bytes: 06 70 2d 31 9e 1f 06 45 55 52
+change                      new reads old  old reads new  compatibility
+add channel with default    yes            yes            FULL
+add merchant, no default    no             yes            FORWARD
+remove currency             yes            no             BACKWARD
+rename amountCents (alias)  yes            no             BACKWARD
+amountCents long -&gt; int     no             yes            FORWARD
+v1 bytes read with 'add channel': {"id": "p-1", "amountCents": 1999, "currency": "EUR", "channel": "web"}
+v1 bytes read with 'rename':      {"id": "p-1", "amount": 1999, "currency": "EUR"}</code></pre>
+    </div>
+  </div>
+  <p>Each line is a rule worth remembering:</p>
+  <ul>
+    <li><strong>Add a field with a default:</strong> fully compatible. Old data read with the new schema gets the default (<code>channel: web</code> in the last lines); new data read with the old schema has the extra field skipped.</li>
+    <li><strong>Add a field without a default:</strong> new readers cannot read old data, because there is no value for the field. Forward only.</li>
+    <li><strong>Remove a field:</strong> new readers skip it in old data, but old readers need it in new data and, having no default for it, fail. Backward only. Had <code>currency</code> been declared with a default, removing it would be fully compatible: <em>give every field a default</em> if you want to keep the freedom to remove it.</li>
+    <li><strong>Rename with an alias:</strong> the new reader matches the old name through the alias, so backward works; an old reader knows nothing of the new name. A rename is a remove plus an add; aliases only help one direction.</li>
+    <li><strong>Narrow a type (long to int):</strong> a long cannot be read as an int, so new readers fail on old data; an int can be promoted to a long, so old readers are fine. Widening (int to long) is the safe direction.</li>
+  </ul>
+
+  <h3 id="breaking">When a breaking change is unavoidable</h3>
+  <p>Sometimes the meaning changes, not just the shape: amounts move from cents to a decimal with a currency precision, or one event splits into two. Do not force it through a compatibility mode of NONE. Create a new topic (<code>payments.v2</code>), have the producer write both for a while (or run a small stream processor that translates v1 into v2), move consumers one at a time, and retire v1 when its last consumer has moved and its retention has passed. Name topics with a version from the start so this is routine rather than an emergency.</p>
+  <p>Protobuf and JSON Schema follow the same logic with different rules. In Protobuf, fields are identified by number, not name: never reuse or change a field's number, and reserve the numbers of deleted fields. JSON Schema is the weakest of the three, because whether an unknown property is allowed depends on <code>additionalProperties</code>, and "open" and "closed" content models make opposite changes safe.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS5.3</span>
+    <ol>
+      <li>A subject is in BACKWARD mode. A team adds a required field <code>merchantId</code> (no default) to <code>Payment</code>. What does the registry do, and how should the change be made instead?</li>
+      <li>Encode the Avro long \(-3\) and the long \(300\) as bytes.</li>
+      <li>An event-sourced topic is kept forever and has had 7 schema versions. Why should its subject use BACKWARD_TRANSITIVE rather than BACKWARD?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The registry rejects the new version: a reader with the new schema could not read existing records, which have no <code>merchantId</code>, and BACKWARD requires that. Add the field with a default (an empty string, or a union <code>["null", "string"]</code> with default <code>null</code>), deploy the consumers, then the producers, and have consumers treat the default as "unknown". If the field must eventually be required, enforce it in the producer's validation rather than in the schema.</p>
+      <p><b>2.</b> \(-3\): zig-zag \(-2(-3)-1 = 5\), one byte <code>05</code>. \(300\): zig-zag 600 = 0b1001011000; low 7 bits 0b1011000 = 0x58, with the continuation bit 0xd8; the remaining 600 >> 7 = 4, byte <code>04</code>. So <code>d8 04</code>.</p>
+      <p><b>3.</b> BACKWARD checks each new version only against the previous one. Versions 1→2, 2→3, … can each be compatible while version 7 can no longer read version 1 (for example, a field removed in 3 and re-added without a default in 6). A replay from the beginning reads version-1 records with the version-7 schema, so every version must be checked against all earlier ones.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Schema evolution">
+    <div class="q" data-answer="1">
+      <div class="q-text">Under BACKWARD compatibility, which side is deployed first?</div>
+      <div class="q-opts"><button class="q-opt">Producers</button><button class="q-opt">Consumers: the new schema can read old data, so new consumers work before and after the producers change</button><button class="q-opt">Both at once</button><button class="q-opt">It does not matter</button></div>
+      <div class="q-explain"><b>Readers first under BACKWARD, writers first under FORWARD,</b> any order under FULL.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which change is FULL compatible in Avro?</div>
+      <div class="q-opts"><button class="q-opt">Renaming a field with an alias</button><button class="q-opt">Changing long to int</button><button class="q-opt">Adding a field without a default</button><button class="q-opt">Adding a field with a default</button></div>
+      <div class="q-explain"><b>Defaults make both directions work.</b> The lab output shows the other three failing one direction each.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What do Confluent's serializers put in front of the Avro bytes of each record?</div>
+      <div class="q-opts"><button class="q-opt">A magic byte 0 and the 4-byte schema id</button><button class="q-opt">The full schema as JSON</button><button class="q-opt">The field names</button><button class="q-opt">Nothing</button></div>
+      <div class="q-explain"><b>Five bytes,</b> and the consumer fetches the schema by id once and caches it.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="patterns">
+  <div class="section-head">
+    <span class="section-num">DS5.4</span>
+    <div><h2>Event Sourcing, CQRS, Anti-Patterns, and Kafka at Scale</h2><p>Architectures built on the log, the ways they go wrong, and keeping the cluster under them healthy.</p></div>
+  </div>
+
+  <p class="lead-p">"Event-driven" covers very different designs. Martin Fowler separates four: <strong>event notification</strong> (an event says "something happened", and interested services call back for details), <strong>event-carried state transfer</strong> (the event carries the data, so consumers keep their own copy and never call back), <strong>event sourcing</strong> (the events <em>are</em> the state), and <strong>CQRS</strong> (separate models for writing and reading). They have different costs, and mixing them up causes most of the confusion in event-driven designs.</p>
+
+  <h3 id="event-sourcing">Event sourcing</h3>
+  <p>In a conventional service the database holds the current state, and history, if kept at all, is a side table. In an <strong>event-sourced</strong> service the history is the primary record: every change is an immutable event appended to a log, and the current state is derived by folding the events in order, \( \text{state} = \text{fold}(\text{apply}, \varnothing, \text{events}) \). Two kinds of message must be kept apart:</p>
+  <ul>
+    <li>A <strong>command</strong> is a request ("withdraw 80 from acc-2"). It is validated against the current state and may be rejected.</li>
+    <li>An <strong>event</strong> is a fact ("80 was withdrawn from acc-2"). Once appended it is never rejected, changed or deleted; corrections are new events (a reversal).</li>
+  </ul>
+  <p>The program below is a minimal event-sourced account service on Kafka. <code>decide</code> turns a command into an event or a rejection; <code>apply</code> is the only code that changes state; accepted events are appended to a topic keyed by account. Then, as a new service would, it rebuilds two different read models from the log alone, and reconstructs an account's past state.</p>
+
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="event_sourcing.py — commands, events, and read models rebuilt from the log (confluent-kafka 2.16)"><code>"""Event-sourced accounts: commands are validated against current state, accepted ones become
+events in a Kafka topic, and read models are rebuilt by replaying the log. Usage: event_sourcing.py topic"""
+import json
+import sys
+from collections import defaultdict
+from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, NewTopic
+
+BOOT, PARTITIONS = "localhost:9092,localhost:9094,localhost:9096", 3
+topic = sys.argv[1]
+admin = AdminClient({"bootstrap.servers": BOOT})
+admin.create_topics([NewTopic(topic, PARTITIONS, 3)])[topic].result()
+producer = Producer({"bootstrap.servers": BOOT, "partitioner": "murmur2_random"})   # Java's partitioner
+
+
+def apply(state, e):                                # the ONLY place where state changes
+    if e["type"] == "Opened":
+        state[e["account"]] = 0
+    elif e["type"] == "Deposited":
+        state[e["account"]] += e["amount"]
+    elif e["type"] == "Withdrawn":
+        state[e["account"]] -= e["amount"]
+
+
+def decide(state, cmd, account, amount=0):          # command -&gt; event, or a rejection
+    if cmd == "open":
+        if account in state:
+            raise ValueError("account exists")
+        return {"type": "Opened", "account": account}
+    if account not in state:
+        raise ValueError("no such account")
+    if cmd == "deposit":
+        return {"type": "Deposited", "account": account, "amount": amount}
+    if state[account] &lt; amount:
+        raise ValueError(f"balance {state[account]} &lt; {amount}")
+    return {"type": "Withdrawn", "account": account, "amount": amount}
+
+
+def append(event):                                  # wait for the write: the event is the commit
+    where = []
+    producer.produce(topic, key=event["account"], value=json.dumps(event),
+                     on_delivery=lambda err, m: where.append((err, m.partition(), m.offset())))
+    producer.flush(30)
+    err, partition, offset = where[0]
+    if err:
+        raise RuntimeError(err)
+    return partition, offset
+
+
+state = {}
+commands = [("open", "acc-1"), ("deposit", "acc-1", 100), ("open", "acc-2"), ("deposit", "acc-2", 50),
+            ("withdraw", "acc-1", 30), ("withdraw", "acc-2", 80), ("deposit", "acc-1", 20),
+            ("withdraw", "acc-9", 5)]
+for cmd in commands:
+    label = " ".join(map(str, cmd))
+    try:
+        event = decide(state, *cmd)
+        partition, offset = append(event)
+        apply(state, event)
+        print(f"{label:&lt;20} -&gt; {event['type']:&lt;10} partition {partition} offset {offset}")
+    except ValueError as e:
+        print(f"{label:&lt;20} -&gt; REJECTED   {e}")
+
+# Rebuild two different read models from the log alone (a new service, a bug fix, a new query)
+c = Consumer({"bootstrap.servers": BOOT, "group.id": f"{topic}-replay", "enable.partition.eof": True,
+              "auto.offset.reset": "earliest", "enable.auto.commit": False})
+c.assign([TopicPartition(topic, p, 0) for p in range(PARTITIONS)])
+balances, history, eof, n = {}, defaultdict(list), set(), 0
+while len(eof) &lt; PARTITIONS:
+    m = c.poll(1.0)
+    if m is None:
+        continue
+    if m.error():
+        if m.error().code() == KafkaError._PARTITION_EOF:
+            eof.add(m.partition())
+        continue
+    e, n = json.loads(m.value()), n + 1
+    apply(balances, e)                               # read model 1: current balances
+    history[e["account"]].append(e)                  # read model 2: per-account statement
+c.close()
+print(f"replayed {n} events from the log")
+print("balances:", dict(sorted(balances.items())))
+print("statement of acc-1:", ", ".join(f"{e['type']} {e.get('amount', '')}".strip() for e in history["acc-1"]))
+as_of = {}
+for e in history["acc-1"][:3]:                       # time travel: fold over a prefix of the events
+    apply(as_of, e)
+print("acc-1 after its first 3 events:", as_of["acc-1"])</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>open acc-1           -&gt; Opened     partition 0 offset 0
+deposit acc-1 100    -&gt; Deposited  partition 0 offset 1
+open acc-2           -&gt; Opened     partition 2 offset 0
+deposit acc-2 50     -&gt; Deposited  partition 2 offset 1
+withdraw acc-1 30    -&gt; Withdrawn  partition 0 offset 2
+withdraw acc-2 80    -&gt; REJECTED   balance 50 &lt; 80
+deposit acc-1 20     -&gt; Deposited  partition 0 offset 3
+withdraw acc-9 5     -&gt; REJECTED   no such account
+replayed 6 events from the log
+balances: {'acc-1': 90, 'acc-2': 50}
+statement of acc-1: Opened, Deposited 100, Withdrawn 30, Deposited 20
+acc-1 after its first 3 events: 70</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="EventSourcing.java — commands, events, and read models rebuilt from the log (kafka-clients 4.4)"><code>import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.TreeMap;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+
+/** Event-sourced accounts: commands are validated against current state, accepted ones become
+ *  events in a Kafka topic, and read models are rebuilt by replaying the log. Usage: EventSourcing topic */
+public class EventSourcing {
+    static final String BOOT = "localhost:9092,localhost:9094,localhost:9096";
+    static final int PARTITIONS = 3;
+
+    record Event(String type, String account, long amount) {
+        String json() {
+            return type.equals("Opened") ? "{\"type\":\"Opened\",\"account\":\"" + account + "\"}"
+                 : "{\"type\":\"" + type + "\",\"account\":\"" + account + "\",\"amount\":" + amount + "}";
+        }
+        static Event parse(String s) {                 // tiny parser for the three shapes above
+            String type = field(s, "type"), account = field(s, "account");
+            int i = s.indexOf("\"amount\":");
+            long amount = i &lt; 0 ? 0 : Long.parseLong(s.substring(i + 9, s.indexOf('}', i)));
+            return new Event(type, account, amount);
+        }
+        static String field(String s, String name) {
+            int i = s.indexOf("\"" + name + "\":\"") + name.length() + 4;
+            return s.substring(i, s.indexOf('"', i));
+        }
+        @Override public String toString() { return type.equals("Opened") ? type : type + " " + amount; }
+    }
+
+    static void apply(Map&lt;String, Long&gt; state, Event e) {   // the ONLY place where state changes
+        switch (e.type()) {
+            case "Opened" -&gt; state.put(e.account(), 0L);
+            case "Deposited" -&gt; state.merge(e.account(), e.amount(), Long::sum);
+            case "Withdrawn" -&gt; state.merge(e.account(), -e.amount(), Long::sum);
+            default -&gt; throw new IllegalStateException(e.type());
+        }
+    }
+
+    static Event decide(Map&lt;String, Long&gt; state, String cmd, String account, long amount) {   // command -&gt; event
+        if (cmd.equals("open")) {
+            if (state.containsKey(account)) throw new IllegalArgumentException("account exists");
+            return new Event("Opened", account, 0);
+        }
+        if (!state.containsKey(account)) throw new IllegalArgumentException("no such account");
+        if (cmd.equals("deposit")) return new Event("Deposited", account, amount);
+        if (state.get(account) &lt; amount)
+            throw new IllegalArgumentException("balance " + state.get(account) + " &lt; " + amount);
+        return new Event("Withdrawn", account, amount);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String topic = args[0];
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", BOOT))) {
+            admin.createTopics(List.of(new NewTopic(topic, PARTITIONS, (short) 3))).all().get();
+        }
+        Properties pp = new Properties();
+        pp.put("bootstrap.servers", BOOT);
+        Map&lt;String, Long&gt; state = new HashMap&lt;&gt;();
+        Object[][] commands = {{"open", "acc-1", 0}, {"deposit", "acc-1", 100}, {"open", "acc-2", 0},
+            {"deposit", "acc-2", 50}, {"withdraw", "acc-1", 30}, {"withdraw", "acc-2", 80},
+            {"deposit", "acc-1", 20}, {"withdraw", "acc-9", 5}};
+        try (var producer = new KafkaProducer&lt;&gt;(pp, new StringSerializer(), new StringSerializer())) {
+            for (Object[] c : commands) {
+                String cmd = (String) c[0], acc = (String) c[1];
+                long amount = ((Integer) c[2]).longValue();
+                String label = cmd.equals("open") ? cmd + " " + acc : cmd + " " + acc + " " + amount;
+                try {
+                    Event e = decide(state, cmd, acc, amount);
+                    // wait for the write: the event IS the commit
+                    RecordMetadata md = producer.send(new ProducerRecord&lt;&gt;(topic, acc, e.json())).get();
+                    apply(state, e);
+                    System.out.printf("%-20s -&gt; %-10s partition %d offset %d%n", label, e.type(), md.partition(), md.offset());
+                } catch (IllegalArgumentException ex) {
+                    System.out.printf("%-20s -&gt; REJECTED   %s%n", label, ex.getMessage());
+                }
+            }
+        }
+
+        // Rebuild two different read models from the log alone (a new service, a bug fix, a new query)
+        Properties cp = new Properties();
+        cp.put("bootstrap.servers", BOOT);
+        cp.put("group.id", topic + "-replay");
+        cp.put("enable.auto.commit", false);
+        Map&lt;String, Long&gt; balances = new TreeMap&lt;&gt;();
+        Map&lt;String, List&lt;Event&gt;&gt; history = new HashMap&lt;&gt;();
+        int n = 0;
+        try (var c = new KafkaConsumer&lt;&gt;(cp, new StringDeserializer(), new StringDeserializer())) {
+            List&lt;TopicPartition&gt; parts = new ArrayList&lt;&gt;();
+            for (int p = 0; p &lt; PARTITIONS; p++) parts.add(new TopicPartition(topic, p));
+            c.assign(parts);
+            c.seekToBeginning(parts);
+            Map&lt;TopicPartition, Long&gt; end = c.endOffsets(parts);
+            while (parts.stream().anyMatch(tp -&gt; c.position(tp) &lt; end.get(tp))) {
+                for (ConsumerRecord&lt;String, String&gt; r : c.poll(Duration.ofSeconds(1))) {
+                    Event e = Event.parse(r.value());
+                    n++;
+                    apply(balances, e);                                                   // read model 1: balances
+                    history.computeIfAbsent(e.account(), k -&gt; new ArrayList&lt;&gt;()).add(e);   // read model 2: statement
+                }
+            }
+        }
+        System.out.printf("replayed %d events from the log%n", n);
+        System.out.println("balances: " + balances);
+        System.out.println("statement of acc-1: " + String.join(", ", history.get("acc-1").stream().map(Event::toString).toList()));
+        Map&lt;String, Long&gt; asOf = new HashMap&lt;&gt;();
+        history.get("acc-1").subList(0, 3).forEach(e -&gt; apply(asOf, e));   // time travel: fold over a prefix
+        System.out.println("acc-1 after its first 3 events: " + asOf.get("acc-1"));
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output (lab cluster)"><code>open acc-1           -&gt; Opened     partition 0 offset 0
+deposit acc-1 100    -&gt; Deposited  partition 0 offset 1
+open acc-2           -&gt; Opened     partition 2 offset 0
+deposit acc-2 50     -&gt; Deposited  partition 2 offset 1
+withdraw acc-1 30    -&gt; Withdrawn  partition 0 offset 2
+withdraw acc-2 80    -&gt; REJECTED   balance 50 &lt; 80
+deposit acc-1 20     -&gt; Deposited  partition 0 offset 3
+withdraw acc-9 5     -&gt; REJECTED   no such account
+replayed 6 events from the log
+balances: {acc-1=90, acc-2=50}
+statement of acc-1: Opened, Deposited 100, Withdrawn 30, Deposited 20
+acc-1 after its first 3 events: 70</code></pre>
+    </div>
+  </div>
+  <p>The two rejected commands left no trace in the log; the six events are all the history there is. Each account's events are in one partition (acc-1 in partition 0 at offsets 0–3, acc-2 in partition 2), so replay applies them in order. The statement and the "after its first 3 events" balance (100 − 30 = 70) come from the same events as the balances: <strong>new questions about the past can be answered by replaying</strong>, which is event sourcing's main attraction, together with a complete audit trail.</p>
+  <p>The program hides the hard parts, which decide whether Kafka is the right event store:</p>
+  <ul>
+    <li><strong>Concurrency.</strong> Two instances deciding on the same account at the same time can both accept a withdrawal against the same balance. Event stores prevent this with an <em>expected version</em> on append ("append only if the account is still at version 4"). Kafka has no conditional append per key, so a Kafka-based design needs a <em>single writer per key</em>: commands are themselves sent to a topic keyed by account, and the one consumer that owns the partition decides (Kafka Streams applications are built this way, with the state in a local store).</li>
+    <li><strong>Loading one entity.</strong> Rebuilding one account means reading its partition from the beginning and skipping other accounts. Event stores index events by entity. With Kafka, keep the current state in a local store or a database, and use the topic for replay and distribution.</li>
+    <li><strong>Retention and size.</strong> An event-sourced topic must never expire (<code>retention.ms=-1</code>, or tiered storage). Long histories make replays slow: write periodic <strong>snapshots</strong> of the state and replay only from the snapshot.</li>
+    <li><strong>Old events.</strong> Events written years ago must still be readable: a transitive compatibility mode, and <em>upcasters</em> that convert old event versions to the current one on read.</li>
+  </ul>
+  <p>Many teams therefore keep events in a database table (PostgreSQL with a unique <code>(account, version)</code> key, or a dedicated store such as EventStoreDB or Axon Server) and publish them to Kafka through the transactional outbox of Chapter 4. Kafka then distributes the facts, and the database guarantees the per-entity consistency.</p>
+
+  <h3 id="cqrs">CQRS: separate models for writing and reading</h3>
+  <p><strong>Command Query Responsibility Segregation</strong> splits a service into a write side, which validates commands and records changes, and one or more read sides, each a <em>projection</em> of the changes shaped for one kind of query: a key-value view for "balance of acc-1", a search index for "payments over 1,000 last week", a warehouse table for reports. The program's two read models are two projections. CQRS pairs naturally with event sourcing, but does not require it: a conventional write database plus change events (outbox or CDC) feeding read stores is also CQRS.</p>
+
+  <figure class="diagram" role="img" aria-label="Commands go to a command handler that validates them against current state. Accepted commands become events appended to an event log, a Kafka topic keyed by account. Two projections consume the log: a balances view in a key-value store and a statements view in a search index. Queries are answered from the projections, which are eventually consistent"><svg viewBox="0 0 640 210"><defs><marker id="ah-ds5b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="78" width="96" height="56" rx="8" class="d-box"/><text x="58" y="102" class="d-t d-c">commands</text><text x="58" y="120" class="d-s d-c">may be rejected</text>
+    <path d="M106,106 L142,106" class="d-arrow" marker-end="url(#ah-ds5b)"/>
+    <rect x="144" y="70" width="132" height="72" rx="8" class="d-box"/><text x="210" y="96" class="d-t d-c">command handler</text><text x="210" y="114" class="d-s d-c">decide(state, cmd)</text><text x="210" y="130" class="d-s d-c">single writer per key</text>
+    <path d="M276,106 L312,106" class="d-arrow" marker-end="url(#ah-ds5b)"/>
+    <rect x="314" y="70" width="128" height="72" rx="8" class="d-acc"/><text x="378" y="96" class="d-t d-c">event log</text><text x="378" y="114" class="d-s d-c">keyed by account</text><text x="378" y="130" class="d-s d-c">facts, never changed</text>
+    <path d="M442,92 L480,56" class="d-arrow" marker-end="url(#ah-ds5b)"/><path d="M442,120 L480,154" class="d-arrow" marker-end="url(#ah-ds5b)"/>
+    <rect x="482" y="22" width="148" height="56" rx="8" class="d-ok"/><text x="556" y="46" class="d-t d-c">balances view</text><text x="556" y="64" class="d-s d-c">key-value store</text>
+    <rect x="482" y="132" width="148" height="56" rx="8" class="d-ok"/><text x="556" y="156" class="d-t d-c">statements view</text><text x="556" y="174" class="d-s d-c">search index</text>
+    <text x="556" y="108" class="d-s d-c">queries read here,</text><text x="556" y="124" class="d-s d-c">eventually consistent</text>
+    <text x="210" y="172" class="d-s d-c">write side</text><text x="556" y="204" class="d-s d-c">read side</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS5.2 · Event sourcing with CQRS. The write side appends facts; each read model is a projection that can be rebuilt from the log at any time.</p>
+
+  <p>The read side is <strong>eventually consistent</strong>: a user who has just made a payment may query a projection that has not yet applied it. Common answers: return the new event's position (or version) from the command, and have the query wait until the projection has reached it; serve that one user's next read from the write side; or design the interface to show "processing" honestly. Do not let projections drift silently: make them idempotent (Chapter 4) and rebuildable, and monitor their lag like any other consumer.</p>
+  <p>Event sourcing and CQRS earn their complexity where history and audit are part of the domain (ledgers, orders, insurance claims, inventory) or where very different read patterns must be served at scale. For a plain CRUD service they add moving parts and eventual consistency for no benefit.</p>
+
+  <h3 id="anti-patterns">Anti-patterns</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Anti-pattern</th><th>Why it hurts</th><th>Instead</th></tr></thead>
+    <tbody>
+      <tr><td>Dual writes: update the database, then publish</td><td>A crash between the two loses or invents events (Chapter 4)</td><td>Transactional outbox, or CDC</td></tr>
+      <tr><td>Kafka as a query database</td><td>Finding one entity means scanning a partition; there are no indexes</td><td>Project into a store built for the query</td></tr>
+      <tr><td>Request-response over topics for user-facing calls</td><td>Correlation, timeouts and reply topics add latency and failure modes that HTTP or gRPC handle better</td><td>Synchronous calls for queries; events for facts</td></tr>
+      <tr><td>Publishing internal tables as events (raw CDC as the public contract)</td><td>Consumers couple to another team's schema; every refactoring breaks them</td><td>Designed domain events, via the outbox or a translating stream</td></tr>
+      <tr><td>Large payloads in records</td><td>Records are capped by <code>message.max.bytes</code> (1,048,588 bytes by default) and big records slow every consumer of the partition</td><td>Claim check: store the blob in object storage, send its reference</td></tr>
+      <tr><td>Random or missing keys for ordered events</td><td>Related events land on different partitions and are processed in any order</td><td>Key by the entity whose order matters</td></tr>
+      <tr><td>Retrying a poison record forever</td><td>The partition stops (Chapter 4)</td><td>Bounded retries, a dead-letter topic, or parking the key</td></tr>
+      <tr><td>One topic per customer, or one topic for everything</td><td>Thousands of tiny topics strain the cluster; one huge topic forces every consumer to filter everything</td><td>A topic per event type (or per aggregate), keyed by entity</td></tr>
+      <tr><td>Event chains with no owner</td><td>A business process spread over ten services reacting to each other's events, which no one can trace or change</td><td>An explicit orchestrator (saga, Chapter 4), tracing, and an event catalogue with owners</td></tr>
+      <tr><td><code>auto.create.topics.enable=true</code> in production (the broker default)</td><td>A typo in a topic name creates a topic with default settings</td><td>Disable it; create topics through code review or an operator</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="at-scale">Running Kafka at scale</h3>
+  <p>The cluster under all of this needs the same care as a database. The essentials:</p>
+  <ul>
+    <li><strong>Capacity from three numbers.</strong> Disk is ingress × retention × replication factor. Inbound network per broker is ingress × replication factor ÷ brokers (each record arrives once from a producer and is fetched by each follower). Outbound is replication plus every consumer group reading the data. Keep disk below about 70% and network well below saturation, so a broker failure, which moves its load to the others, does not cascade.</li>
+    <li><strong>Tiered storage</strong> (KIP-405, production-ready since Kafka 3.9) keeps only recent segments on broker disks and older ones in object storage, so long retention no longer means huge local disks, and adding a broker no longer means copying weeks of data. It is disabled by default (<code>remote.log.storage.system.enable=false</code> on the lab cluster).</li>
+    <li><strong>Racks and zones.</strong> Set <code>broker.rack</code> so replicas are spread over availability zones, and consider follower fetching (KIP-392: <code>replica.selector.class</code> on brokers, <code>client.rack</code> on consumers) so consumers read from a replica in their own zone, which cuts cross-zone traffic, often the largest item on a cloud Kafka bill.</li>
+    <li><strong>Rolling operations.</strong> Restart or upgrade one broker at a time, and wait until under-replicated partitions are back to zero before the next (Chapter 3's ISR). Reassign partitions when brokers are added (<code>kafka-reassign-partitions.sh</code>, or Cruise Control to automate balance).</li>
+    <li><strong>Quotas.</strong> On a shared cluster, client quotas (<code>producer_byte_rate</code>, <code>consumer_byte_rate</code>, <code>request_percentage</code>) stop one misbehaving application from starving the rest.</li>
+    <li><strong>The metrics that matter.</strong> UnderReplicatedPartitions and UnderMinIsrPartitionCount (should be 0), OfflinePartitionsCount (must be 0), ActiveControllerCount (exactly one controller active), produce and fetch request latency at p99, request-handler and network-processor idle ratios (below about 30% means the brokers are saturated), disk usage, and consumer lag per group.</li>
+    <li><strong>Governance.</strong> Topic names that say what and whose (<code>payments.payment-captured.v1</code>), an owner per topic, schemas in a registry, ACLs per application, retention and partition counts reviewed like code.</li>
+    <li><strong>Disaster recovery.</strong> Replicate to a second cluster with MirrorMaker 2 (or a vendor's cluster linking). Replication is asynchronous, so a regional failover loses the last seconds of data (the RPO), and consumers must resume from translated offsets: rehearse it before you need it.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">Worked example: capacity for a 50 MB/s cluster</div><div class="w-body">
+    <p>Ingress 50 MB/s, replication factor 3, 7 days' retention, three consumer groups reading everything, six brokers.</p>
+    <ol class="w-steps">
+      <li>Disk: \(50 \text{ MB/s} \times 604{,}800 \text{ s} \times 3 \approx 90.7\) TB in total, about 15.1 TB per broker. At a 70% fill target, about 22 TB of disk per broker.</li>
+      <li>Inbound network per broker: \(50 \times 3 / 6 = 25\) MB/s (producer traffic to leaders plus replication to followers).</li>
+      <li>Outbound per broker: replication \(50 \times 2 / 6 \approx 16.7\) MB/s plus consumers \(50 \times 3 / 6 = 25\) MB/s, about 42 MB/s.</li>
+      <li>If one broker fails, five carry the load: inbound 30 MB/s and outbound 50 MB/s each, and the failed broker's partitions must be re-replicated when it returns or is replaced.</li>
+      <li>With tiered storage keeping 1 day locally, local disk falls to about \(15.1 / 7 \approx 2.2\) TB per broker before headroom; the rest lives in object storage.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS5.4</span>
+    <ol>
+      <li>Two instances of the account service from the program process commands for acc-1 concurrently, both seeing a balance of 90, and both accept a withdrawal of 80. What went wrong, and how does a Kafka-based design prevent it?</li>
+      <li>A projection that powers a customer dashboard was built with a bug and has shown wrong totals for a week. With event sourcing, how do you fix it, and what must be true of the projection code?</li>
+      <li>A cluster has 3 brokers, ingress 20 MB/s, RF 3, 14 days of retention. How much disk per broker, before headroom?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Both decided against the same state without coordination, so the log gets two withdrawals and a balance of −70. Kafka cannot reject an append based on the key's current version, so the design must ensure a single decider per account: send commands to a topic keyed by account, and let the consumer that owns that partition (and so all of acc-1's commands, in order) decide and append. Kafka Streams does this, with the balance in a local state store backed by a changelog topic. The alternative is an event store with expected-version appends.</p>
+      <p><b>2.</b> Fix the projection code, create an empty new read store (or table), replay the event topic from the beginning into it with a new consumer group, and switch the dashboard to it when it has caught up; then drop the old one. This requires that the topic still holds every event (no expiry), that the projection is deterministic (it uses event data, not the current time or external lookups whose answers have changed), and that it is idempotent, so a crash during the rebuild does not double-count.</p>
+      <p><b>3.</b> \(20 \times 1{,}209{,}600 \times 3 \approx 72.6\) TB in total, about 24.2 TB per broker before headroom; at 70% fill, about 35 TB each. Tiered storage, or a shorter local retention, is the obvious lever.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Patterns and operations">
+    <div class="q" data-answer="2">
+      <div class="q-text">What is the difference between a command and an event?</div>
+      <div class="q-opts"><button class="q-opt">Commands are larger</button><button class="q-opt">Events go to Kafka, commands never do</button><button class="q-opt">A command is a request that may be rejected; an event is a fact that has already happened and is never rejected</button><button class="q-opt">There is none</button></div>
+      <div class="q-explain"><b>Imperative versus past tense:</b> "withdraw 80" versus "80 was withdrawn".</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is Kafka alone a weak event store for per-entity consistency?</div>
+      <div class="q-opts"><button class="q-opt">It cannot append conditionally on an entity's current version, and cannot load one entity's events without scanning its partition</button><button class="q-opt">It loses events</button><button class="q-opt">It cannot keep data forever</button><button class="q-opt">It does not preserve order within a partition</button></div>
+      <div class="q-explain"><b>No optimistic concurrency, no per-entity index.</b> Use a single writer per key, or an event store plus an outbox.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which broker metric must always be zero?</div>
+      <div class="q-opts"><button class="q-opt">ActiveControllerCount</button><button class="q-opt">BytesInPerSec</button><button class="q-opt">RequestHandlerAvgIdlePercent</button><button class="q-opt">OfflinePartitionsCount</button></div>
+      <div class="q-explain"><b>Offline partitions have no leader</b> and accept no reads or writes. ActiveControllerCount must be exactly one, across the controllers.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A group of 8 consumers reads a topic with 6 partitions. How many consumers do work? What changes if the topic is grown to 16 partitions?</li>
+      <li><span class="lvl e">warm-up</span>For each change to an Avro record, name the compatibility it keeps: (a) add <code>note: string</code> with default <code>""</code>; (b) change <code>count</code> from int to long; (c) remove <code>legacyId</code>, which had no default.</li>
+      <li><span class="lvl m">core</span>An IoT topic is keyed by device id, with 48 partitions. One faulty device starts sending 30,000 events/s, and every consumer handles 4,000/s. Describe what monitoring shows, what users notice, and the immediate and long-term fixes.</li>
+      <li><span class="lvl m">core</span>Design the autoscaling of a consumer group that reads 5,000 events/s at night and 60,000/s at the daily peak, where each consumer handles 4,000/s, consumers take 60 s to start, and events must be processed within 2 minutes.</li>
+      <li><span class="lvl m">core</span>A team wants to rename the field <code>customer</code> to <code>customerId</code> in a FULL-compatible subject read by 12 consumers in four teams. Plan the change.</li>
+      <li><span class="lvl h">challenge</span>Design an event-sourced ledger on Kafka for 2 million accounts with 20,000 postings/s, which must never overdraw an account, must answer "balance now" in milliseconds and "statement for any past month" in seconds, and must survive the loss of an availability zone. Cover topics, keys, partitions, the single-writer design, state, snapshots, schemas, projections and replication.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Six: each partition is read by one consumer, so two consumers are idle (the demo's "idle consumers"). With 16 partitions, all 8 work, with two partitions each, and the group can grow to 16. Growing the topic moves most keys to new partitions, so ordering per key is broken around the change: drain the topic or accept it for events that tolerate it.</p>
+      <p><b>2.</b> (a) FULL: a field with a default can be added or removed in either direction. (b) BACKWARD: new readers (long) read old int data by promotion, but old readers (int) cannot read new long data. It is the mirror image of the lab's long → int, which was FORWARD. (c) BACKWARD: new readers skip the field in old data, old readers cannot read new data without it.</p>
+      <p><b>3.</b> Monitoring: lag on one partition climbs by about 26,000 events/s (30,000 in, 4,000 out) plus that partition's normal traffic, while the others stay flat; the consumer that owns it is at full CPU or I/O, and the rest are idle. Users: every device that hashes to the same partition sees delays growing by minutes per minute; devices elsewhere are fine. Immediate fix: stop the device or filter its events at ingestion (a quota on its client id, or a gateway rule), and skip or divert its backlog: move the group's offset for that partition past the burst, or route the device to a quarantine topic. Long term: per-device rate limits at the edge, alerting on per-key rates, and a consumer that sheds or samples abusive keys instead of processing them at full cost.</p>
+      <p><b>4.</b> Peak: \(60{,}000/4{,}000 = 15\) consumers; with catch-up headroom, 30; partitions 30 or 32 (32 gives a power-of-two growth path; 30 divides by more consumer counts). Night: 2 consumers, keep a minimum of 2–3 for availability. Scale on arrival rate (consumers = rate ÷ (0.7 × 4,000)) plus backlog (lag ÷ a target such as 240,000, one minute of one consumer's work), maximum 30–32, a 5-minute scale-down window, cooperative assignor and static membership. Because start-up takes 60 s and the objective is 2 minutes, scaling must start early: the rate signal reacts as the morning ramp begins, before lag builds. Alert when the time lag exceeds 90 s or the lag grows for 10 minutes.</p>
+      <p><b>5.</b> A rename is not FULL compatible: aliases only help readers with the new schema. Do it as an add and a later remove. (1) Add <code>customerId</code> with a default (null), keep <code>customer</code>; producers write both. (2) Consumers move to reading <code>customerId</code>, falling back to <code>customer</code> when it is null (old records). (3) When every consumer has moved and old records have expired or been reprocessed, remove <code>customer</code>, which is FULL compatible only if it had a default, so declare <code>customer</code> with a default in step 1 as well. Each step is a separate schema version that the registry checks.</p>
+      <p><b>6.</b> Commands: a <code>postings-commands</code> topic keyed by account, with 128 partitions (20,000/s with margin and room to grow; each decider partition handles about 160/s). Deciders: a Kafka Streams application (or equivalent) where the consumer that owns a partition holds the balances of its accounts in a local state store (RocksDB) backed by a compacted changelog topic. For each command it checks the balance, and in one Kafka transaction (exactly_once_v2, Chapter 4) appends the event to <code>ledger-events</code> (same key, same partition count), updates the store, and commits the input offset. No overdraft is possible because one thread decides per account, in order. Transfers between accounts on different partitions are a saga: debit event, then a credit command to the other account, with compensation if it fails. Events: Avro, BACKWARD_TRANSITIVE, retention forever with tiered storage; periodic snapshots of the store to object storage to speed up recovery. "Balance now": an interactive query on the state stores, or a projection into a key-value store fed by the events, which returns in milliseconds. "Statement for a past month": a projection into a columnar or search store, partitioned by account and month. Zone loss: RF 3 over three zones with <code>min.insync.replicas=2</code> and <code>acks=all</code>, so a zone can go without losing committed events (Chapter 3), and standby replicas of the state stores in other zones so deciders fail over in seconds. Cross-region disaster recovery with MirrorMaker 2, accepting a few seconds of RPO, or a stretched cluster if the RPO must be zero.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">How to choose the number of topics/partitions in a Kafka cluster?</span><span class="rl-meta">Jun Rao · Confluent blog, 2015</span><span class="rl-why">The throughput formula and the costs of partitions, from one of Kafka's authors. Read it with KRaft's higher limits in mind.</span></li>
+    <li><span class="rl-title">What do you mean by "Event-Driven"?</span><span class="rl-meta">Martin Fowler · martinfowler.com, 2017</span><span class="rl-why">Event notification, event-carried state transfer, event sourcing and CQRS, kept apart.</span></li>
+    <li><span class="rl-title">Designing Event-Driven Systems</span><span class="rl-meta">Ben Stopford · O'Reilly / Confluent, 2018</span><span class="rl-why">Kafka as the backbone of services: events as shared state, single writers, Kafka Streams and CQRS. Free e-book.</span></li>
+    <li><span class="rl-title">Apache Avro specification: Schema Resolution</span><span class="rl-meta">avro.apache.org</span><span class="rl-why">The exact rules the lab exercised: field matching, defaults, aliases and type promotion.</span></li>
+    <li><span class="rl-title">Schema Evolution and Compatibility</span><span class="rl-meta">Confluent Schema Registry documentation</span><span class="rl-why">Compatibility modes, deploy order, subject naming strategies and the wire format.</span></li>
+    <li><span class="rl-title">KEDA: Apache Kafka scaler</span><span class="rl-meta">keda.sh</span><span class="rl-why">lagThreshold, activationLagThreshold, allowIdleConsumers and how the lag is computed, plus the HPA scaling behaviour it relies on.</span></li>
+    <li><span class="rl-title">Versioning in an Event Sourced System</span><span class="rl-meta">Greg Young · Leanpub, 2017</span><span class="rl-why">Upcasting, weak schemas and copy-and-replace migrations for logs that live forever.</span></li>
+    <li><span class="rl-title">Kafka: The Definitive Guide, 2nd edition, chapters 10–13</span><span class="rl-meta">Shapira, Palino, Sivaram &amp; Petty · O'Reilly, 2021</span><span class="rl-why">Cross-cluster mirroring, securing, administering and monitoring Kafka in production.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The log is simple; living with it takes discipline.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Partition count formula">P ≥ max(T/p, T/c), then ×2 for catch-up and × expected growth; pick a number with many divisors.</div>
+    <div class="flash" data-front="Why size partitions up front">Adding partitions remaps most keys (75.1% for 6→8) and breaks per-key order during the change.</div>
+    <div class="flash" data-front="Key skew">A hot key's whole load goes to one partition, read by one consumer: more consumers cannot help.</div>
+    <div class="flash" data-front="Salting">Split a hot key into sub-keys: spreads load, loses that key's ordering; salts can collide.</div>
+    <div class="flash" data-front="Offset lag">Log end offset − committed offset, per partition. Look per partition, not only the sum.</div>
+    <div class="flash" data-front="Time lag">How long events wait. The unit for objectives and alerts.</div>
+    <div class="flash" data-front="Autoscaling ceiling">One consumer per partition. Partitions cap scaling.</div>
+    <div class="flash" data-front="CPU scaling pitfall">I/O-bound consumers look idle at full speed; the autoscaler removes pods while lag grows.</div>
+    <div class="flash" data-front="Lag-only scaling pitfall">Near-zero lag asks for one consumer: flapping. Scale on arrival rate + backlog, with a minimum.</div>
+    <div class="flash" data-front="Avro resolution">Writer's schema + reader's schema; match by name/alias, skip unknown, default missing, promote int→long→float→double.</div>
+    <div class="flash" data-front="BACKWARD / FORWARD / FULL">New reads old (consumers first) / old reads new (producers first) / both. Transitive: against all versions.</div>
+    <div class="flash" data-front="Safe Avro changes">Add or remove fields that have defaults. Renames are add + remove; aliases help one direction.</div>
+    <div class="flash" data-front="Wire format">Magic byte 0 + 4-byte schema id + Avro binary.</div>
+    <div class="flash" data-front="Command vs event">Command: request, may be rejected. Event: fact, immutable.</div>
+    <div class="flash" data-front="Event sourcing on Kafka">Single writer per key (no conditional append); snapshots; infinite retention; upcasters.</div>
+    <div class="flash" data-front="CQRS">Write model + projections per query shape; eventually consistent; rebuildable by replay.</div>
+    <div class="flash" data-front="Capacity">Disk = ingress × retention × RF. Out = replication + every consumer group. Plan for a broker down.</div>
+    <div class="flash" data-front="Must-be-zero metrics">OfflinePartitionsCount, UnderReplicatedPartitions, UnderMinIsrPartitionCount.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Run <code>kafka-consumer-groups.sh --describe</code> on your busiest group and find the partition with the largest lag; check whether a few keys explain it.</li>
+      <li>Count events per key over an hour for one of your topics and compute the top key's share; compare it with what one consumer can handle.</li>
+      <li>Check your schema registry's compatibility mode for three subjects, and whether long-retained topics use a transitive mode.</li>
+      <li>Write down the time-lag objective for one consumer group, and change its alert to use it.</li>
+      <li>Run <code>EventSourcing.java</code> against a local cluster, add a third read model (largest withdrawal per account), and build it from the existing events without producing anything new.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-ds-05.js"></script>
+</body>
+</html>

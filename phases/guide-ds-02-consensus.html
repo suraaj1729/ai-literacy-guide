@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Distributed Systems 2 · Replication and Consensus — The One Guide</title>
+<meta name="description" content="Leader-follower replication (synchronous, asynchronous, replication logs, adding followers, failover and its hazards, split brain), the consensus problem (FLP, majority quorums, Paxos, ZAB and Raft), Raft in detail (terms, leader election, randomized timeouts, log replication, commitment, safety, reads), and leases, distributed locks and fencing tokens, with Kafka's epochs as fencing in practice.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="28">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Distributed Systems &amp; Kafka · Chapter 2 · The One Guide Library</span>
+      <h1>Replication <span class="accent">and Consensus</span></h1>
+      <p class="lede">Keeping copies of data on several machines is how systems survive failures, but copies raise the questions Chapter 1 made precise: which copy is right, who decides, and what happens when the decider fails? This chapter starts with the replication you already run (a PostgreSQL primary with replicas, a Kafka partition leader with followers), shows exactly where failover goes wrong, and then builds the tool that makes it go right: <strong>consensus</strong>, as implemented by <strong>Raft</strong>, the algorithm inside etcd (and so Kubernetes) and, in a variant, Kafka's KRaft controllers. It ends with the subtle problem consensus alone does not solve: a paused process acting on a lock it no longer holds, and the <strong>fencing tokens</strong> that stop it.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3.5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapter 1, System Design 3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="210" cy="110" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">DS2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Compare synchronous and asynchronous replication, compute the data at risk in a failover, and list the hazards of failover, including split brain</li>
+      <li>State the consensus problem, explain FLP and why majority quorums of 2f + 1 nodes tolerate f failures</li>
+      <li>Explain Raft's terms, leader election with randomized timeouts, log replication, the commit rule and its safety properties, and trace failure scenarios by hand</li>
+      <li>Explain why leases and distributed locks are unsafe without fencing tokens, implement fencing, and recognize Kafka's epochs as fencing</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="replication">
+  <div class="section-head">
+    <span class="section-num">DS2.1</span>
+    <div><h2>Leader-Based Replication</h2><p>One node accepts writes and ships them to the others. Simple, until the leader fails.</p></div>
+  </div>
+
+  <p class="lead-p">Replication serves four goals: <strong>durability</strong> (a disk failure loses nothing), <strong>availability</strong> (another copy can take over), <strong>read scaling</strong> (reads spread over many copies) and <strong>latency</strong> (a copy near the user). By far the most common design is <strong>leader-based</strong> (also called primary-replica or leader-follower): clients send writes to one leader, which applies them and sends a log of changes to its followers, which apply the same changes in the same order. PostgreSQL streaming replication, MySQL replication, MongoDB replica sets and each Kafka partition all work this way. System Design Chapter 3 covered the read-side effects (replication lag, read-your-writes); this section is about the write side and failure.</p>
+
+  <h3 id="sync-async">Synchronous or asynchronous</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mode</th><th>Leader acknowledges the write…</th><th>Durability on leader loss</th><th>Cost</th></tr></thead>
+    <tbody>
+      <tr><td>Asynchronous</td><td>As soon as it has applied the write itself</td><td>Writes not yet shipped are lost</td><td>Lowest latency; a slow follower never slows writes</td></tr>
+      <tr><td>Synchronous (all followers)</td><td>After every follower confirms</td><td>No acknowledged write is lost</td><td>One slow or dead follower blocks all writes</td></tr>
+      <tr><td>Semi-synchronous (some followers)</td><td>After a chosen number of followers confirm (PostgreSQL <code>synchronous_standby_names</code> with <code>ANY 1</code>, MySQL semi-sync)</td><td>Survives the loss of the leader alone</td><td>The latency of the fastest confirming followers</td></tr>
+      <tr><td>Quorum / in-sync set</td><td>After a majority (Raft) or all members of the current in-sync set (Kafka's ISR) confirm</td><td>Survives any minority of failures (Raft), or as configured with <code>min.insync.replicas</code> (Kafka)</td><td>A round trip to the slower members of the set</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="worked"><div class="w-head">How much does an asynchronous failover lose?</div><div class="w-body">
+    <p>An order database takes 5,000 writes per second. Its replica normally lags 200 ms behind, and up to 3 s during write bursts. The leader's disk fails and the replica is promoted.</p>
+    <ol class="w-steps">
+      <li><strong>Normal lag:</strong> \( 5{,}000 \times 0.2 = 1{,}000 \) writes were acknowledged to clients and are not on the replica.</li>
+      <li><strong>During a burst:</strong> \( 5{,}000 \times 3 = 15{,}000 \) writes lost.</li>
+      <li><strong>What the loss looks like:</strong> customers got order confirmations for orders that no longer exist; anything downstream that already consumed those writes (emails sent, events published from the old leader) now disagrees with the database.</li>
+      <li><strong>With one semi-synchronous replica:</strong> every acknowledged write is on at least two machines, so the loss of the leader alone loses nothing, at the cost of a replica round trip (about 1 ms in the same region) on every commit.</li>
+    </ol>
+    <div class="answer">Replication lag is not just a staleness metric for reads; with asynchronous replication it is exactly the window of acknowledged data that a failover destroys. Decide explicitly which data may be lost and configure synchronous acknowledgement for the rest.</div>
+  </div></div>
+
+  <h3 id="replication-logs">What is shipped, and adding followers</h3>
+  <p>The replication log can take three forms. <strong>Statement-based</strong> replication sends the SQL statements, which breaks on anything non-deterministic (<code>NOW()</code>, <code>RAND()</code>, auto-increment under concurrency). <strong>Physical log shipping</strong> sends the storage engine's write-ahead log (PostgreSQL streaming replication): exact, but tied to the byte layout, so leader and followers must run the same major version. <strong>Logical (row-based)</strong> replication sends "row with key k now has these values" (MySQL's row-based binlog, PostgreSQL logical decoding): independent of storage layout, and readable by other systems, which is exactly what change data capture tools such as Debezium consume (E7). To add a follower without stopping writes, take a consistent snapshot tied to a position in the log, copy it, then replay the log from that position until the follower has caught up.</p>
+
+  <h3 id="failover">Failover and its hazards</h3>
+  <p>Failover has three steps: <em>detect</em> that the leader has failed (a timeout, with all the uncertainty of Chapter 1), <em>choose</em> a new leader (ideally the most up-to-date follower), and <em>reconfigure</em> clients and the other followers to use it, including the old leader if it comes back. Each step can go wrong:</p>
+  <ul>
+    <li><strong>Lost writes.</strong> With asynchronous replication the new leader lacks the old leader's last writes. When the old leader returns, its extra writes conflict with what the new leader has accepted since, and are usually discarded. In a 2012 GitHub incident, an out-of-date MySQL follower was promoted; it reissued auto-increment primary keys that the old leader had already used, and because those keys were also used in a Redis store, some private data was shown to the wrong users.</li>
+    <li><strong>Split brain.</strong> If the old leader was only slow or partitioned, not dead, two nodes may both believe they are leader and both accept writes. Without a mechanism to stop the old one (a fencing token, or "shoot the other node in the head", STONITH, by cutting its power or network), the data diverges.</li>
+    <li><strong>Wrong timeout.</strong> Too short, and a load spike or a garbage-collection pause triggers a failover, which adds load exactly when the system is struggling; too long, and the outage lasts longer (Chapter 1).</li>
+  </ul>
+  <p>Every hazard comes from the same root: deciding who is leader is itself a distributed decision, made with timeouts and partial information. Making that decision safely, so that there is never more than one leader whose writes count, is the consensus problem of the next section. Kafka, PostgreSQL with Patroni, and MongoDB all delegate the decision to a consensus system (or build one in) for exactly this reason.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS2.1</span>
+    <ol>
+      <li>PostgreSQL has three replicas and <code>synchronous_standby_names = 'ANY 1 (r1, r2, r3)'</code>. Which failures lose no acknowledged writes? What happens to commits if all three replicas are unreachable?</li>
+      <li>Why does physical WAL shipping make zero-downtime major-version upgrades hard, and how does logical replication help?</li>
+      <li>A team's failover script promotes the replica when the primary misses health checks for 10 s. The primary was in fact alive but cut off from the monitoring host only. Describe what happens next and how to prevent it.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Each commit waits for at least one replica, so every acknowledged write exists on the primary and at least one replica: losing the primary alone, or any replicas, loses nothing, provided the failover promotes a replica that has the latest writes (one of those that confirmed). With all replicas unreachable, commits block, waiting for a confirmation: PostgreSQL chooses consistency over availability (PC) for this configuration.</p>
+      <p><b>2.</b> The WAL describes changes to the on-disk page layout, which changes between major versions, so an old-version follower cannot replay a new-version leader's WAL, and vice versa. Logical replication ships row changes, which any version can apply: set up a new-version cluster as a logical subscriber, let it catch up, then switch clients over.</p>
+      <p><b>3.</b> Split brain: the replica is promoted and starts accepting writes, while the old primary, still reachable by some clients, keeps accepting writes too. The two diverge, and reconciling them is manual and lossy. Prevent it by having the leader decided by a consensus system that the old primary also consults (Patroni with etcd: a primary that cannot renew its leader key demotes itself), and by fencing: the old primary must be stopped, or its writes rejected, before or as the new one is promoted.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Replication">
+    <div class="q" data-answer="1">
+      <div class="q-text">With asynchronous replication, what is lost when the leader fails and a follower is promoted?</div>
+      <div class="q-opts"><button class="q-opt">Nothing; the follower catches up from the leader later</button><button class="q-opt">Writes that were acknowledged by the leader but not yet replicated: roughly the write rate times the replication lag</button><button class="q-opt">Only uncommitted transactions</button><button class="q-opt">The entire follower's data</button></div>
+      <div class="q-explain"><b>Lag is the window of loss.</b> The old leader may never come back to hand them over.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What is split brain?</div>
+      <div class="q-opts"><button class="q-opt">A replica that serves stale reads</button><button class="q-opt">A network partition</button><button class="q-opt">A leader with two disks</button><button class="q-opt">Two nodes that both believe they are leader and both accept writes</button></div>
+      <div class="q-explain"><b>Two leaders, two diverging histories.</b> Consensus and fencing exist to prevent it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which replication log format do change data capture tools like Debezium consume?</div>
+      <div class="q-opts"><button class="q-opt">Logical (row-based) logs, such as PostgreSQL logical decoding or MySQL's row-based binlog</button><button class="q-opt">Statement-based logs</button><button class="q-opt">Physical page-level WAL</button><button class="q-opt">Application logs</button></div>
+      <div class="q-explain"><b>Row changes are independent of storage layout</b>, so other systems can read them.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="consensus">
+  <div class="section-head">
+    <span class="section-num">DS2.2</span>
+    <div><h2>The Consensus Problem</h2><p>Getting several nodes to agree on one value, despite crashes and delays, and why a majority is the key.</p></div>
+  </div>
+
+  <p class="lead-p">Many problems that look different are the same problem in disguise: electing exactly one leader, deciding whether a distributed transaction commits, granting a lock to one client, assigning a unique username, and agreeing on the order of a sequence of operations. Each needs a group of nodes to <strong>agree on a value</strong> such that the decision is final and everybody learns the same answer, even if some nodes crash. That is consensus.</p>
+
+  <div class="defn"><span class="defn-term">Consensus</span>Each node may propose a value, and the nodes decide on one. <em>Agreement:</em> no two nodes decide differently. <em>Integrity:</em> no node decides twice. <em>Validity:</em> the decided value was proposed by some node. <em>Termination:</em> every node that does not crash eventually decides.</div>
+  <p>The first three are <strong>safety</strong> properties: violating them would be a correctness bug. Termination is a <strong>liveness</strong> property: the algorithm must eventually make progress. Consensus on a single value extends to a sequence: <strong>total order broadcast</strong> (also called atomic broadcast) delivers the same messages to every node in the same order, which is equivalent to running consensus for each position in a log. A replicated log is therefore the general tool: put any deterministic state machine (a key-value store, a lock table, cluster metadata) behind it, apply the log in order on every node, and every node ends in the same state. This is <strong>state machine replication</strong>, and it is what etcd, ZooKeeper and Kafka's KRaft controllers do.</p>
+
+  <h3 id="flp">FLP: why it is hard</h3>
+  <p>Fischer, Lynch and Paterson proved in 1985 that in the asynchronous model (Chapter 1: no bounds on delays), no deterministic algorithm can guarantee consensus if even one node may crash. The reason is the one you met in Section DS1.1: a slow node and a crashed node are indistinguishable, so an algorithm can always be kept undecided by delaying the right message. The result does not say consensus is impossible in practice. It says an algorithm must give something up, and practical algorithms give up guaranteed termination: they are always safe, and they terminate whenever the network behaves well for long enough (partial synchrony, Dwork, Lynch and Stockmeyer, 1988), using timeouts and randomization to get there.</p>
+
+  <h3 id="majorities">Majority quorums</h3>
+  <p>Consensus algorithms make decisions by majority: a value is chosen once a majority of nodes has accepted it. Any two majorities of the same group share at least one node, so a later decision always meets a node that knows about the earlier one; that overlap is what prevents two conflicting decisions.</p>
+  <div class="eq"><span class="eq-label">Fault tolerance of majority quorums</span>
+    $$\text{quorum} = \left\lfloor \frac{n}{2} \right\rfloor + 1 \qquad f_{\max} = n - \text{quorum} = \left\lfloor \frac{n - 1}{2} \right\rfloor \qquad n = 2f + 1 \text{ to tolerate } f \text{ crashes}$$
+    <dl class="eq-legend">
+      <dt>\( n \)</dt><dd>number of voting members in the group</dd>
+      <dt>\( f \)</dt><dd>number of simultaneous crashes (or unreachable members) the group survives while still making decisions</dd>
+    </dl>
+    <p class="eq-plain">3 nodes tolerate 1 failure, 5 tolerate 2, 7 tolerate 3. An even number adds cost and no tolerance: 4 nodes need a quorum of 3 and tolerate only 1 failure, like 3. Larger groups also make every decision slower (more replies to wait for), so consensus groups are kept small, usually 3 or 5 members.</p>
+  </div>
+
+  <h3 id="algorithms">The algorithms in production</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Algorithm</th><th>Origin</th><th>Where you meet it</th></tr></thead>
+    <tbody>
+      <tr><td>Paxos and Multi-Paxos</td><td>Lamport, "The Part-Time Parliament" (1998); "Paxos Made Simple" (2001)</td><td>Google Chubby and Spanner; Cassandra's lightweight transactions use single-decree Paxos</td></tr>
+      <tr><td>ZAB (ZooKeeper Atomic Broadcast)</td><td>Junqueira, Reed and Serafini (2011)</td><td>ZooKeeper, and so Kafka before 4.0, HBase and older Hadoop</td></tr>
+      <tr><td>Raft</td><td>Ongaro and Ousterhout (2014), designed to be understandable</td><td>etcd (Kubernetes' store), Consul, CockroachDB, TiKV, and Kafka's KRaft controller quorum (a Raft variant)</td></tr>
+    </tbody>
+  </table></div>
+  <p>Paxos, ZAB and Raft are closely related: all elect a leader per numbered period (ballot, epoch or term), all commit through majorities, and all refuse stale leaders by their numbers. Raft is presented in detail next because its specification is complete and readable. Note the scaling pattern: one Raft group's throughput is limited by its leader, so systems that need more throughput shard their data into many small groups (CockroachDB and TiKV run one Raft group per range of keys), exactly as Kafka shards a topic into partitions, each with its own leader.</p>
+  <p>Two-phase commit, used for distributed transactions, is often mistaken for consensus. It is not: if the coordinator crashes after participants have voted "yes", they must wait, holding locks, until it recovers, because they cannot decide alone. Consensus algorithms do not block on any single node.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS2.2</span>
+    <ol>
+      <li>A Kubernetes cluster runs etcd on 3 nodes, spread across 3 zones. How many zones can fail before the control plane stops accepting changes? Would 4 etcd nodes in 3 zones be better?</li>
+      <li>Explain, using majority intersection, why two Raft leaders can never be elected in the same term.</li>
+      <li>Why can't you build a reliable leader election from "the node with the lowest id among those I can reach is leader"?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> One: with one zone down, 2 of 3 members remain, a majority. With two zones down, only 1 remains, and etcd refuses writes (existing workloads keep running, but nothing can be changed). Four nodes in three zones means one zone holds two members; losing that zone leaves 2 of 4, not a majority, so the cluster is <em>less</em> resilient to that zone's failure than with 3. Use 3 or 5, spread evenly.</p>
+      <p><b>2.</b> A candidate becomes leader only with votes from a majority, and each node votes at most once per term. Two candidates in the same term would each need a majority; any two majorities share a node, which would have had to vote twice in that term. Contradiction.</p>
+      <p><b>3.</b> During a partition, each side computes its own "lowest reachable id" and both sides get a leader: split brain. The rule has no way to know what nodes it cannot reach have decided; majorities ensure that at most one side can decide anything.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Consensus">
+    <div class="q" data-answer="2">
+      <div class="q-text">How many crashed members can a 5-member consensus group tolerate while still making decisions?</div>
+      <div class="q-opts"><button class="q-opt">1</button><button class="q-opt">4</button><button class="q-opt">2</button><button class="q-opt">3</button></div>
+      <div class="q-explain"><b>Quorum 3 of 5</b>, so 2 may be down.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does the FLP result imply for practical consensus algorithms?</div>
+      <div class="q-opts"><button class="q-opt">They cannot guarantee termination in a fully asynchronous network, so they stay safe always and make progress when timing is good enough</button><button class="q-opt">Consensus is impossible in practice</button><button class="q-opt">They must assume no crashes</button><button class="q-opt">They require synchronized clocks</button></div>
+      <div class="q-explain"><b>Safety always, liveness under partial synchrony.</b></div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What is state machine replication?</div>
+      <div class="q-opts"><button class="q-opt">Copying a database's files every night</button><button class="q-opt">Running the same service in several regions</button><button class="q-opt">Replicating Kubernetes manifests</button><button class="q-opt">Agreeing on a log of commands with consensus, then applying it in order on every node, so that all reach the same state</button></div>
+      <div class="q-explain"><b>A replicated log plus a deterministic state machine</b>: etcd, ZooKeeper, KRaft.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="raft">
+  <div class="section-head">
+    <span class="section-num">DS2.3</span>
+    <div><h2>Raft in Detail</h2><p>Terms, elections, log replication and the rule that decides when an entry is safe.</p></div>
+  </div>
+
+  <p class="lead-p">Raft decomposes consensus into three parts: electing a leader, replicating the leader's log, and the safety rules that make sure a newly elected leader never undoes a committed decision. Every server is in one of three roles, <strong>follower</strong>, <strong>candidate</strong> or <strong>leader</strong>, and time is divided into numbered <strong>terms</strong>, each beginning with an election. Terms act as a logical clock (Chapter 1): every message carries its sender's term, a server that sees a higher term adopts it and becomes a follower, and messages from lower terms are rejected. That single rule is what makes a stale leader harmless.</p>
+
+  <h3 id="raft-election">Leader election</h3>
+  <p>A leader sends periodic heartbeats (empty AppendEntries messages) to every follower. A follower that hears nothing for its <strong>election timeout</strong> assumes the leader is gone and starts an election:</p>
+  <ol>
+    <li>It increments its term, becomes a candidate, votes for itself, and sends RequestVote to every other server.</li>
+    <li>A server grants its vote if it has not voted in this term yet and the candidate's log is at least as up to date as its own (compare the term of the last entry, then the log length). This <strong>election restriction</strong> is what keeps committed entries safe, below.</li>
+    <li>A candidate that collects votes from a majority becomes leader and immediately sends heartbeats. If it receives a heartbeat from a leader with a term at least as high as its own, it steps down. If nobody wins (the votes split), candidates time out and start a new election in the next term.</li>
+  </ol>
+  <p>Split votes are avoided by drawing each election timeout at random (the Raft paper suggests 150–300 ms), so that usually one server times out first, wins, and silences the others with heartbeats before their timers fire.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🗳️</span><h4>Election Timing Lab: randomized timeouts versus split votes</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-election"></div>
+  </div>
+  <p id="election-notes">With the defaults (5 servers, timeouts of 150 ms plus up to 150 ms of randomness, 5 ms message delays), the median time without a leader after a crash is 167 ms, the 99th percentile 372 ms, and only 3.2% of crashes need a second election round; the worst of 2,000 crashes took 538 ms. Set the range to 0: every follower fires at almost the same moment, all become candidates, and the elections never resolve in this model (98.0% of crashes need more than one round, and the median exceeds the simulation's 10 s cap). Even 5 ms of randomness helps, but not enough: the median is 744 ms and the 99th percentile 4.24 s. At 25 ms the 99th percentile falls to 624 ms, and at 50 ms to 471 ms. The randomness must be large compared with the message delay: with 150 ms of randomness and 60 ms delays, 53.3% of crashes need several rounds and the 99th percentile is 1.57 s; widening the range to 300 ms brings the 99th percentile back to 1.12 s. This is Raft's timing requirement, broadcast time ≪ election timeout ≪ mean time between failures, made visible.</p>
+
+  <h3 id="raft-log">Log replication and commitment</h3>
+  <p>Clients send commands to the leader, which appends each one to its log as an <strong>entry</strong> holding the command and the current term, then sends it to the followers in AppendEntries messages. Each AppendEntries also carries the index and term of the entry just before the new ones. A follower accepts only if its own log has an entry at that index with that term; otherwise it rejects, the leader steps back, and retries with earlier entries until the logs match, after which the follower deletes any conflicting entries and appends the leader's. This consistency check gives the <strong>Log Matching Property</strong>: if two logs have an entry with the same index and term, the logs are identical up to that entry.</p>
+  <figure class="diagram" role="img" aria-label="Five Raft logs. The leader S1 in term 3 has entries 1 to 5 with terms 1, 1, 2, 3, 3. S2 and S3 have entries up to 4. S4 has entries up to 3. S5 has entries 1 and 2. The commit index is 4, because entry 4 is stored on S1, S2 and S3, a majority"><svg viewBox="0 0 640 250"><defs><marker id="ah-ds2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="150" y="20" class="d-s d-c">1</text><text x="210" y="20" class="d-s d-c">2</text><text x="270" y="20" class="d-s d-c">3</text><text x="330" y="20" class="d-s d-c">4</text><text x="390" y="20" class="d-s d-c">5</text><text x="40" y="20" class="d-s">log index</text>
+    <text x="40" y="47" class="d-t">S1 leader</text><rect x="126" y="30" width="48" height="26" rx="4" class="d-ok"/><text x="150" y="48" class="d-t d-c">1</text><rect x="186" y="30" width="48" height="26" rx="4" class="d-ok"/><text x="210" y="48" class="d-t d-c">1</text><rect x="246" y="30" width="48" height="26" rx="4" class="d-ok"/><text x="270" y="48" class="d-t d-c">2</text><rect x="306" y="30" width="48" height="26" rx="4" class="d-ok"/><text x="330" y="48" class="d-t d-c">3</text><rect x="366" y="30" width="48" height="26" rx="4" class="d-box"/><text x="390" y="48" class="d-t d-c">3</text>
+    <text x="40" y="83" class="d-t">S2</text><rect x="126" y="66" width="48" height="26" rx="4" class="d-ok"/><text x="150" y="84" class="d-t d-c">1</text><rect x="186" y="66" width="48" height="26" rx="4" class="d-ok"/><text x="210" y="84" class="d-t d-c">1</text><rect x="246" y="66" width="48" height="26" rx="4" class="d-ok"/><text x="270" y="84" class="d-t d-c">2</text><rect x="306" y="66" width="48" height="26" rx="4" class="d-ok"/><text x="330" y="84" class="d-t d-c">3</text>
+    <text x="40" y="119" class="d-t">S3</text><rect x="126" y="102" width="48" height="26" rx="4" class="d-ok"/><text x="150" y="120" class="d-t d-c">1</text><rect x="186" y="102" width="48" height="26" rx="4" class="d-ok"/><text x="210" y="120" class="d-t d-c">1</text><rect x="246" y="102" width="48" height="26" rx="4" class="d-ok"/><text x="270" y="120" class="d-t d-c">2</text><rect x="306" y="102" width="48" height="26" rx="4" class="d-ok"/><text x="330" y="120" class="d-t d-c">3</text>
+    <text x="40" y="155" class="d-t">S4</text><rect x="126" y="138" width="48" height="26" rx="4" class="d-ok"/><text x="150" y="156" class="d-t d-c">1</text><rect x="186" y="138" width="48" height="26" rx="4" class="d-ok"/><text x="210" y="156" class="d-t d-c">1</text><rect x="246" y="138" width="48" height="26" rx="4" class="d-ok"/><text x="270" y="156" class="d-t d-c">2</text>
+    <text x="40" y="191" class="d-t">S5</text><rect x="126" y="174" width="48" height="26" rx="4" class="d-ok"/><text x="150" y="192" class="d-t d-c">1</text><rect x="186" y="174" width="48" height="26" rx="4" class="d-ok"/><text x="210" y="192" class="d-t d-c">1</text>
+    <path d="M360,214 V26" class="d-arrow"/><text x="360" y="232" class="d-l" text-anchor="middle">commit index = 4</text>
+    <text x="440" y="70" class="d-l">entry 4 (term 3) is on</text><text x="440" y="88" class="d-l">S1, S2, S3: a majority,</text><text x="440" y="106" class="d-l">so it is committed</text>
+    <text x="440" y="140" class="d-l">entry 5 is only on S1:</text><text x="440" y="158" class="d-l">not yet committed</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS2.1 · Raft logs. Each cell is an entry, labelled with the term in which a leader created it. Green cells are committed; the grey one is not yet. The leader keeps sending AppendEntries to S4 and S5 until their logs match its own.</p>
+  <p>An entry is <strong>committed</strong> once the leader that created it has stored it on a majority of servers; the leader then applies it to its state machine, answers the client, and tells followers the new commit index in later messages so that they apply it too. One subtlety, from Figure 8 of the Raft paper: a leader counts replicas only for entries from its <em>own</em> term. An entry from an earlier term, even if stored on a majority, could still be overwritten by a future leader in a particular sequence of crashes; it becomes committed indirectly when an entry of the current term after it is committed. That is why a new Raft leader (in etcd and in the lab above) immediately appends a no-op entry of its own term: committing it commits everything before it.</p>
+
+  <h3 id="raft-safety">Why committed entries survive</h3>
+  <p>Raft guarantees <strong>Election Safety</strong> (at most one leader per term), <strong>Leader Append-Only</strong> (a leader never overwrites its own log), <strong>Log Matching</strong> (above), <strong>Leader Completeness</strong> (a committed entry is present in the logs of all later leaders) and <strong>State Machine Safety</strong> (no two servers apply different commands at the same index). Leader Completeness follows from two majorities meeting: a committed entry is on a majority; a new leader needs votes from a majority; at least one voter has the entry and, by the election restriction, refuses to vote for any candidate whose log is less up to date. So only servers that have every committed entry can win.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🪵</span><h4>Raft Cluster Lab: elections, replication, crashes and partitions</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-raft"></div>
+  </div>
+  <p id="raft-notes">A typical session (the timing varies from run to run): the five servers start as followers in term 0, and within a few hundred simulated milliseconds one times out and wins; its first entry is a no-op, shown as ·1. Send two client writes: they appear outlined on the leader, then fill in on every log once a majority has stored them. Crash the leader: within a few hundred milliseconds another server wins the next term, appends its own no-op and commits it, while the crashed server's log stays frozen in grey. Restart it and it catches up from the new leader. Now partition the leader with one follower: the other three elect a new leader in a higher term and keep committing, while the old leader, still believing it leads, appends client writes that never fill in, because it can no longer reach a majority (the readout lists it as stale). Heal the partition: the stale leader sees the higher term, steps down, and its uncommitted entries, and the copy it gave its follower, are replaced by the majority's log. In one recorded run, the old leader's entry 6 of term 2 was overwritten by the new leader's entries of term 3, and every server ended with the same seven entries, all committed.</p>
+
+  <h3 id="raft-practice">Raft in practice</h3>
+  <ul>
+    <li><strong>Reads.</strong> A leader cannot simply answer reads from its state: it might have been deposed without knowing it. Linearizable reads either go through the log, or use <em>ReadIndex</em>: the leader records its commit index, confirms it is still leader with a round of heartbeats to a majority, then answers once that index is applied. etcd's default linearizable reads use ReadIndex; its optional "serializable" reads answer locally and may be stale. Some systems (TiKV, CockroachDB) use leader <em>leases</em> instead, skipping the round trip by assuming bounded clock drift: faster, but correct only if that assumption holds.</li>
+    <li><strong>Snapshots.</strong> Logs cannot grow forever: each server periodically snapshots its state machine and discards the log before that point; a follower that falls too far behind is sent the snapshot.</li>
+    <li><strong>Membership changes.</strong> Adding or removing servers must not create two disjoint majorities during the transition; Raft adds or removes one server at a time (or uses joint consensus for larger changes).</li>
+    <li><strong>KRaft.</strong> Since Kafka 4.0 (2025), ZooKeeper is gone: a quorum of controller nodes stores all cluster metadata (topics, partitions, leaders, ISRs, configurations) in a Raft-replicated log, the <code>__cluster_metadata</code> topic, and brokers follow that log. Electing partition leaders is then a metadata write, decided once by the active controller. Chapter 3 looks at the consequences.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">Tracing a crash by hand</div><div class="w-body">
+    <p>Five servers. S1 is leader in term 2 and appends entry 4 (term 2). It sends it to S2, then crashes before reaching anyone else. Logs: S1 and S2 have 4 entries, S3, S4 and S5 have 3.</p>
+    <ol class="w-steps">
+      <li><strong>Was entry 4 committed?</strong> It is on 2 of 5 servers, not a majority. No client was told it succeeded.</li>
+      <li><strong>Who can win term 3?</strong> S3, S4 or S5 can collect votes from each other (equal logs) and from nobody else needed: 3 votes is a majority. S2 can also win (its log is more up to date, so everyone votes for it). Suppose S3 wins.</li>
+      <li><strong>S3 replicates its log.</strong> Its AppendEntries to S2 says "previous entry is index 3, term 2" and carries S3's new entries from index 4 onwards. S2's entry 4 (term 2) conflicts with S3's entry 4 (term 3): S2 deletes it and takes S3's. The write is gone everywhere.</li>
+      <li><strong>Now change one fact:</strong> S1 reached S2 <em>and</em> S3 before crashing. Entry 4 is on 3 of 5 servers. S4 and S5 cannot win: each needs a vote from S2 or S3, whose logs (last term 2, length 4) are more up to date than theirs. Only S2 or S3 can win, and both have entry 4.</li>
+    </ol>
+    <div class="answer">The election restriction is what turns "stored on a majority" into "will survive any future election". Uncommitted entries may be lost, which is fine because no client was told they succeeded; a client that timed out must retry (with an idempotency key, so a write that did survive is not applied twice).</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS2.3</span>
+    <ol>
+      <li>Why must a server persist its current term and its vote to disk before answering a RequestVote? Describe what could go wrong if it kept them only in memory.</li>
+      <li>In the Raft Cluster Lab, partition the leader with one follower and send a client write. Why does the leader's own copy of the entry never become committed, even though the leader believes it is still leader?</li>
+      <li>A Raft cluster's leader is in Frankfurt, with followers in Frankfurt, Paris and two in Virginia. Writes take about 10 ms. The Paris follower fails. What happens to write latency, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A server could vote for candidate A in term 5, crash, restart having forgotten, and vote for candidate B in term 5. Two candidates could then each assemble a majority in the same term, two leaders, breaking Election Safety. Persisting the term and vote (and the log) before replying is part of the crash-recovery model: what is on disk survives.</p>
+      <p><b>2.</b> Committing needs the entry on a majority (3 of 5), and the old leader can reach only itself and one follower. Its AppendEntries never gather enough acknowledgements, so its commit index never advances. Meanwhile the majority side has elected a leader in a higher term; once the partition heals, the old leader sees that term, steps down, and its entry is overwritten.</p>
+      <p><b>3.</b> A commit needs 3 of 5: the leader plus two followers. Before the failure, the two fastest were in Frankfurt and Paris (a few milliseconds). Afterwards, the second-fastest follower is in Virginia, about 90 ms away round trip, so every write now takes about 100 ms. Placement of members decides latency: with the majority in nearby regions, the cluster survives a region failure but writes slow down when a nearby member is lost.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Raft">
+    <div class="q" data-answer="1">
+      <div class="q-text">When is an entry from the leader's current term committed in Raft?</div>
+      <div class="q-opts"><button class="q-opt">When the leader appends it to its own log</button><button class="q-opt">When it is stored on a majority of servers</button><button class="q-opt">When every server has stored it</button><button class="q-opt">When the client acknowledges it</button></div>
+      <div class="q-explain"><b>Majority storage, by the leader of the entry's own term.</b> Earlier terms' entries commit indirectly.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why does a server refuse to vote for a candidate whose log is less up to date than its own?</div>
+      <div class="q-opts"><button class="q-opt">To speed up elections</button><button class="q-opt">To balance load between servers</button><button class="q-opt">To prevent split votes</button><button class="q-opt">So that only a candidate holding every committed entry can win, preserving committed entries across leaders</button></div>
+      <div class="q-explain"><b>The election restriction gives Leader Completeness.</b></div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why are election timeouts randomized?</div>
+      <div class="q-opts"><button class="q-opt">So that usually one follower times out first and wins before the others become candidates, avoiding repeated split votes</button><button class="q-opt">To make elections unpredictable to attackers</button><button class="q-opt">To spread network load</button><button class="q-opt">Because clocks are not synchronized</button></div>
+      <div class="q-explain"><b>Without randomness, elections can split indefinitely</b>, as the timing lab shows.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="fencing">
+  <div class="section-head">
+    <span class="section-num">DS2.4</span>
+    <div><h2>Leases, Locks and Fencing</h2><p>Why holding a lock is not enough, and the token that makes it safe.</p></div>
+  </div>
+
+  <p class="lead-p">Consensus guarantees that the lock service itself never grants the same lock to two clients at once. It cannot guarantee that a client <em>knows</em> when its lock has ended. A process that pauses (Chapter 1) after acquiring a lock wakes up still believing it holds it, possibly long after the lock service has given it to someone else. Any resource it then touches sees two holders. This section explains the problem and the standard fix.</p>
+
+  <h3 id="leases">Leases</h3>
+  <p>A lock in a distributed system must expire, or a crashed holder would block everyone forever. A <strong>lease</strong> is a lock with a time limit: the holder must renew it before it expires, and the service may grant it to someone else afterwards. etcd attaches keys to leases with a time-to-live; ZooKeeper uses ephemeral nodes tied to a session timeout; Kubernetes leader election uses <code>Lease</code> objects that the holder renews. The holder is supposed to stop working when its lease runs out, but "runs out" is judged by a clock on a machine that may have been paused, and a pause can begin right after the holder checked that its lease was still valid:</p>
+  <pre data-lang="java" data-title="the unsafe pattern"><code>if (lease.isValid()) {          // checked at t = 9.9 s of a 10 s lease
+    // a 15 s garbage-collection pause happens here
+    storage.write(data);        // runs at t = 24.9 s: another client holds the lease now
+}</code></pre>
+  <p>Martin Kleppmann described exactly this bug in HBase, where a client's lease expired during a pause and its later write corrupted a file. No amount of checking on the client fixes it, because the pause can always fall between the check and the use.</p>
+
+  <h3 id="tokens">Fencing tokens</h3>
+  <p>The fix moves the check to the resource. Each time the lock service grants the lock, it returns a <strong>fencing token</strong>, a number that increases with every grant. The client sends the token with every write, and the storage remembers the highest token it has seen and rejects any request with a lower one. A paused client's late write carries an old token and is refused.</p>
+  <figure class="diagram" role="img" aria-label="Client 1 acquires the lease with token 33, then pauses. Its lease expires. Client 2 acquires the lease with token 34 and writes to storage, which records 34. Client 1 resumes and writes with token 33; the storage rejects it because 33 is less than 34"><svg viewBox="0 0 640 256"><defs><marker id="ah-ds2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="90" y="22" class="d-t d-c">client 1</text><text x="320" y="22" class="d-t d-c">lock service</text><text x="560" y="22" class="d-t d-c">storage</text>
+    <path d="M90,32 V228" class="d-arrow"/><path d="M320,32 V228" class="d-arrow"/><path d="M560,32 V228" class="d-arrow"/>
+    <path d="M90,50 L318,62" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="200" y="48" class="d-s d-c">acquire</text>
+    <path d="M320,70 L92,82" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="200" y="92" class="d-s d-c">ok, token 33</text>
+    <rect x="80" y="98" width="20" height="98" rx="4" class="d-bad"/><text x="108" y="150" class="d-s">paused</text>
+    <text x="330" y="118" class="d-s">lease expires</text>
+    <path d="M440,130 L322,140" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="450" y="128" class="d-s">client 2: acquire</text>
+    <path d="M322,150 L440,160" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="450" y="166" class="d-s">ok, token 34</text>
+    <path d="M444,176 L558,184" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="500" y="200" class="d-s d-c">write, token 34 ✓</text>
+    <path d="M100,212 L558,226" class="d-arrow" marker-end="url(#ah-ds2b)"/><text x="330" y="246" class="d-s d-c">client 1 resumes: write, token 33 → rejected (33 &lt; 34)</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS2.2 · Fencing. The lock service cannot stop a paused client, but the storage can refuse it, because tokens only increase.</p>
+  <p>The code reproduces the figure, first with a storage that ignores tokens (the paused client silently overwrites the newer value) and then with one that checks them. Both languages print the same lines.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="fencing.py — leases with fencing tokens (Python 3.9+)"><code>"""Leases with fencing tokens: a paused client's stale write is rejected by the storage."""
+
+LEASE_S = 10
+
+
+class LockService:
+    """Grants a lease to one client at a time; every grant carries a larger token."""
+
+    def __init__(self, first_token):
+        self.token, self.holder, self.expires = first_token - 1, None, 0.0
+
+    def acquire(self, client, now):
+        if self.holder is not None and now &lt; self.expires:
+            return None                                   # still held by someone else
+        self.token += 1
+        self.holder, self.expires = client, now + LEASE_S
+        return self.token
+
+
+class Storage:
+    def __init__(self, fenced):
+        self.fenced, self.max_token, self.value = fenced, 0, None
+
+    def write(self, token, value):
+        if self.fenced and token &lt; self.max_token:
+            return f"REJECTED (token {token} &lt; {self.max_token})"
+        self.max_token = max(self.max_token, token)
+        self.value = value
+        return "ok"
+
+
+for fenced in (False, True):
+    print("storage checks tokens:" if fenced else "storage ignores tokens:")
+    locks, store = LockService(first_token=33), Storage(fenced)
+    t1 = locks.acquire("client-1", now=0.0)
+    print(f"  t= 0.0  client-1 acquires lease, token {t1}; then a 15 s GC pause starts")
+    print(f"  t=10.0  client-1's lease expires (it does not know: it is paused)")
+    t2 = locks.acquire("client-2", now=12.0)
+    print(f"  t=12.0  client-2 acquires lease, token {t2}")
+    print(f"  t=13.0  client-2 writes 'B' with token {t2}: {store.write(t2, 'B')}")
+    print(f"  t=15.0  client-1 resumes and writes 'A' with token {t1}: {store.write(t1, 'A')}")
+    print(f"  final value: {store.value!r}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>storage ignores tokens:
+  t= 0.0  client-1 acquires lease, token 33; then a 15 s GC pause starts
+  t=10.0  client-1's lease expires (it does not know: it is paused)
+  t=12.0  client-2 acquires lease, token 34
+  t=13.0  client-2 writes 'B' with token 34: ok
+  t=15.0  client-1 resumes and writes 'A' with token 33: ok
+  final value: 'A'
+storage checks tokens:
+  t= 0.0  client-1 acquires lease, token 33; then a 15 s GC pause starts
+  t=10.0  client-1's lease expires (it does not know: it is paused)
+  t=12.0  client-2 acquires lease, token 34
+  t=13.0  client-2 writes 'B' with token 34: ok
+  t=15.0  client-1 resumes and writes 'A' with token 33: REJECTED (token 33 &lt; 34)
+  final value: 'B'</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Fencing.java — leases with fencing tokens (Java 17)"><code>/** Leases with fencing tokens: a paused client's stale write is rejected by the storage. */
+public class Fencing {
+    static final double LEASE_S = 10;
+
+    /** Grants a lease to one client at a time; every grant carries a larger token. */
+    static final class LockService {
+        private long token;
+        private String holder;
+        private double expires;
+
+        LockService(long firstToken) { this.token = firstToken - 1; }
+
+        synchronized Long acquire(String client, double now) {
+            if (holder != null &amp;&amp; now &lt; expires) return null;     // still held by someone else
+            token++;
+            holder = client;
+            expires = now + LEASE_S;
+            return token;
+        }
+    }
+
+    static final class Storage {
+        private final boolean fenced;
+        private long maxToken = 0;
+        private String value;
+
+        Storage(boolean fenced) { this.fenced = fenced; }
+
+        synchronized String write(long token, String v) {
+            if (fenced &amp;&amp; token &lt; maxToken) return "REJECTED (token " + token + " &lt; " + maxToken + ")";
+            maxToken = Math.max(maxToken, token);
+            value = v;
+            return "ok";
+        }
+    }
+
+    public static void main(String[] args) {
+        for (boolean fenced : new boolean[] {false, true}) {
+            System.out.println(fenced ? "storage checks tokens:" : "storage ignores tokens:");
+            LockService locks = new LockService(33);
+            Storage store = new Storage(fenced);
+            long t1 = locks.acquire("client-1", 0.0);
+            System.out.println("  t= 0.0  client-1 acquires lease, token " + t1 + "; then a 15 s GC pause starts");
+            System.out.println("  t=10.0  client-1's lease expires (it does not know: it is paused)");
+            long t2 = locks.acquire("client-2", 12.0);
+            System.out.println("  t=12.0  client-2 acquires lease, token " + t2);
+            System.out.println("  t=13.0  client-2 writes 'B' with token " + t2 + ": " + store.write(t2, "B"));
+            System.out.println("  t=15.0  client-1 resumes and writes 'A' with token " + t1 + ": " + store.write(t1, "A"));
+            System.out.println("  final value: '" + store.value + "'");
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>storage ignores tokens:
+  t= 0.0  client-1 acquires lease, token 33; then a 15 s GC pause starts
+  t=10.0  client-1's lease expires (it does not know: it is paused)
+  t=12.0  client-2 acquires lease, token 34
+  t=13.0  client-2 writes 'B' with token 34: ok
+  t=15.0  client-1 resumes and writes 'A' with token 33: ok
+  final value: 'A'
+storage checks tokens:
+  t= 0.0  client-1 acquires lease, token 33; then a 15 s GC pause starts
+  t=10.0  client-1's lease expires (it does not know: it is paused)
+  t=12.0  client-2 acquires lease, token 34
+  t=13.0  client-2 writes 'B' with token 34: ok
+  t=15.0  client-1 resumes and writes 'A' with token 33: REJECTED (token 33 &lt; 34)
+  final value: 'B'</code></pre>
+    </div>
+  </div>
+  <p>In practice the token comes from the consensus store: etcd's revision number of the lock key, or ZooKeeper's transaction id (zxid) or node version, all of which increase monotonically. The resource must be able to check it: a database row with a <code>WHERE fence_token &lt;= ?</code> condition on updates, an object store's conditional writes, or a service that tracks the highest token per resource.</p>
+
+  <h3 id="epochs">Epochs: fencing everywhere in Kafka</h3>
+  <p>Once you know the pattern you see it throughout Kafka, under the name <em>epoch</em>:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Epoch</th><th>Fences</th><th>Effect</th></tr></thead>
+    <tbody>
+      <tr><td>Controller epoch (the KRaft term)</td><td>A deposed controller</td><td>Brokers ignore metadata changes from an older controller</td></tr>
+      <tr><td>Leader epoch, per partition</td><td>A deposed partition leader</td><td>Followers and producers reject an old leader; followers use leader epochs to truncate divergent log suffixes after failover (Chapter 3)</td></tr>
+      <tr><td>Producer epoch, per <code>transactional.id</code></td><td>A "zombie" producer instance that was replaced</td><td>The old instance's writes and commits are rejected with <code>ProducerFencedException</code> (Chapter 4)</td></tr>
+      <tr><td>Group generation (and member epoch)</td><td>A consumer that was removed from its group</td><td>Its offset commits are rejected after a rebalance, so it cannot overwrite the new owner's progress</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="redlock">Locks for efficiency, locks for correctness</h3>
+  <p>Kleppmann distinguishes two reasons to take a lock. A lock <strong>for efficiency</strong> avoids doing work twice (two instances sending the same daily report); if it occasionally fails, something is done twice, which is tolerable. ShedLock for Spring <code>@Scheduled</code> jobs and Redis-based locks are fine for this. A lock <strong>for correctness</strong> protects data from concurrent modification; if it fails, data is corrupted. That needs a lock service built on consensus (etcd, ZooKeeper) <em>and</em> fencing at the resource, or, better still, a resource that does not need the lock at all because its operations are conditional and idempotent. The 2016 debate over Redis's Redlock algorithm turned on this point: Redlock assumes bounded pauses and clock drift, so it cannot be safe for correctness under the system model of Chapter 1.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS2.4</span>
+    <ol>
+      <li>A Spring Boot service runs on 3 Kubernetes pods. A nightly <code>@Scheduled</code> job charges subscription renewals and must run exactly once. The team uses ShedLock with a JDBC lock table and <code>lockAtMostFor = 10m</code>. What can go wrong, and what would you change?</li>
+      <li>How would you implement the fencing check for a resource that is a PostgreSQL table of account balances?</li>
+      <li>A Kafka Streams application instance freezes for 2 minutes; its tasks are reassigned to another instance. When it resumes, it tries to commit its transaction. What stops it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> If a run takes longer than 10 minutes, or the pod pauses, the lock expires and another pod starts the job while the first is still charging: customers are charged twice. ShedLock is an efficiency lock. Make the operation itself safe: give each renewal an idempotency key (subscription id plus billing period) with a unique constraint, so a second attempt is rejected by the database regardless of locks; and, if the lock must remain, record a fencing token with each charge.</p>
+      <p><b>2.</b> Keep a <code>fence_token</code> column per account (or per resource). Each update is conditional: <code>UPDATE accounts SET balance = ?, fence_token = ? WHERE id = ? AND fence_token &lt;= ?</code>, binding the client's token; if no row is updated, the token was stale and the client must stop. The check and the write are atomic in one statement.</p>
+      <p><b>3.</b> With <code>exactly_once_v2</code>, each stream thread has one transactional producer, and the input offsets it commits inside each transaction carry the consumer group's generation. The rebalance that moved the tasks started a new generation, so the frozen instance's offset commit is rejected as coming from a stale generation; its transaction is aborted (Kafka Streams reports the tasks as migrated and rejoins the group), and consumers reading with <code>read_committed</code> never see its output. Under the older per-task scheme, the new owner's <code>initTransactions()</code> bumped the producer epoch of the task's <code>transactional.id</code>, and the zombie received <code>ProducerFencedException</code>. Either way, an epoch-like number fences it.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Fencing">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why can't a client make a lease safe by checking its validity before each write?</div>
+      <div class="q-opts"><button class="q-opt">Checking is too slow</button><button class="q-opt">The lock service may lie</button><button class="q-opt">The process can pause between the check and the write, so the lease may expire in between without the client knowing</button><button class="q-opt">Leases cannot be checked</button></div>
+      <div class="q-explain"><b>Check-then-act across a pause.</b> Only the resource can enforce the order.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What property must fencing tokens have?</div>
+      <div class="q-opts"><button class="q-opt">They increase monotonically with each grant, so the resource can reject requests carrying an older token</button><button class="q-opt">They are random and unguessable</button><button class="q-opt">They expire with the lease</button><button class="q-opt">They are signed by the client</button></div>
+      <div class="q-explain"><b>Order, not secrecy.</b> etcd revisions and ZooKeeper zxids qualify.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which Kafka mechanism is a fencing token for transactional producers?</div>
+      <div class="q-opts"><button class="q-opt">The offset</button><button class="q-opt">The producer epoch associated with a transactional.id</button><button class="q-opt">The partition number</button><button class="q-opt">The record timestamp</button></div>
+      <div class="q-explain"><b>A new instance bumps the epoch;</b> the zombie gets ProducerFencedException.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>How many failures can consensus groups of 3, 4, 5, 6 and 7 members tolerate? Which sizes would you never choose, and why?</li>
+      <li><span class="lvl e">warm-up</span>A MySQL primary handles 2,000 writes/s with an asynchronous replica lagging 500 ms on average. Estimate the writes lost in a failover. What changes with semi-synchronous replication to one replica?</li>
+      <li><span class="lvl m">core</span>Five Raft servers have these logs (term of each entry, by index): S1: 1 1 2 3 3; S2: 1 1 2 3; S3: 1 1 2; S4: 1 1 2 2 2 2; S5: 1 1. S1, the term-3 leader, has crashed. Which servers can win the election for term 4, and what happens to the entries at indexes 4 to 6?</li>
+      <li><span class="lvl m">core</span>Explain why a Raft leader must not mark an entry from an earlier term as committed just because it is now on a majority. Construct a sequence of crashes and elections in which doing so would lose a "committed" entry.</li>
+      <li><span class="lvl m">core</span>Three pods of a Spring Boot service use Kubernetes leader election (Lease objects, 15 s lease, renewed every 10 s) so that one pod consumes from an external queue and writes to a database. List the failure scenarios in which two pods act as leader at once, and how to make the writes safe anyway.</li>
+      <li><span class="lvl h">challenge</span>Design a distributed job scheduler for 10,000 jobs a minute on a pool of workers, where each job's side effects must happen once, despite worker crashes and pauses. Cover how jobs are assigned (leases), how a crashed worker's jobs are reclaimed, how fencing and idempotency prevent duplicate effects, and where consensus is needed.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> 3 → 1, 4 → 1, 5 → 2, 6 → 2, 7 → 3. Never 4 or 6: they tolerate no more failures than 3 or 5, need larger quorums (slower writes), and offer more machines to fail.</p>
+      <p><b>2.</b> About \( 2{,}000 \times 0.5 = 1{,}000 \) acknowledged writes, more during lag spikes. With semi-synchronous replication, each commit waits until one replica has received (and, with <code>AFTER_SYNC</code>, persisted) the write, so promoting that replica loses nothing; the cost is one round trip per commit, and MySQL falls back to asynchronous if the replica does not answer within a timeout, which reopens the window.</p>
+      <p><b>3.</b> Compare last term, then length. S2: (3, 4). S3: (2, 3). S4: (2, 6). S5: (1, 2). <em>S2</em> is at least as up to date as everyone, so it can get votes from S3, S4 and S5: it can win. <em>S4</em> is more up to date than S3 (same last term, longer) and S5, so it can get S3, S4, S5: 3 votes, a majority: it can win too, while S2 would refuse it. <em>S3</em> can get only S3 and S5; <em>S5</em> only itself. If S2 wins, its entry 4 (term 3) stays, and S4's entries 4–6 (term 2) are overwritten. If S4 wins, its term-2 entries at 4–6 are kept and S2's entry 4 (term 3) is overwritten. Either way, nothing committed is lost: entry 4 of term 3 was on only 2 servers (S1, S2), and S4's term-2 entries on only one, so neither had been committed.</p>
+      <p><b>4.</b> The Raft paper's Figure 8. S1 leads term 2 and replicates entry 2 (term 2) to S2 only, then crashes. S5 wins term 3 (votes from S3, S4, S5) and appends a different entry 2 (term 3) locally, then crashes. S1 restarts, wins term 4, and replicates its entry 2 (term 2) to S3: it is now on S1, S2, S3, a majority. If S1 now declared it committed and crashed, S5 could win term 5 (its last entry has term 3, more up to date than term 2, so S2, S3 and S4 vote for it) and overwrite entry 2 everywhere with its term-3 entry: a "committed" entry lost. Raft prevents this by committing only entries of the current term by counting; if S1 had replicated an entry of term 4 to a majority, S5 could no longer win, and the term-2 entry before it would be safely committed.</p>
+      <p><b>5.</b> (a) The leader pod pauses (garbage collection, CPU throttling) longer than the lease; another pod takes over while the first resumes believing it still leads. (b) The leader is partitioned from the API server but not from the queue and database: it cannot renew, but keeps working until its own timer says the lease is over, and clock rate differences make "over" fuzzy. (c) Pod termination: a pod that is stopping keeps processing during its grace period while a new leader starts. Make the writes safe: carry a fencing token (the Lease's resource version or a counter incremented on each acquisition) in every write, with a conditional update in the database; make each message's processing idempotent (deduplication by message id); and stop consuming as soon as a renewal fails, before the lease could have expired, with a safety margin.</p>
+      <p><b>6.</b> One design. A job table in a linearizable store (PostgreSQL primary, or etcd/FoundationDB for the scheduler metadata) holds each job's state, attempt number and lease expiry. Workers claim jobs with an atomic conditional update (<code>UPDATE jobs SET owner = ?, attempt = attempt + 1, lease_until = now() + 30 s WHERE id = ? AND (owner IS NULL OR lease_until &lt; now())</code>, or <code>SELECT … FOR UPDATE SKIP LOCKED</code>), and renew while working. The <code>attempt</code> number is the fencing token. A reaper (or the claim condition itself) reclaims jobs whose leases expired. Side effects carry the token and an idempotency key (job id): writes to our own databases are conditional on the token being current; calls to external services pass the job id as an idempotency key, so a retried attempt that repeats a call has no extra effect; completion is recorded with a conditional update that only the current attempt can make. Consensus is needed only for the job table (who owns what); everything else is made safe by tokens and idempotency, so worker pauses cause duplicate <em>attempts</em> but never duplicate <em>effects</em>. At 10,000 jobs/minute (about 170/s), one PostgreSQL primary is ample; shard by job id if it grows.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">In Search of an Understandable Consensus Algorithm (Extended Version)</span><span class="rl-meta">Ongaro &amp; Ousterhout · USENIX ATC, 2014</span><span class="rl-why">The Raft paper: readable, complete, with the safety argument and the timing experiments behind randomized timeouts.</span></li>
+    <li><span class="rl-title">Consensus: Bridging Theory and Practice</span><span class="rl-meta">Ongaro · PhD thesis, Stanford, 2014</span><span class="rl-why">Raft in full: membership changes, log compaction, client interaction and linearizable reads.</span></li>
+    <li><span class="rl-title">Impossibility of Distributed Consensus with One Faulty Process</span><span class="rl-meta">Fischer, Lynch &amp; Paterson · Journal of the ACM, 1985</span><span class="rl-why">The FLP result, and why practical algorithms trade guaranteed termination for safety.</span></li>
+    <li><span class="rl-title">Paxos Made Simple</span><span class="rl-meta">Lamport · ACM SIGACT News, 2001</span><span class="rl-why">The original consensus algorithm, explained by its author in a few pages.</span></li>
+    <li><span class="rl-title">Designing Data-Intensive Applications, chapters 5 and 9</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">Replication, failover hazards (including the GitHub incident) and consensus, with the links to total order broadcast.</span></li>
+    <li><span class="rl-title">How to do distributed locking</span><span class="rl-meta">Kleppmann · blog, 2016</span><span class="rl-why">Fencing tokens, efficiency versus correctness locks, and the critique of Redlock.</span></li>
+    <li><span class="rl-title">KIP-500: Replace ZooKeeper with a Self-Managed Metadata Quorum</span><span class="rl-meta">Apache Kafka, 2019–2025</span><span class="rl-why">Why Kafka moved its metadata into a Raft-based log, and how brokers follow it.</span></li>
+    <li><span class="rl-title">The Raft Consensus Algorithm (raft.github.io)</span><span class="rl-meta">Ongaro and contributors</span><span class="rl-why">An interactive visualization, talks, and a list of production implementations.</span></li>
+    <li><span class="rl-title">Jepsen analyses of etcd, ZooKeeper and Kafka</span><span class="rl-meta">Kingsbury · jepsen.io</span><span class="rl-why">What happens to real consensus systems under partitions and pauses, and which guarantees held.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Majorities decide, terms fence, tokens protect the resource.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Sync vs async replication">Async: fast, loses rate × lag on failover. Sync: no loss, blocked by slow followers. Semi-sync / quorum: in between.</div>
+    <div class="flash" data-front="Replication log formats">Statement (non-determinism breaks it), physical WAL (version-coupled), logical rows (CDC-friendly).</div>
+    <div class="flash" data-front="Failover hazards">Lost writes, reused ids, split brain, timeouts that fire under load.</div>
+    <div class="flash" data-front="Consensus properties">Agreement, integrity, validity (safety); termination (liveness).</div>
+    <div class="flash" data-front="State machine replication">Consensus on a log of commands + deterministic apply = identical state everywhere.</div>
+    <div class="flash" data-front="FLP">No deterministic consensus in an asynchronous system with one crash; practical algorithms are always safe, live under partial synchrony.</div>
+    <div class="flash" data-front="Majority quorum">n = 2f + 1 tolerates f. Even sizes add nothing. Any two majorities intersect.</div>
+    <div class="flash" data-front="Raft terms">A logical clock; higher term wins, lower-term messages are rejected; at most one leader per term.</div>
+    <div class="flash" data-front="Raft election">Timeout → candidate, term+1, RequestVote; one vote per term; candidate's log must be at least as up to date.</div>
+    <div class="flash" data-front="Randomized timeouts">Spread over a range ≫ message delay so one candidate usually wins first.</div>
+    <div class="flash" data-front="Raft commit rule">Committed when the current-term leader has it on a majority; earlier-term entries commit indirectly (no-op on election).</div>
+    <div class="flash" data-front="Log Matching">Same index and term ⇒ identical logs up to there, enforced by AppendEntries' consistency check.</div>
+    <div class="flash" data-front="ReadIndex">Linearizable read: record commit index, confirm leadership with a majority, answer once applied.</div>
+    <div class="flash" data-front="Fencing token">Monotonic number per lock grant; the resource rejects lower tokens. The only cure for paused lock holders.</div>
+    <div class="flash" data-front="Kafka epochs">Controller, leader, producer epochs and group generations: fencing tokens throughout Kafka.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Find out how your databases fail over (Patroni, RDS Multi-AZ, a script) and what replication mode they use; compute the data at risk at your write rate.</li>
+      <li>In the Raft Cluster Lab, reproduce the "stale leader" scenario and explain each server's log before and after healing.</li>
+      <li>Extend <code>Fencing.java</code> so the lock service is an etcd-style revision counter shared by several locks, and the storage tracks the highest token per resource.</li>
+      <li>List every lock in your systems and classify it as efficiency or correctness; for each correctness lock, find what fences a paused holder.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-ds-02.js"></script>
+</body>
+</html>

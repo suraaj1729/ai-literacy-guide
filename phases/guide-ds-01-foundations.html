@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Distributed Systems 1 · Failure, Time and Consistency — The One Guide</title>
+<meta name="description" content="The foundations of distributed systems: partial failure, network faults and process pauses, crash and Byzantine failure models, failure detection with timeouts and phi accrual, wall-clock and monotonic clocks, NTP skew and last-write-wins, Lamport clocks, vector clocks, hybrid logical clocks and TrueTime, CAP and PACELC, and consistency models from linearizability to eventual consistency.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="27">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Distributed Systems &amp; Kafka · Chapter 1 · The One Guide Library</span>
+      <h1>Failure, Time <span class="accent">and Consistency</span></h1>
+      <p class="lede">A distributed system is one in which, as Leslie Lamport put it, "the failure of a computer you didn't even know existed can render your own computer unusable". Everything in this guide, from consensus to Kafka's in-sync replicas and transactions, is an answer to three facts this chapter makes precise: <strong>parts fail independently and you cannot tell a slow node from a dead one</strong>, <strong>there is no shared clock</strong>, so "which happened first?" has no obvious answer, and <strong>replicas disagree</strong>, so you must decide which disagreements your application can tolerate. You already work with Kafka and Kubernetes; this chapter gives you the model behind the configuration options you set every day.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>System Design guide</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">DS1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Name the failure modes of networks and processes, and the system models (crash-stop, crash-recovery, Byzantine; synchronous, partially synchronous, asynchronous) that algorithms assume</li>
+      <li>Choose a failure-detection timeout from heartbeat statistics, and explain phi accrual detection</li>
+      <li>Explain why wall clocks cannot order events, use monotonic clocks for durations, and implement Lamport and vector clocks</li>
+      <li>State CAP precisely, avoid its common misreadings, and classify systems with PACELC</li>
+      <li>Define linearizability, sequential consistency, causal consistency and the session guarantees, and decide which one an operation needs</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="failure">
+  <div class="section-head">
+    <span class="section-num">DS1.1</span>
+    <div><h2>What Can Go Wrong</h2><p>Partial failure, unreliable networks, paused processes, and how to detect a crash you cannot see.</p></div>
+  </div>
+
+  <p class="lead-p">On a single machine, failures are mostly total: if the power goes, everything stops, and a program either completes an operation or crashes. A distributed system has <strong>partial failure</strong>: some nodes and links work while others do not, and a node that sends a request and gets no reply cannot know why. The request may have been lost, the remote node may have crashed before or after processing it, the reply may have been lost, or everything may simply be slow. All four look identical from the sender's side. Designing distributed systems is largely the art of building reliable behaviour on top of that uncertainty.</p>
+
+  <h3 id="network-faults">The network is unreliable</h3>
+  <p>The datacenter networks between your services are asynchronous packet networks: they promise nothing about whether, when or in what order a message arrives. The faults you must plan for:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fault</th><th>What happens</th><th>Typical cause</th><th>Consequence for design</th></tr></thead>
+    <tbody>
+      <tr><td>Loss</td><td>A message never arrives</td><td>Congestion, a failed link or switch, a full buffer</td><td>Retries, hence duplicates, hence idempotency (System Design, Chapter 4)</td></tr>
+      <tr><td>Delay</td><td>A message arrives, arbitrarily late</td><td>Queueing in switches, retransmission, a busy receiver</td><td>Timeouts can never be "correct", only well chosen</td></tr>
+      <tr><td>Duplication</td><td>A message arrives twice</td><td>Retries by the sender or a proxy</td><td>Deduplication by message id</td></tr>
+      <tr><td>Reordering</td><td>Later messages overtake earlier ones</td><td>Different paths, retries, several connections</td><td>Sequence numbers; ordering only where it is guaranteed (a TCP connection, a Kafka partition)</td></tr>
+      <tr><td>Partition</td><td>Groups of nodes cannot reach each other, while each group works</td><td>A misconfigured switch or firewall, a cut link between zones or regions</td><td>Each side must decide whether to keep serving: the CAP trade-off of Section DS1.3</td></tr>
+    </tbody>
+  </table></div>
+  <p>These are not theoretical. Bailis and Kingsbury's 2014 survey "The Network is Reliable" collected public reports of partitions in production: whole datacenters split by misconfigured switches, a single flapping network card isolating a database primary, cloud zones losing contact for minutes. The "fallacies of distributed computing", listed at Sun Microsystems in the 1990s by L Peter Deutsch and others, start with "the network is reliable" and "latency is zero" for good reason: they are the assumptions that quietly break code.</p>
+
+  <h3 id="process-pauses">Processes pause</h3>
+  <p>A node can also stop without crashing. A stop-the-world garbage-collection pause, a virtual machine being migrated or stolen CPU time on a busy host, swapping to disk, or a debugger can freeze a process for hundreds of milliseconds or, in bad cases, many seconds. To the rest of the cluster a paused node is indistinguishable from a dead one, and to the paused node itself no time seems to have passed: when it resumes, it carries on with stale beliefs, such as "I am still the leader" or "my lock is still valid". Chapter 2 shows how fencing tokens defend against exactly this.</p>
+
+  <h3 id="system-models">System models</h3>
+  <p>Algorithms are proved correct under a <strong>system model</strong>: a precise statement of what can fail and how. Two dimensions matter.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Node failures</th><th>Meaning</th><th>Where it is assumed</th></tr></thead>
+    <tbody>
+      <tr><td>Crash-stop</td><td>A node works correctly until it stops, and never comes back</td><td>Simple textbook algorithms</td></tr>
+      <tr><td>Crash-recovery</td><td>A node may stop and later restart; what it wrote to stable storage survives, memory is lost</td><td>Raft, Kafka, almost every real system</td></tr>
+      <tr><td>Omission</td><td>A node may fail to send or receive some messages</td><td>A model for overloaded or partially failed nodes</td></tr>
+      <tr><td>Byzantine</td><td>A node may behave arbitrarily, including lying or acting maliciously</td><td>Blockchains, aerospace; not needed inside one organization's datacenter</td></tr>
+    </tbody>
+  </table></div>
+  <p>For timing, the <strong>synchronous</strong> model assumes known bounds on message delay and processing time, so a timeout is a reliable failure detector; real networks do not provide it. The <strong>asynchronous</strong> model assumes no bounds at all, which makes some problems unsolvable (Chapter 2's FLP result). Practical systems assume <strong>partial synchrony</strong>: the system usually behaves synchronously, but can have periods of arbitrary delay. Good algorithms stay <em>safe</em> (never do anything wrong) under any delays, and make <em>progress</em> only when the system behaves well enough. Raft, for example, never elects two leaders in the same term, however bad the network is; it just may not elect any leader while the network is very bad.</p>
+
+  <h3 id="detection">Detecting failures with timeouts</h3>
+  <p>Since a remote node cannot announce its own crash, the only general detector is a timeout: if no message (a heartbeat or a reply) arrives within \( T \), suspect the node. Chandra and Toueg (1996) characterized failure detectors by two properties: <strong>completeness</strong> (every crashed node is eventually suspected) and <strong>accuracy</strong> (correct nodes are not suspected). A timeout is always complete, but its accuracy depends entirely on choosing \( T \) above the longest gaps a healthy node produces. Too short, and healthy nodes are declared dead: leaders are replaced unnecessarily, Kafka consumer groups rebalance, clients reconnect. Too long, and real crashes go unnoticed while requests pile up.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>💓</span><h4>Failure Detector Lab: timeouts, jitter and pauses</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-detector"></div>
+  </div>
+  <p id="detector-notes">With the defaults (heartbeats every 100 ms, jitter σ = 0.5, one pause a minute averaging 400 ms) a 500 ms timeout falsely suspects the healthy node 19 times an hour, and detects a real crash in 456 ms on average. The 99.9th percentile gap is only 156 ms, yet the longest gap in the hour is 1.72 s: pauses are rare events, so percentiles of the gaps hide exactly what causes false suspicions. Raise the timeout to 1 s and false suspicions drop to 6 an hour; from 1.8 s there are none (at 2 s, a crash takes 1.96 s to detect). Now set pauses to 0: the network alone produces a longest gap of 133 ms, so even a 150 ms timeout gives no false suspicions. Raise the jitter to σ = 1.0 and the same 150 ms timeout fires 267 times an hour, while 250 ms is clean again. The lesson: with a well-behaved network, short timeouts are safe, and what sets the timeout in practice is the pause behaviour of the monitored process. With long pauses (a mean of 1,500 ms), even 5 s timeouts still produce 2 false suspicions an hour, because the longest pause in that hour lasts 6.35 s.</p>
+
+  <p>A fixed timeout ignores how variable the heartbeats actually are. The <strong>phi accrual failure detector</strong> (Hayashibara and colleagues, 2004) instead keeps a window of recent inter-arrival times, fits a distribution, and reports a continuous suspicion level: the improbability of the current silence.</p>
+  <div class="eq"><span class="eq-label">Phi accrual suspicion level</span>
+    $$\varphi(t) = -\log_{10} P(\text{next heartbeat arrives later than } t) = -\log_{10}\bigl(1 - F(t)\bigr)$$
+    <dl class="eq-legend">
+      <dt>\( t \)</dt><dd>time since the last heartbeat arrived</dd>
+      <dt>\( F \)</dt><dd>the cumulative distribution of inter-arrival times, estimated from recent history</dd>
+    </dl>
+    <p class="eq-plain">\( \varphi = 1 \) means a 10% chance that a healthy node would still be silent; \( \varphi = 8 \) means a chance of \( 10^{-8} \). The application chooses the threshold, and the effective timeout adapts automatically when the network gets slower or more variable. Cassandra uses it (its <code>phi_convict_threshold</code> defaults to 8), as does Akka Cluster.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">From heartbeat statistics to a threshold</div><div class="w-body">
+    <p>Heartbeats arrive with inter-arrival times that are approximately normal with mean 1.0 s and standard deviation 0.1 s. Model \( F \) as that normal distribution, as the original paper does.</p>
+    <ol class="w-steps">
+      <li><strong>Silent for 1.3 s:</strong> \( z = (1.3 - 1.0) / 0.1 = 3 \); \( P(Z &gt; 3) \approx 1.35 \times 10^{-3} \), so \( \varphi \approx 2.9 \).</li>
+      <li><strong>Silent for 1.5 s:</strong> \( z = 5 \); \( P(Z &gt; 5) \approx 2.9 \times 10^{-7} \), so \( \varphi \approx 6.5 \).</li>
+      <li><strong>Threshold 8:</strong> the tail must reach \( 10^{-8} \), at \( z \approx 5.6 \): the node is suspected after about \( 1.0 + 5.6 \times 0.1 = 1.56 \) s of silence.</li>
+      <li><strong>Network gets noisy</strong> (standard deviation 0.3 s): the same \( \varphi = 8 \) is reached only after \( 1.0 + 5.6 \times 0.3 = 2.7 \) s.</li>
+    </ol>
+    <div class="answer">The threshold expresses an acceptable error rate, and the detector translates it into a timeout for the current conditions. Its weakness is the one the lab exposes: a normal distribution fitted to recent gaps knows nothing about a rare 2-second pause. Real systems combine an adaptive detector with a sensible minimum, and keep pauses short (tuned garbage collectors, no swapping).</div>
+  </div></div>
+  <p>You configure such timeouts constantly. A Kafka consumer is removed from its group if the group coordinator receives no heartbeat within the session timeout (45 s by default since Kafka 3.0, raised from 10 s precisely because short timeouts caused needless rebalances), and separately if it does not call <code>poll()</code> within <code>max.poll.interval.ms</code>, which catches a consumer that is alive but stuck. Raft's election timeout, ZooKeeper and etcd session leases, and Kubernetes' node heartbeats are all the same trade-off with different numbers.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS1.1</span>
+    <ol>
+      <li>Service A calls service B and times out after 2 s. List every state the system could be in, and say what A can safely do in each, given that B's operation charges a credit card.</li>
+      <li>A JVM service sends heartbeats every second. Its garbage collector usually pauses for under 50 ms, but a full collection takes up to 4 s about once a day. What happens with a 3 s timeout, and what are two ways to fix it?</li>
+      <li>In the lab, with pauses off and σ = 1.0, find the shortest timeout with zero false suspicions. Then turn on one pause per minute with a mean of 400 ms: how much longer must the timeout be for zero false suspicions?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) The request was lost: B never charged. (b) B crashed before charging. (c) B charged and then crashed, or its reply was lost: the card was charged. (d) B is slow and will still charge. A cannot distinguish these, so it must not simply retry a non-idempotent request: it sends an idempotency key with the request (System Design, Chapter 4) so that retrying is safe, or it queries B for the outcome of the operation with that key before deciding.</p>
+      <p><b>2.</b> Once a day the full collection pauses the service for up to 4 s, longer than the timeout: the service is declared dead, triggering a failover or rebalance, and when it resumes it may still act on its old role. Fixes: reduce the worst pause (a low-pause collector such as ZGC or Shenandoah, a smaller heap, fixing the allocation pattern that triggers full collections); raise the timeout above the worst pause, accepting slower detection; and make the system safe against a paused node resuming, with fencing tokens (Chapter 2).</p>
+      <p><b>3.</b> With pauses off and σ = 1.0, the longest network gap in the hour is 196 ms, so a timeout of about 200 ms gives zero false suspicions (the lab shows 0 at 250 ms and 267 an hour at 150 ms). With pauses on, zero requires a timeout above the longest gap in the hour, which one long pause pushes to 1.72 s: the lab shows the first clean timeout at 1.8 s, about nine times longer, set entirely by the pauses.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Failure">
+    <div class="q" data-answer="2">
+      <div class="q-text">A request to a remote service times out. What do you know?</div>
+      <div class="q-opts"><button class="q-opt">The remote service has crashed</button><button class="q-opt">The request was not processed</button><button class="q-opt">Nothing certain: the request or reply may be lost or delayed, or the service may have crashed before or after processing it</button><button class="q-opt">The network is partitioned</button></div>
+      <div class="q-explain"><b>Partial failure.</b> A timeout tells you only that you did not hear back in time.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which system model do Raft and Kafka assume?</div>
+      <div class="q-opts"><button class="q-opt">Crash-recovery nodes with partially synchronous timing: safe under any delays, live when the network behaves</button><button class="q-opt">Byzantine nodes in a synchronous network</button><button class="q-opt">Crash-stop nodes in a synchronous network</button><button class="q-opt">No failures, only delays</button></div>
+      <div class="q-explain"><b>Nodes restart with their disks; timing is usually but not always bounded.</b></div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why can the 99.9th percentile of heartbeat gaps be a poor guide for a timeout?</div>
+      <div class="q-opts"><button class="q-opt">Percentiles are expensive to compute</button><button class="q-opt">Heartbeat gaps are normally distributed</button><button class="q-opt">The timeout should be shorter than the median</button><button class="q-opt">False suspicions come from rare long pauses, which can be far beyond any percentile yet still happen many times an hour</button></div>
+      <div class="q-explain"><b>The longest gaps matter.</b> In the lab: a 156 ms 99.9th percentile, a 1.72 s maximum and 19 false suspicions an hour at 500 ms.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="clocks">
+  <div class="section-head">
+    <span class="section-num">DS1.2</span>
+    <div><h2>Clocks and Causality</h2><p>Why timestamps cannot order events across machines, and the logical clocks that can.</p></div>
+  </div>
+
+  <p class="lead-p">Every machine has its own clock, a quartz oscillator that drifts by tens of parts per million, corrected periodically over the network. So "event A has an earlier timestamp than event B" means nothing reliable when A and B happened on different machines. Yet much of distributed systems is about order: which write wins, which message came first, whether one event could have caused another. This section separates the two kinds of clock a program can read, shows how physical timestamps go wrong, and builds logical clocks that capture causality exactly.</p>
+
+  <h3 id="two-clocks">Wall-clock time and monotonic time</h3>
+  <ul>
+    <li><strong>Time-of-day clocks</strong> (<code>System.currentTimeMillis()</code> and <code>Instant.now()</code> in Java, <code>time.time()</code> in Python) return the date and time, synchronized with NTP. They can jump: backwards when NTP corrects a fast clock, forwards after a pause, and around leap seconds (a leap second in June 2012 triggered a Linux kernel bug that sent many Java applications to 100% CPU).</li>
+    <li><strong>Monotonic clocks</strong> (<code>System.nanoTime()</code>, Python's <code>time.monotonic()</code>) only move forward and measure elapsed time on one machine. Their absolute value is meaningless and cannot be compared across machines.</li>
+  </ul>
+  <p>The rule: use monotonic clocks for every duration (timeouts, latency measurements, rate limiting, lease expiry on one node) and time-of-day clocks only for timestamps shown to people or recorded for approximate correlation. NTP over the internet typically keeps clocks within tens of milliseconds; within a well-run datacenter, within a millisecond or so; some cloud providers now offer much tighter synchronization from hardware clocks. But the error is never zero, it is rarely measured, and a misconfigured node can be off by seconds without anyone noticing.</p>
+
+  <div class="worked"><div class="w-head">Last write wins, by the wrong clock</div><div class="w-body">
+    <p>A replicated store resolves conflicts with <strong>last write wins</strong> (LWW): each write carries the writer's wall-clock timestamp and the highest timestamp is kept. Cassandra does this by default. Node 1's clock is accurate; node 2's runs 20 ms slow.</p>
+    <ol class="w-steps">
+      <li>At true time 10:00:00.000, a client writes <code>price = 100</code> through node 2. Timestamp: 09:59:59.980.</li>
+      <li>At true time 10:00:00.005, 5 ms later, another client writes <code>price = 120</code> through node 1. Timestamp: 10:00:00.005.</li>
+      <li>Replication brings both to every replica. 10:00:00.005 is higher, so <code>120</code> wins: correct, by luck.</li>
+      <li>Now reverse it: the first write (<code>100</code>) goes through node 1 at true time 10:00:00.000, and the second (<code>120</code>) through node 2 five milliseconds later. Timestamps: 10:00:00.000 and 09:59:59.985. LWW keeps <code>100</code>, the older value, and silently discards the newer write, which was acknowledged to its client as successful.</li>
+    </ol>
+    <div class="answer">Any skew larger than the gap between two writes can reverse their order, and LWW gives no error: data is lost silently. LWW is acceptable only where writes are immutable (each key written once) or where losing concurrent updates is acceptable. Otherwise use a mechanism that detects concurrency: version numbers with compare-and-set, or the vector clocks below.</div>
+  </div></div>
+
+  <h3 id="lamport">Lamport clocks</h3>
+  <p>Lamport's 1978 paper "Time, Clocks, and the Ordering of Events in a Distributed System" replaced physical time with causality. Event \( a \) <strong>happened before</strong> event \( b \), written \( a \rightarrow b \), if \( a \) and \( b \) are on the same process and \( a \) came first, or \( a \) is the sending of a message and \( b \) its receipt, or there is a chain of such steps from \( a \) to \( b \). If neither \( a \rightarrow b \) nor \( b \rightarrow a \), the events are <strong>concurrent</strong>: neither could have influenced the other, whatever their physical times.</p>
+  <div class="eq"><span class="eq-label">Lamport clock rules</span>
+    $$\text{local event or send: } L \leftarrow L + 1 \qquad \text{receive message with timestamp } L_m: \; L \leftarrow \max(L, L_m) + 1$$
+    <p class="eq-plain">Every message carries its sender's \( L \). The guarantee: if \( a \rightarrow b \) then \( L(a) &lt; L(b) \). Breaking ties by process id turns Lamport timestamps into a total order consistent with causality, which is how Lamport built a distributed mutual-exclusion algorithm. The converse does not hold: \( L(a) &lt; L(b) \) does not mean \( a \) happened before \( b \). They may be concurrent.</p>
+  </div>
+
+  <h3 id="vector-clocks">Vector clocks</h3>
+  <p>To detect concurrency, each process keeps a vector with one counter per process (Fidge and Mattern, 1988): \( V_i[j] \) is the number of events of process \( j \) that process \( i \) knows about.</p>
+  <div class="eq"><span class="eq-label">Vector clock rules and comparison</span>
+    $$\text{event on } i: \; V_i[i] \leftarrow V_i[i] + 1 \qquad \text{receive } V_m \text{ on } i: \; V_i \leftarrow \max(V_i, V_m) \text{ element-wise, then } V_i[i] \leftarrow V_i[i] + 1$$
+    $$a \rightarrow b \iff V(a) \le V(b) \text{ element-wise and } V(a) \ne V(b) \qquad a \parallel b \iff \text{neither } V(a) \le V(b) \text{ nor } V(b) \le V(a)$$
+    <p class="eq-plain">Unlike Lamport timestamps, the comparison is exact in both directions. The cost is size: one entry per process (or per replica, in a data store), which is why systems that track per-key versions use variants that bound or prune the vector.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>🕰️</span><h4>Happens-Before Lab: Lamport, vector and physical clocks</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-clocks"></div>
+  </div>
+  <p id="clocks-notes">In history 1, event f (a send on P3) has Lamport timestamp 3 and vector clock [1,0,3]: it knows of one event on P1 (a, whose message it received) and three of its own. Three events happened before it, four after, and five are concurrent with it. Event g on P1 also has Lamport timestamp 3, with vector clock [3,0,0]: equal Lamport values, and the vectors show the two events are concurrent. Across the whole history, 39 of the 78 pairs of events are concurrent, and Lamport timestamps order every one of them, arbitrarily. Now show physical time and move P3's clock offset: at −15 ms nothing visibly breaks, but at −20 ms two of the four messages appear to arrive before they were sent, because their delays were shorter than the skew. At +20 ms one message from P3 shows the same anomaly in the other direction. Any system that orders events by these timestamps would put an effect before its cause.</p>
+
+  <p>Amazon's Dynamo (2007) attached vector clocks to every stored value. When replicas accepted concurrent writes during a partition, a later read returned all the concurrent versions ("siblings") for the application to merge; the shopping cart merged by union, which is why a deleted item could occasionally reappear. Riak later refined this with <em>dotted version vectors</em> to keep siblings from multiplying. The code below implements the core: the versions written by B and C from the same starting point are concurrent, and only an explicit merge produces a version that supersedes both.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="vector_clock.py — detecting concurrent versions (Python 3.9+)"><code>"""Vector clocks: detect whether two versions of a value are ordered or concurrent."""
+
+
+class VectorClock:
+    def __init__(self, counts=None):
+        self.counts = dict(counts or {})            # node id -&gt; number of events seen from that node
+
+    def tick(self, node):                           # a local event (here: a write) on `node`
+        c = dict(self.counts)
+        c[node] = c.get(node, 0) + 1
+        return VectorClock(c)
+
+    def merge(self, other):                         # element-wise maximum: knowledge of both
+        nodes = self.counts.keys() | other.counts.keys()
+        return VectorClock({n: max(self.counts.get(n, 0), other.counts.get(n, 0)) for n in nodes})
+
+    def compare(self, other):
+        nodes = self.counts.keys() | other.counts.keys()
+        le = all(self.counts.get(n, 0) &lt;= other.counts.get(n, 0) for n in nodes)
+        ge = all(self.counts.get(n, 0) &gt;= other.counts.get(n, 0) for n in nodes)
+        if le and ge:
+            return "EQUAL"
+        if le:
+            return "BEFORE"                         # self happened before other: other may overwrite it
+        if ge:
+            return "AFTER"
+        return "CONCURRENT"                         # neither saw the other: a conflict to resolve
+
+    def __str__(self):
+        return "{" + ", ".join(f"{n}:{c}" for n, c in sorted(self.counts.items())) + "}"
+
+
+# A shopping cart replicated on nodes A, B and C.
+v1 = VectorClock().tick("A")                        # A: cart = [book]
+v2 = v1.tick("B")                                   # B read v1, then added a pen
+v3 = v1.tick("C")                                   # C also read v1, and added a lamp (during a partition)
+print("v1", v1, " v2", v2, " v3", v3)
+print("v1 vs v2:", v1.compare(v2))
+print("v2 vs v3:", v2.compare(v3))
+
+v4 = v2.merge(v3).tick("C")                         # C resolves the conflict: cart = [book, pen, lamp]
+print("v4", v4)
+print("v2 vs v4:", v2.compare(v4), "  v3 vs v4:", v3.compare(v4))</code></pre>
+    <pre data-lang="text" data-title="output"><code>v1 {A:1}  v2 {A:1, B:1}  v3 {A:1, C:1}
+v1 vs v2: BEFORE
+v2 vs v3: CONCURRENT
+v4 {A:1, B:1, C:2}
+v2 vs v4: BEFORE   v3 vs v4: BEFORE</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="VectorClock.java — detecting concurrent versions (Java 17)"><code>import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+
+/** Vector clocks: detect whether two versions of a value are ordered or concurrent. */
+public final class VectorClock {
+    enum Order { EQUAL, BEFORE, AFTER, CONCURRENT }
+
+    private final Map&lt;String, Integer&gt; counts;          // node id -&gt; number of events seen from that node
+
+    VectorClock() { this(new TreeMap&lt;&gt;()); }
+    private VectorClock(Map&lt;String, Integer&gt; counts) { this.counts = counts; }
+
+    /** A local event (here: a write) on {@code node}. Returns a new clock; clocks are immutable. */
+    VectorClock tick(String node) {
+        Map&lt;String, Integer&gt; c = new TreeMap&lt;&gt;(counts);
+        c.merge(node, 1, Integer::sum);
+        return new VectorClock(c);
+    }
+
+    /** Element-wise maximum: the knowledge of both. */
+    VectorClock merge(VectorClock other) {
+        Map&lt;String, Integer&gt; c = new TreeMap&lt;&gt;(counts);
+        other.counts.forEach((n, v) -&gt; c.merge(n, v, Math::max));
+        return new VectorClock(c);
+    }
+
+    Order compare(VectorClock other) {
+        Set&lt;String&gt; nodes = new HashSet&lt;&gt;(counts.keySet());
+        nodes.addAll(other.counts.keySet());
+        boolean le = nodes.stream().allMatch(n -&gt; counts.getOrDefault(n, 0) &lt;= other.counts.getOrDefault(n, 0));
+        boolean ge = nodes.stream().allMatch(n -&gt; counts.getOrDefault(n, 0) &gt;= other.counts.getOrDefault(n, 0));
+        if (le &amp;&amp; ge) return Order.EQUAL;
+        if (le) return Order.BEFORE;                     // this happened before other: other may overwrite it
+        if (ge) return Order.AFTER;
+        return Order.CONCURRENT;                         // neither saw the other: a conflict to resolve
+    }
+
+    @Override public String toString() {
+        return counts.entrySet().stream().map(e -&gt; e.getKey() + ":" + e.getValue()).collect(Collectors.joining(", ", "{", "}"));
+    }
+
+    public static void main(String[] args) {
+        // A shopping cart replicated on nodes A, B and C.
+        VectorClock v1 = new VectorClock().tick("A");    // A: cart = [book]
+        VectorClock v2 = v1.tick("B");                   // B read v1, then added a pen
+        VectorClock v3 = v1.tick("C");                   // C also read v1, and added a lamp (during a partition)
+        System.out.println("v1 " + v1 + "  v2 " + v2 + "  v3 " + v3);
+        System.out.println("v1 vs v2: " + v1.compare(v2));
+        System.out.println("v2 vs v3: " + v2.compare(v3));
+
+        VectorClock v4 = v2.merge(v3).tick("C");         // C resolves the conflict: cart = [book, pen, lamp]
+        System.out.println("v4 " + v4);
+        System.out.println("v2 vs v4: " + v2.compare(v4) + "   v3 vs v4: " + v3.compare(v4));
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>v1 {A:1}  v2 {A:1, B:1}  v3 {A:1, C:1}
+v1 vs v2: BEFORE
+v2 vs v3: CONCURRENT
+v4 {A:1, B:1, C:2}
+v2 vs v4: BEFORE   v3 vs v4: BEFORE</code></pre>
+    </div>
+  </div>
+
+  <h3 id="hlc">Hybrid clocks and bounded uncertainty</h3>
+  <p>Two practical designs combine logical and physical time. A <strong>hybrid logical clock</strong> (HLC; Kulkarni and colleagues, 2014) is a pair of a physical time and a small logical counter: it stays close to wall-clock time (useful for humans and for "read as of 10:00"), never goes backwards, and preserves Lamport's guarantee that causes get smaller timestamps than effects. CockroachDB and YugabyteDB use HLCs. Google's Spanner (2012) took the opposite route and bounded the physical error instead: its TrueTime API, backed by GPS receivers and atomic clocks in each datacenter, returns an interval \( [\text{earliest}, \text{latest}] \) guaranteed to contain the true time, typically a few milliseconds wide. A transaction that commits at timestamp \( s \) waits until TrueTime guarantees \( s \) has passed everywhere (the <em>commit wait</em>) before acknowledging, which makes timestamp order agree with real-time order. Uncertainty is not eliminated, only bounded and paid for in latency.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS1.2</span>
+    <ol>
+      <li>Compute the Lamport timestamps of all events: P1 does a local event a, then sends m1 to P2 (event b). P2 does a local event c, then receives m1 (event d), then sends m2 to P3 (event e). P3 receives m2 (event f). Which pairs are concurrent?</li>
+      <li>For the same history, compute the vector clocks, and use them to confirm your answer about concurrency.</li>
+      <li>A service measures request latency as <code>System.currentTimeMillis()</code> after minus before, and once logged a latency of −850 ms. Explain, and fix it.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> a = 1, b = 2 (P1); c = 1, d = \( \max(1, 2) + 1 = 3 \), e = 4 (P2); f = \( \max(0, 4) + 1 = 5 \) (P3). Concurrent pairs: c with a, and c with b (nothing connects c to P1's events before m1 arrives). Every other pair is causally ordered: a → b → d → e → f and c → d.</p>
+      <p><b>2.</b> a = [1,0,0], b = [2,0,0], c = [0,1,0], d = [2,2,0], e = [2,3,0], f = [2,3,1]. c = [0,1,0] versus a = [1,0,0]: neither is ≤ the other, so concurrent; likewise c and b. c ≤ d, since [0,1,0] ≤ [2,2,0], so c → d. Note that the Lamport timestamps put c (1) before b (2) although they are concurrent: Lamport order is consistent with causality but invents an order where there is none.</p>
+      <p><b>3.</b> The time-of-day clock was stepped back by NTP during the request (for example after a pause, or when correcting a fast clock), so "after" read earlier than "before". Use <code>System.nanoTime()</code> (or Micrometer's <code>Timer</code>, which uses it) for all durations.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Clocks">
+    <div class="q" data-answer="1">
+      <div class="q-text">Events a and b on different nodes have Lamport timestamps 5 and 9. What can you conclude?</div>
+      <div class="q-opts"><button class="q-opt">a happened before b</button><button class="q-opt">b did not happen before a; a may have happened before b, or they may be concurrent</button><button class="q-opt">They are concurrent</button><button class="q-opt">a happened 4 ms before b</button></div>
+      <div class="q-explain"><b>If b → a then L(b) &lt; L(a)</b>, which is false here. Lamport timestamps cannot tell causal order from concurrency; vector clocks can.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which clock should a timeout or lease expiry within one process use?</div>
+      <div class="q-opts"><button class="q-opt">System.currentTimeMillis()</button><button class="q-opt">NTP time from a time server</button><button class="q-opt">A Lamport clock</button><button class="q-opt">A monotonic clock such as System.nanoTime(), which never jumps backwards</button></div>
+      <div class="q-explain"><b>Durations need monotonic time.</b> Wall clocks jump when corrected.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Vector clocks V(x) = [2,1,0] and V(y) = [1,2,0]. How are x and y related?</div>
+      <div class="q-opts"><button class="q-opt">Concurrent</button><button class="q-opt">x happened before y</button><button class="q-opt">y happened before x</button><button class="q-opt">They are the same event</button></div>
+      <div class="q-explain"><b>Neither vector is ≤ the other</b> (2 &gt; 1 in the first entry, 1 &lt; 2 in the second).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cap">
+  <div class="section-head">
+    <span class="section-num">DS1.3</span>
+    <div><h2>CAP and PACELC</h2><p>What the famous theorem actually says, what it does not, and the trade-off you face when nothing is failing.</p></div>
+  </div>
+
+  <p class="lead-p">Eric Brewer conjectured in 2000 that a networked shared-data system cannot provide consistency, availability and partition tolerance all at once; Gilbert and Lynch proved a precise version in 2002. The theorem is often summarized as "pick two of three", which is the most common misunderstanding in the field. Read precisely, it is narrower and more useful.</p>
+
+  <h3 id="cap-precise">The precise statement</h3>
+  <div class="defn"><span class="defn-term">CAP theorem (Gilbert and Lynch)</span>In an asynchronous network that may lose messages between nodes, no read/write register can guarantee both <strong>consistency</strong>, meaning linearizability (Section DS1.4: every read sees the latest completed write, as if there were one copy), and <strong>availability</strong>, meaning every request received by a non-failed node eventually gets a non-error response.</div>
+  <p>Consequences of reading it precisely:</p>
+  <ul>
+    <li><strong>Partitions are not optional.</strong> You do not "choose P"; networks partition whether you choose it or not. The real choice is what each node does <em>during</em> a partition: refuse requests it cannot serve consistently (CP), or answer them and accept that replicas diverge (AP).</li>
+    <li><strong>C means linearizability</strong>, a very strong guarantee, not the C of ACID (which is about application invariants). A system that gives up linearizability can still offer useful weaker guarantees.</li>
+    <li><strong>A means every non-failed node answers.</strong> A CP system that keeps serving on the majority side of a partition is "unavailable" in CAP's sense, yet may be highly available in practice: only clients cut off with the minority are affected.</li>
+    <li><strong>It says nothing when there is no partition</strong>, which is most of the time. That gap is what PACELC fills.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">An inventory counter during a partition</div><div class="w-body">
+    <p>A store keeps its stock count in a database replicated across two regions. Twenty units are left when the link between the regions fails for ten minutes. Customers in both regions keep ordering.</p>
+    <ol class="w-steps">
+      <li><strong>CP choice</strong> (a majority quorum, with the majority of replicas in region 1): region 1 keeps selling and decrementing the count; region 2 cannot reach a majority and rejects orders (or queues them as pending). No overselling, but region 2's customers see errors for ten minutes.</li>
+      <li><strong>AP choice</strong> (each region accepts writes locally): both regions keep selling. If each sells 15 units, 30 are sold against a stock of 20. When the link heals, the replicas must reconcile: the count becomes −10, and 10 orders must be cancelled, back-ordered or compensated.</li>
+      <li><strong>A hybrid many shops use:</strong> split the remaining stock between regions in advance (each may sell up to 10 without coordination), and only coordinate when a region runs out. Partitions then cost nothing until a region's allocation is exhausted.</li>
+    </ol>
+    <div class="answer">Neither choice is "correct": CP turns the partition into errors, AP turns it into conflicts to resolve later. The business decides which is cheaper. Notice that the hybrid changes the problem, the escrow pattern, rather than picking a side of CAP: that is often the best engineering answer.</div>
+  </div></div>
+
+  <h3 id="pacelc">PACELC: the trade-off without partitions</h3>
+  <p>Daniel Abadi's PACELC (2012) extends CAP: if there is a <strong>P</strong>artition, choose <strong>A</strong> or <strong>C</strong>; <strong>E</strong>lse, in normal operation, choose lower <strong>L</strong>atency or <strong>C</strong>onsistency. The second half matters more day to day: a linearizable write must reach a majority of replicas before it is acknowledged, so it costs at least one round trip to them, which is about a millisecond within a region and tens of milliseconds across regions, on every write, all the time.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>System (default configuration)</th><th>Partition</th><th>Else</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Cassandra, DynamoDB (eventually consistent reads)</td><td>PA</td><td>EL</td><td>Any replica answers; tunable quorums can move individual queries toward C</td></tr>
+      <tr><td>etcd, ZooKeeper, Consul</td><td>PC</td><td>EC</td><td>Consensus on every write; used precisely where linearizability is needed</td></tr>
+      <tr><td>Spanner, CockroachDB</td><td>PC</td><td>EC</td><td>Serializable transactions across regions, paying latency for it</td></tr>
+      <tr><td>Kafka with <code>acks=all</code>, <code>min.insync.replicas=2</code>, unclean leader election disabled</td><td>PC</td><td>EC</td><td>A partition that leaves fewer than 2 in-sync replicas refuses writes rather than risk losing them (Chapter 3)</td></tr>
+      <tr><td>Kafka with <code>acks=1</code> or unclean leader election enabled</td><td>PA</td><td>EL</td><td>Writes are acknowledged by the leader alone; a failover can lose them</td></tr>
+    </tbody>
+  </table></div>
+  <p>The Kafka rows show that the classification belongs to a <em>configuration</em>, not a product. The same cluster can be CP for a payments topic and AP for a metrics topic. Martin Kleppmann's 2015 critique of CAP makes the general point: describe a system by the specific guarantees it gives for each operation and its latency, not by two letters.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise DS1.3</span>
+    <ol>
+      <li>A three-node etcd cluster spans three zones. Zone C is cut off from zones A and B. Which clients can read and write, and what do clients in zone C see?</li>
+      <li>A team says "we chose AP, so we don't need to worry about consistency". What questions would you ask?</li>
+      <li>A Kafka topic has replication factor 3 and <code>min.insync.replicas=2</code>. Two brokers fail. What happens to producers using <code>acks=all</code>, and to producers using <code>acks=1</code>? Classify each in PACELC terms.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Nodes in A and B form a majority (2 of 3), so they keep (or elect) a leader and serve linearizable reads and writes for clients that can reach them. The node in C cannot reach a majority: it cannot commit writes, and must refuse linearizable reads (it may serve explicitly stale reads if the client asks for them). Clients in C get errors or time out: unavailable in CAP's sense, by design.</p>
+      <p><b>2.</b> What happens to conflicting writes made on both sides of a partition: how are they detected (timestamps, versions, vector clocks) and resolved (last write wins, which loses data, merge functions, or the user)? Which invariants can be violated meanwhile (uniqueness, balances, stock), and what compensates for them? What do clients see in normal operation: can they read their own writes, can reads go backwards in time? AP is the start of a consistency design, not the end of one.</p>
+      <p><b>3.</b> With one in-sync replica left, <code>acks=all</code> producers get <code>NotEnoughReplicasException</code> and cannot write: the topic chose consistency (PC), refusing writes that could be lost. <code>acks=1</code> producers keep writing to the remaining leader, acknowledged as soon as it has them: if that broker also fails before the others return, the writes are lost (PA). In normal operation, <code>acks=all</code> waits for the followers in the ISR (EC, higher latency), <code>acks=1</code> only for the leader (EL).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · CAP">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does the C in CAP mean?</div>
+      <div class="q-opts"><button class="q-opt">ACID consistency: transactions preserve invariants</button><button class="q-opt">Eventual consistency</button><button class="q-opt">Linearizability: the system behaves as if there were a single copy of the data, with operations taking effect atomically</button><button class="q-opt">Replicas eventually converge</button></div>
+      <div class="q-explain"><b>A very strong, specific guarantee.</b> Confusing it with ACID's C causes most CAP arguments.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why is "choose two of C, A and P" misleading?</div>
+      <div class="q-opts"><button class="q-opt">Because all three can be had with enough replicas</button><button class="q-opt">Because partitions happen regardless; the choice is between C and A only while a partition lasts</button><button class="q-opt">Because P stands for performance</button><button class="q-opt">Because CAP only applies to SQL databases</button></div>
+      <div class="q-explain"><b>CA is not an option on a real network.</b> A "CA" system just behaves badly when the partition comes.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does the "ELC" in PACELC describe?</div>
+      <div class="q-opts"><button class="q-opt">How the system recovers from a partition</button><button class="q-opt">The extra cost of eventual consistency</button><button class="q-opt">How leaders are elected</button><button class="q-opt">The trade-off between latency and consistency in normal operation, when there is no partition</button></div>
+      <div class="q-explain"><b>Consistency costs round trips even on a healthy network.</b></div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="consistency">
+  <div class="section-head">
+    <span class="section-num">DS1.4</span>
+    <div><h2>Consistency Models</h2><p>From "as if there were one copy" to "eventually the same": what each model promises, and what it costs.</p></div>
+  </div>
+
+  <p class="lead-p">A consistency model is a contract between a data store and its clients: which results a read is allowed to return, given the writes that happened. Stronger models are easier to program against and more expensive to provide. Choosing well means asking, for each operation, what the application actually needs: a uniqueness check needs the strongest guarantee, a "likes" counter almost none.</p>
+
+  <h3 id="linearizability">Linearizability</h3>
+  <div class="defn"><span class="defn-term">Linearizability (Herlihy and Wing, 1990)</span>Every operation appears to take effect atomically at some instant between its invocation and its response, and the resulting order of operations is consistent with real time: if operation A completes before operation B starts, A comes before B.</div>
+  <p>Informally: the system behaves as if there were a single copy of the data, even though there are many. Once any read has returned a new value, every later read (in real time, by any client) returns that value or a newer one. Linearizability is what makes these operations correct:</p>
+  <ul>
+    <li><strong>Leader election and locks:</strong> two nodes must not both believe they hold the lock, so "acquire" must see every earlier acquisition. This is why Kafka's controller quorum, Kubernetes (through etcd) and ZooKeeper-based systems use linearizable stores for this.</li>
+    <li><strong>Uniqueness constraints:</strong> two users must not both register the same username.</li>
+    <li><strong>Cross-channel dependencies:</strong> a service writes an image to storage and then sends a message saying "resize image 42"; if the resizer reads a stale replica, it sees the old image or none.</li>
+  </ul>
+  <figure class="diagram" role="img" aria-label="A timeline with three clients. Client A writes x equals 1 between times 1 and 4. Client B reads x between times 5 and 6 and gets 0, which is not linearizable because the write had completed. Client C reads x between times 2 and 3, overlapping the write, and may get 0 or 1"><svg viewBox="0 0 640 210"><defs><marker id="ah-ds1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="10" y="44" class="d-t">client A</text><text x="10" y="104" class="d-t">client C</text><text x="10" y="164" class="d-t">client B</text>
+    <path d="M90,40 H620" class="d-arrow" marker-end="url(#ah-ds1a)"/><path d="M90,100 H620" class="d-arrow" marker-end="url(#ah-ds1a)"/><path d="M90,160 H620" class="d-arrow" marker-end="url(#ah-ds1a)"/>
+    <rect x="130" y="24" width="250" height="32" rx="6" class="d-acc"/><text x="255" y="45" class="d-t d-c">write(x = 1) → ok</text>
+    <rect x="200" y="84" width="130" height="32" rx="6" class="d-ok"/><text x="265" y="105" class="d-t d-c">read → 0 or 1</text>
+    <rect x="420" y="144" width="140" height="32" rx="6" class="d-bad"/><text x="490" y="165" class="d-t d-c">read → 0 ✗</text>
+    <text x="620" y="200" class="d-s" text-anchor="end">began after the write completed: must return 1</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS1.1 · Linearizability is about real time. A read that overlaps a write may return either value; a read that starts after the write has completed must return the new value. Client B's stale read breaks linearizability, even though it would be allowed under weaker models.</p>
+  <p>The cost: a linearizable operation needs coordination, at least a round trip to a majority of replicas (or to a single leader that knows it is still the leader, Chapter 2), and becomes unavailable on the minority side of a partition. A quorum store with \( R + W &gt; N \) (System Design, Chapter 3) is <em>not</em> automatically linearizable: with last-write-wins on skewed clocks, sloppy quorums, or reads that do not repair the replicas they read from, it can still return an older value after a newer one.</p>
+
+  <h3 id="weaker-models">Weaker models</h3>
+  <ul>
+    <li><strong>Sequential consistency</strong> (Lamport, 1979): all clients see all operations in one total order that respects each client's own order, but not necessarily real time. A read may return a value that is "behind", as long as everyone agrees on the sequence.</li>
+    <li><strong>Causal consistency:</strong> operations that are causally related (Section DS1.2) are seen by everyone in the same order; concurrent operations may be seen in different orders by different clients. A reply is never seen before the message it answers. It is the strongest model that can remain available during a partition (Mahajan, Alvisi and Dahlin, 2011), which makes it attractive for geo-replicated systems.</li>
+    <li><strong>Session guarantees</strong> (Terry and colleagues, 1994), defined per client session:
+      <ul>
+        <li><em>Read your writes:</em> after writing, the same client always sees its write.</li>
+        <li><em>Monotonic reads:</em> once a client has seen a value, it never sees an older one.</li>
+        <li><em>Monotonic writes:</em> a client's writes are applied in the order it made them.</li>
+        <li><em>Writes follow reads:</em> a write made after reading a value is ordered after the write that produced that value.</li>
+      </ul>
+      These fix the most visible anomalies of replicated systems cheaply: sticky routing of a user to one replica, or reading from the leader for a short time after a user's own write, provides read-your-writes without making every operation linearizable.</li>
+    <li><strong>Eventual consistency:</strong> if writes stop, all replicas eventually converge to the same value. It promises nothing about what reads return meanwhile, or how long "eventually" is; in practice, replication lag is usually milliseconds and occasionally minutes.</li>
+  </ul>
+  <figure class="diagram" role="img" aria-label="Consistency models from strongest to weakest: linearizable, then sequential, then causal, then the session guarantees, then eventual. The strongest two need coordination and are unavailable on the minority side of a partition; causal and weaker can stay available"><svg viewBox="0 0 640 200"><defs><marker id="ah-ds1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="30" width="110" height="48" rx="8" class="d-acc"/><text x="65" y="58" class="d-t d-c">linearizable</text>
+    <rect x="140" y="30" width="110" height="48" rx="8" class="d-acc"/><text x="195" y="58" class="d-t d-c">sequential</text>
+    <rect x="270" y="30" width="110" height="48" rx="8" class="d-ok"/><text x="325" y="58" class="d-t d-c">causal</text>
+    <rect x="400" y="30" width="110" height="48" rx="8" class="d-ok"/><text x="455" y="50" class="d-t d-c">session</text><text x="455" y="66" class="d-s d-c">guarantees</text>
+    <rect x="530" y="30" width="100" height="48" rx="8" class="d-box"/><text x="580" y="58" class="d-t d-c">eventual</text>
+    <path d="M120,54 H138" class="d-arrow" marker-end="url(#ah-ds1b)"/><path d="M250,54 H268" class="d-arrow" marker-end="url(#ah-ds1b)"/><path d="M380,54 H398" class="d-arrow" marker-end="url(#ah-ds1b)"/><path d="M510,54 H528" class="d-arrow" marker-end="url(#ah-ds1b)"/>
+    <text x="10" y="20" class="d-s">stronger: easier to program, more coordination</text><text x="630" y="20" class="d-s" text-anchor="end">weaker: cheaper, more anomalies</text>
+    <path d="M10,104 H250" class="d-arrow"/><text x="130" y="124" class="d-l" text-anchor="middle">need coordination;</text><text x="130" y="142" class="d-l" text-anchor="middle">unavailable in a minority partition</text>
+    <path d="M270,104 H630" class="d-arrow"/><text x="450" y="124" class="d-l" text-anchor="middle">can stay available during partitions</text><text x="450" y="142" class="d-l" text-anchor="middle">(session guarantees need sticky clients)</text>
+    <text x="10" y="184" class="d-s">Each model includes the guarantees of the models to its right.</text>
+  </svg></figure>
+  <p class="fig-cap">Figure DS1.2 · A simplified map of consistency models. The real hierarchy is a partial order with many more members; Jepsen's consistency map is the standard reference.</p>
+
+  <div class="worked"><div class="w-head">Is this history linearizable?</div><div class="w-body">
+    <p>A register starts at 0. Times are real time; each operation has an invocation and a response.</p>
+    <ol class="w-steps">
+      <li>Client A: <code>write(1)</code> from t = 1 to t = 5. Client B: <code>read → 1</code> from t = 2 to t = 3. Client C: <code>read → 0</code> from t = 4 to t = 6.</li>
+      <li>B's read returned 1, so the write must take effect before B's read takes effect, at some point before t = 3.</li>
+      <li>C's read starts at t = 4, after B's read completed at t = 3. Real-time order forces B's read before C's read, and the write before both, so C must return 1. It returned 0.</li>
+      <li>Verdict: <strong>not linearizable</strong>, although each read on its own overlaps the write and could have returned either value. It is sequentially consistent: the order read → 0 (C), write(1), read → 1 (B) respects each client's own order.</li>
+    </ol>
+    <div class="answer">This is the classic anomaly of a replicated store without coordination: B read from an up-to-date replica, C from a lagging one. Users see a value appear and then disappear. Tools such as Jepsen's Knossos and Elle check long histories for exactly these violations, and have found them in many databases that claimed stronger guarantees than they gave.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise DS1.4</span>
+    <ol>
+      <li>For each operation, name the weakest model that is acceptable: (a) a username uniqueness check at sign-up; (b) showing a user their own profile edit right after saving it; (c) the number of likes on a post; (d) a comment thread, where replies must never appear before the comments they reply to.</li>
+      <li>A Spring service writes to a PostgreSQL primary and reads from an asynchronous replica. A user saves a setting and the next page shows the old value. Name the violated guarantee and give two fixes.</li>
+      <li>Why can't a causally consistent system that stays available during partitions also be linearizable? Use the CAP theorem.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) Linearizable, or a unique constraint on a single leader, which amounts to the same thing: two concurrent sign-ups must not both succeed. (b) Read your writes, a session guarantee. (c) Eventual: a count a few seconds stale harms nobody. (d) Causal consistency: replies are causally after their parents.</p>
+      <p><b>2.</b> Read your writes. Fixes: read from the primary for a short period after a user writes (track the time of the user's last write in the session, or route the next few reads to the primary); or record the primary's log position (the WAL LSN) after the write and read from a replica only once it has replayed at least that position (otherwise wait or go to the primary).</p>
+      <p><b>3.</b> CAP says no system can be both linearizable and available in the presence of partitions. A system that stays available during partitions therefore cannot be linearizable, whatever weaker guarantee (such as causal consistency) it provides.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Consistency">
+    <div class="q" data-answer="0">
+      <div class="q-text">What distinguishes linearizability from sequential consistency?</div>
+      <div class="q-opts"><button class="q-opt">Linearizability must respect real-time order across clients; sequential consistency only a single total order consistent with each client's own order</button><button class="q-opt">Sequential consistency is stronger</button><button class="q-opt">Linearizability allows stale reads</button><button class="q-opt">They are the same</button></div>
+      <div class="q-explain"><b>Real time is the difference.</b> Under sequential consistency, a read may lag behind a completed write.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Which is the cheapest way to give users read-your-writes on a replicated database?</div>
+      <div class="q-opts"><button class="q-opt">Make every read linearizable</button><button class="q-opt">Disable replication</button><button class="q-opt">Route a user's reads to the leader (or a replica known to be up to date) for a short time after their own writes</button><button class="q-opt">Use last-write-wins</button></div>
+      <div class="q-explain"><b>Session guarantees can be provided per user</b>, without coordinating everyone's reads.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which operation genuinely needs linearizability?</div>
+      <div class="q-opts"><button class="q-opt">Displaying a product's view count</button><button class="q-opt">Acquiring a lock that guarantees only one worker processes a job</button><button class="q-opt">Showing a news feed</button><button class="q-opt">Recording an analytics event</button></div>
+      <div class="q-explain"><b>Mutual exclusion must see every earlier acquisition.</b> Chapter 2 shows how to make it safe even then.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Two NTP-synchronized servers can each be up to 10 ms off true time. What is the largest possible difference between their clocks? Two writes to the same key, on different servers, are 15 ms apart. Can last-write-wins order them wrongly?</li>
+      <li><span class="lvl e">warm-up</span>Heartbeat inter-arrival times have mean 500 ms and standard deviation 50 ms (approximately normal). Using phi accrual with threshold 8 (\( z \approx 5.6 \)), after how long is a node suspected? What if the standard deviation doubles?</li>
+      <li><span class="lvl m">core</span>Process 2 (the second entry) has vector clock [1,4,0]. It receives a message carrying [3,0,5]. What is its clock after the receipt, and which events does it now know about?</li>
+      <li><span class="lvl m">core</span>A Kafka consumer processes each record in up to 3 minutes (it calls an external API), with default settings (<code>max.poll.interval.ms</code> of 5 minutes, <code>max.poll.records</code> of 500). The group keeps rebalancing. Explain why with the failure-detection concepts of this chapter, and fix it.</li>
+      <li><span class="lvl m">core</span>For each system, give its PACELC class and the consistency of a default read: (a) PostgreSQL with one synchronous standby, reads from the primary; (b) the same with reads from an asynchronous replica; (c) Cassandra with replication factor 3, writes and reads at QUORUM; (d) etcd with linearizable reads.</li>
+      <li><span class="lvl h">challenge</span>Design a collaborative to-do list used across three regions, which must work while a region is cut off. Choose a consistency model per operation (add item, tick item, rename list, delete list, show list), say how concurrent conflicting operations are detected and resolved, and what users see during and after a partition.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> One can be 10 ms fast and the other 10 ms slow: up to 20 ms apart. Writes 15 ms apart can therefore be reversed: if the first write's server is 10 ms fast and the second's is 10 ms slow, the first gets a timestamp 5 ms <em>higher</em> than the second, and LWW keeps the older write.</p>
+      <p><b>2.</b> \( 500 + 5.6 \times 50 = 780 \) ms. With a standard deviation of 100 ms: \( 500 + 5.6 \times 100 = 1{,}060 \) ms. The detector widens its effective timeout as the network becomes more variable.</p>
+      <p><b>3.</b> Merge element-wise: \( \max([1,4,0], [3,0,5]) = [3,4,5] \), then increment its own entry: [3,5,5]. It now knows of 3 events on process 1 and 5 on process 3, through the sender's history: everything that happened before the send is now in its causal past.</p>
+      <p><b>4.</b> <code>max.poll.interval.ms</code> is a failure detector for a stuck consumer: if <code>poll()</code> is not called again within 5 minutes, the consumer is considered failed and its partitions are reassigned. With 500 records per poll and up to 3 minutes each, one batch can take far longer. The consumer is healthy but "suspected" (a false suspicion), its partitions move, its uncommitted work is redone elsewhere, and the cycle repeats. Fix: lower <code>max.poll.records</code> so that a batch reliably finishes in time (for example 1, here), raise <code>max.poll.interval.ms</code> above the worst batch, and better, hand slow work to a separate thread pool while pausing the partitions, or make the external calls asynchronous.</p>
+      <p><b>5.</b> (a) PC/EC: a commit waits for the standby; reads from the primary are linearizable for single-row operations. (b) Writes as before, but reads from the asynchronous replica are eventually consistent, without read-your-writes: reads are EL. (c) PA/EL in general (it can still serve some requests and accept hinted writes during partitions), and QUORUM reads see QUORUM writes in normal operation, but with last-write-wins timestamps it is not linearizable; lightweight transactions (Paxos) give linearizable conditional writes. (d) PC/EC: reads go through the Raft leader's confirmation and are linearizable.</p>
+      <p><b>6.</b> One design: each region accepts all operations locally (AP), replicating asynchronously, with causal consistency so that, for example, ticking an item is never seen before the item's creation. Items have unique ids (generated locally, such as UUIDs), so concurrent adds never conflict. Tick and untick: a per-item flag with a deterministic merge (for example "ticked wins", or a last-writer-wins register using a hybrid logical clock, accepting rare lost updates on concurrent ticks). Rename: a last-writer-wins register by hybrid logical clock, or keep both concurrent names (detected with version vectors) and ask the user. Delete list versus concurrent adds: use a tombstone; decide explicitly whether an add concurrent with a delete resurrects the list (add wins) or is discarded (delete wins), and show the user what happened. These are CRDTs: a grow-only set with tombstones (an observed-remove set) for items and registers for fields, which converge without coordination. During a partition, each region sees only its own changes; afterwards, the lists converge automatically, and the rare true conflict (two renames) is resolved by the chosen rule. Reads use session guarantees (sticky region) so users always see their own edits.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Designing Data-Intensive Applications, chapters 8 and 9</span><span class="rl-meta">Kleppmann · O'Reilly, 2017</span><span class="rl-why">"The Trouble with Distributed Systems" and "Consistency and Consensus": the clearest long-form treatment of this chapter's material.</span></li>
+    <li><span class="rl-title">Time, Clocks, and the Ordering of Events in a Distributed System</span><span class="rl-meta">Lamport · Communications of the ACM, 1978</span><span class="rl-why">Happens-before and logical clocks, in nine pages that founded the field.</span></li>
+    <li><span class="rl-title">Unreliable Failure Detectors for Reliable Distributed Systems</span><span class="rl-meta">Chandra &amp; Toueg · Journal of the ACM, 1996</span><span class="rl-why">Completeness and accuracy, and how weak a failure detector can be while consensus remains solvable.</span></li>
+    <li><span class="rl-title">The φ Accrual Failure Detector</span><span class="rl-meta">Hayashibara, Défago, Yared &amp; Katayama · SRDS, 2004</span><span class="rl-why">Suspicion as a continuous level, with the threshold left to the application.</span></li>
+    <li><span class="rl-title">The Network is Reliable</span><span class="rl-meta">Bailis &amp; Kingsbury · ACM Queue, 2014</span><span class="rl-why">A catalogue of real network partitions and what they did to real systems.</span></li>
+    <li><span class="rl-title">Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services</span><span class="rl-meta">Gilbert &amp; Lynch · SIGACT News, 2002</span><span class="rl-why">The precise statement and proof of CAP.</span></li>
+    <li><span class="rl-title">Consistency Tradeoffs in Modern Distributed Database System Design</span><span class="rl-meta">Abadi · IEEE Computer, 2012</span><span class="rl-why">The case for PACELC, with classifications of real systems.</span></li>
+    <li><span class="rl-title">A Critique of the CAP Theorem</span><span class="rl-meta">Kleppmann · arXiv, 2015</span><span class="rl-why">Why two letters are not enough, and a vocabulary of delay-sensitivity instead.</span></li>
+    <li><span class="rl-title">Linearizability: A Correctness Condition for Concurrent Objects</span><span class="rl-meta">Herlihy &amp; Wing · ACM TOPLAS, 1990</span><span class="rl-why">The definition, and why it composes.</span></li>
+    <li><span class="rl-title">Jepsen consistency models and analyses</span><span class="rl-meta">Kingsbury · jepsen.io</span><span class="rl-why">A map of consistency models with plain definitions, and tested reports of what real databases actually guarantee.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Expect partial failure, distrust clocks, choose consistency per operation.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Partial failure">Some parts work, some don't, and a sender cannot tell a lost request, a crash and a slow node apart.</div>
+    <div class="flash" data-front="Network faults">Loss, delay, duplication, reordering and partitions. Plan for all five.</div>
+    <div class="flash" data-front="Process pauses">GC, VM migration or swapping can freeze a node for seconds; it resumes with stale beliefs.</div>
+    <div class="flash" data-front="System models">Crash-stop, crash-recovery, Byzantine; synchronous, partially synchronous, asynchronous. Real systems: crash-recovery + partial synchrony.</div>
+    <div class="flash" data-front="Timeout trade-off">Short: false suspicions (failovers, rebalances). Long: slow detection. Pauses, not jitter, usually set the floor.</div>
+    <div class="flash" data-front="Phi accrual">φ = −log₁₀ P(heartbeat later than t). Threshold = acceptable error rate; adapts to network variability.</div>
+    <div class="flash" data-front="Wall vs monotonic clock">currentTimeMillis jumps; nanoTime only moves forward. Durations use monotonic time.</div>
+    <div class="flash" data-front="Last write wins">Orders writes by wall-clock timestamps; skew larger than the gap between writes silently loses the newer one.</div>
+    <div class="flash" data-front="Lamport clock">L+1 per event; on receive max(L, Lm)+1. a → b ⇒ L(a) &lt; L(b), not the converse.</div>
+    <div class="flash" data-front="Vector clock">One counter per process; merge by max. Exact: detects concurrency.</div>
+    <div class="flash" data-front="HLC and TrueTime">HLC: physical time + logical counter (CockroachDB). TrueTime: bounded uncertainty + commit wait (Spanner).</div>
+    <div class="flash" data-front="CAP, precisely">During a partition, a register cannot be both linearizable and available at every non-failed node.</div>
+    <div class="flash" data-front="PACELC">Partition: A or C. Else: latency or consistency. Kafka's class depends on acks and min.insync.replicas.</div>
+    <div class="flash" data-front="Linearizability">As if one copy, operations atomic, real-time order respected. Needed for locks, leaders, uniqueness.</div>
+    <div class="flash" data-front="Session guarantees">Read your writes, monotonic reads, monotonic writes, writes follow reads. Cheap fixes for visible anomalies.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Find every use of <code>System.currentTimeMillis()</code> in one of your services that computes a duration, and replace it with a monotonic clock.</li>
+      <li>List the timeouts that act as failure detectors in your stack (Kafka session and poll timeouts, HTTP client timeouts, Kubernetes probes) and what happens on a false suspicion of each.</li>
+      <li>Extend <code>VectorClock.java</code> with a <code>Versioned&lt;T&gt;</code> store that keeps concurrent siblings on write and returns them all on read, as Dynamo did.</li>
+      <li>In the Happens-Before Lab, pick an event in each history and predict its before, after and concurrent counts from the diagram before checking the readout.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-ds-01.js"></script>
+</body>
+</html>

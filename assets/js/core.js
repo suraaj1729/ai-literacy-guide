@@ -66,11 +66,23 @@
     { id: 25, label: "SD4", guide: "sd", chapter: 4, file: "guide-sd-04-resilience.html", title: "Asynchronous and Resilient Systems", short: "Resilience", rgb: "96,165,250", icon: "📬", ready: true, sections: 4,
       blurb: "Queues and backpressure, rate limiting, timeouts, retries with backoff and jitter, circuit breakers, bulkheads, idempotency and graceful degradation." },
     { id: 26, label: "SD5", guide: "sd", chapter: 5, file: "guide-sd-05-case-studies.html", title: "Case Studies and Method", short: "Case studies", rgb: "96,165,250", icon: "🏗️", ready: true, sections: 4,
-      blurb: "A repeatable design method, then full designs: a URL shortener, a news feed, a chat system and an LLM-serving platform." }
+      blurb: "A repeatable design method, then full designs: a URL shortener, a news feed, a chat system and an LLM-serving platform." },
+    { id: 27, label: "DS1", guide: "ds", chapter: 1, file: "guide-ds-01-foundations.html", title: "Failure, Time and Consistency", short: "Foundations", rgb: "251,146,60", icon: "⏱️", ready: true, sections: 4,
+      blurb: "Failure models and partial failure, failure detection, physical and logical clocks, vector clocks, CAP and PACELC, and consistency models from linearizable to eventual." },
+    { id: 28, label: "DS2", guide: "ds", chapter: 2, file: "guide-ds-02-consensus.html", title: "Replication and Consensus", short: "Consensus", rgb: "251,146,60", icon: "🗳️", ready: true, sections: 4,
+      blurb: "Leader-follower replication and failover, split brain, why consensus is hard, Raft leader election and log replication, leases and fencing tokens." },
+    { id: 29, label: "DS3", guide: "ds", chapter: 3, file: "guide-ds-03-kafka-internals.html", title: "Kafka Internals", short: "Kafka internals", rgb: "251,146,60", icon: "📜", ready: true, sections: 4,
+      blurb: "The log, partitions and segments, partitioners, replication and the ISR, acks and min.insync.replicas, KRaft, consumer groups and rebalancing, retention and compaction." },
+    { id: 30, label: "DS4", guide: "ds", chapter: 4, file: "guide-ds-04-delivery.html", title: "Delivery Guarantees and Transactions", short: "Delivery", rgb: "251,146,60", icon: "✅", ready: true, sections: 4,
+      blurb: "Idempotent producers, Kafka transactions and read_committed, exactly-once processing and its limits, offsets stored with results, retries, dead-letter topics and ordering." },
+    { id: 31, label: "DS5", guide: "ds", chapter: 5, file: "guide-ds-05-eda-production.html", title: "Event-Driven Architecture in Production", short: "EDA in production", rgb: "251,146,60", icon: "🏭", ready: true, sections: 4,
+      blurb: "Sizing partitions, key skew, consumer lag and autoscaling, schema evolution with Avro, event sourcing and CQRS, anti-patterns and running Kafka at scale." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
-      line: "How to design services that stay fast, available and affordable as they grow: estimation, scaling, data, resilience, and complete worked designs." }
+      line: "How to design services that stay fast, available and affordable as they grow: estimation, scaling, data, resilience, and complete worked designs." },
+    { key: "ds", name: "Distributed Systems & Kafka", icon: "🌐", rgb: "251,146,60", chapters: [27, 28, 29, 30, 31],
+      line: "Why distributed systems are hard and how real ones cope: failure and time, consensus, and Kafka from the log up, verified against a running cluster." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

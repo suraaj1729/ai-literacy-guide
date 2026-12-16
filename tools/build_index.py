@@ -91,7 +91,7 @@ def main():
         m = re.search(r'data-phase="(\d+)"', open(full, encoding="utf8").read())
         if m:
             cards.extend(cards_for(full, int(m.group(1))))
-    order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26]  # ORDER in core.js (capstones after Phase 13), then the library guides
+    order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]  # ORDER in core.js (capstones after Phase 13), then the library guides
     cards.sort(key=lambda c: (order.index(c["p"]) if c["p"] in order else 99, int(c["id"].split("-")[1])))
     # glossary terms as individual entries
     gsrc = open(os.path.join(ROOT, "glossary.html"), encoding="utf8").read()

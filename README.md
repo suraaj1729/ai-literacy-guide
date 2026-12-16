@@ -43,6 +43,7 @@ Companion guides on the engineering around AI systems, written the same way (tex
 | Guide | Chapters |
 |---|---|
 | System Design | SD1 Requirements and estimation · SD2 Scaling and caching · SD3 Storing data at scale · SD4 Asynchronous and resilient systems · SD5 Case studies and method (URL shortener, news feed, chat, LLM serving platform) |
+| Distributed Systems & Kafka | DS1 Failure, time and consistency · DS2 Replication and consensus (Raft) · DS3 Kafka internals · DS4 Delivery guarantees and transactions · DS5 Event-driven architecture in production |
 
 ## Structure
 
