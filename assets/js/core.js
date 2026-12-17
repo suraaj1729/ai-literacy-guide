@@ -76,13 +76,25 @@
     { id: 30, label: "DS4", guide: "ds", chapter: 4, file: "guide-ds-04-delivery.html", title: "Delivery Guarantees and Transactions", short: "Delivery", rgb: "251,146,60", icon: "✅", ready: true, sections: 4,
       blurb: "Idempotent producers, Kafka transactions and read_committed, exactly-once processing and its limits, offsets stored with results, retries, dead-letter topics and ordering." },
     { id: 31, label: "DS5", guide: "ds", chapter: 5, file: "guide-ds-05-eda-production.html", title: "Event-Driven Architecture in Production", short: "EDA in production", rgb: "251,146,60", icon: "🏭", ready: true, sections: 4,
-      blurb: "Sizing partitions, key skew, consumer lag and autoscaling, schema evolution with Avro, event sourcing and CQRS, anti-patterns and running Kafka at scale." }
+      blurb: "Sizing partitions, key skew, consumer lag and autoscaling, schema evolution with Avro, event sourcing and CQRS, anti-patterns and running Kafka at scale." },
+    { id: 32, label: "K1", guide: "k8s", chapter: 1, file: "guide-k8s-01-architecture.html", title: "Architecture and Core Objects", short: "Architecture", rgb: "167,139,250", icon: "☸️", ready: true, sections: 4,
+      blurb: "The control plane and the API server's contract, controllers and the reconcile loop, Pods, Deployments and labels, ConfigMaps and Secrets." },
+    { id: 33, label: "K2", guide: "k8s", chapter: 2, file: "guide-k8s-02-scheduling.html", title: "Scheduling and Resources", short: "Scheduling", rgb: "167,139,250", icon: "📦", ready: true, sections: 4,
+      blurb: "Requests, limits and QoS classes, CPU throttling and OOM kills, sizing the JVM in a container, the scheduler, and horizontal, vertical and cluster autoscaling." },
+    { id: 34, label: "K3", guide: "k8s", chapter: 3, file: "guide-k8s-03-networking.html", title: "Networking", short: "Networking", rgb: "167,139,250", icon: "🔌", ready: true, sections: 4,
+      blurb: "The pod network, Services and kube-proxy, cluster DNS and ndots, Ingress and the Gateway API, NetworkPolicies, and what a service mesh adds." },
+    { id: 35, label: "K4", guide: "k8s", chapter: 4, file: "guide-k8s-04-stateful-rollouts.html", title: "Stateful Workloads and Safe Rollouts", short: "Stateful & rollouts", rgb: "167,139,250", icon: "🛟", ready: true, sections: 4,
+      blurb: "Volumes and persistent volume claims, StatefulSets, operators such as Strimzi, probes, rolling updates, disruption budgets, and graceful shutdown with Spring Boot." },
+    { id: 36, label: "K5", guide: "k8s", chapter: 5, file: "guide-k8s-05-platform.html", title: "The Production Platform", short: "Platform", rgb: "167,139,250", icon: "🏗️", ready: true, sections: 4,
+      blurb: "Helm and Kustomize, GitOps with Argo CD, RBAC and pod security, observability and cost, and serving ML and LLM workloads on GPUs." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
       line: "How to design services that stay fast, available and affordable as they grow: estimation, scaling, data, resilience, and complete worked designs." },
     { key: "ds", name: "Distributed Systems & Kafka", icon: "🌐", rgb: "251,146,60", chapters: [27, 28, 29, 30, 31],
-      line: "Why distributed systems are hard and how real ones cope: failure and time, consensus, and Kafka from the log up, verified against a running cluster." }
+      line: "Why distributed systems are hard and how real ones cope: failure and time, consensus, and Kafka from the log up, verified against a running cluster." },
+    { key: "k8s", name: "Kubernetes", icon: "☸️", rgb: "167,139,250", chapters: [32, 33, 34, 35, 36],
+      line: "How Kubernetes really runs your services: the control loop, resources and the JVM, networking, safe rollouts, and the platform around it." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

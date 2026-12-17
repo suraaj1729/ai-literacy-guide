@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kubernetes 4 · Stateful Workloads and Safe Rollouts — The One Guide</title>
+<meta name="description" content="Running state and changing software safely on Kubernetes: volumes, persistent volume claims and storage classes, StatefulSets, operators such as Strimzi for Kafka, startup, readiness and liveness probes with Spring Boot Actuator, rolling updates and progressive delivery, PodDisruptionBudgets and drains, and graceful shutdown without dropped requests.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="35">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Kubernetes · Chapter 4 · The One Guide Library</span>
+      <h1>Stateful Workloads <span class="accent">and Safe Rollouts</span></h1>
+      <p class="lede">Kubernetes was built for disposable, interchangeable Pods, and most of what it does well assumes them. Two kinds of work strain that assumption. <strong>State</strong>: a Kafka broker or a database replica is not interchangeable, its data must outlive the Pod, and it must come back with the same identity. <strong>Change</strong>: every deployment, node upgrade and scale-down kills Pods that are serving traffic, and whether users notice depends on probes, rollout parameters, disruption budgets and a shutdown sequence with a race in it. This chapter covers both, with a real Spring Boot application for the probes and shutdown, and simulations of the Deployment controller and of the shutdown race.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">K4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Provision persistent storage with claims and storage classes, and predict how volumes, zones and access modes constrain scheduling</li>
+      <li>Explain what a StatefulSet guarantees, and how operators such as Strimzi run Kafka on Kubernetes</li>
+      <li>Configure startup, readiness and liveness probes for a Spring Boot service, and avoid the probe designs that cause outages</li>
+      <li>Choose rolling-update parameters, predict a rollout's capacity and duration, and add canary analysis</li>
+      <li>Use PodDisruptionBudgets, and shut a Pod down without refusing or cutting off a single request</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="storage">
+  <div class="section-head">
+    <span class="section-num">K4.1</span>
+    <div><h2>Volumes and Persistent Storage</h2><p>Claims, classes and the disks behind them.</p></div>
+  </div>
+
+  <p class="lead-p">A container's own filesystem disappears with the container. Anything that must survive a restart, let alone a reschedule, goes in a <strong>volume</strong>. Kubernetes separates <em>asking</em> for storage from <em>providing</em> it: a Pod mounts a <strong>PersistentVolumeClaim</strong> (PVC), a request for "20 GiB of fast disk"; a <strong>StorageClass</strong> says how to create such disks; and a <strong>PersistentVolume</strong> (PV) represents an actual disk, usually created on demand by a CSI driver (Container Storage Interface) when a claim appears.</p>
+
+  <h3 id="volume-types">Kinds of volumes</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Volume</th><th>Lifetime</th><th>Use for</th></tr></thead>
+    <tbody>
+      <tr><td><code>emptyDir</code></td><td>The Pod's (survives container restarts, not rescheduling)</td><td>Scratch space, caches, files shared between containers; <code>medium: Memory</code> for a tmpfs (counted against the memory limit)</td></tr>
+      <tr><td><code>configMap</code>, <code>secret</code>, <code>projected</code></td><td>The Pod's, contents from the API</td><td>Configuration and credentials (Chapter 1), ServiceAccount tokens</td></tr>
+      <tr><td><code>persistentVolumeClaim</code></td><td>The claim's, independent of any Pod</td><td>Databases, brokers, anything durable</td></tr>
+      <tr><td>ephemeral volumes (generic)</td><td>The Pod's, but provisioned like a PVC</td><td>Large scratch space on a real disk</td></tr>
+      <tr><td><code>hostPath</code></td><td>The node's</td><td>Node agents only (log collectors); a security risk for applications, and usually forbidden by policy (Chapter 5)</td></tr>
+    </tbody>
+  </table></div>
+
+  <figure class="diagram" role="img" aria-label="Dynamic provisioning. A Pod references a PersistentVolumeClaim asking for 20 GiB of class fast-ssd with access mode ReadWriteOnce. The StorageClass names a CSI driver and parameters. When the Pod is scheduled, the CSI driver creates a disk in the Pod's zone, represented by a PersistentVolume bound to the claim, and the kubelet attaches and mounts it"><svg viewBox="0 0 640 170"><defs><marker id="ah-k4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="40" width="110" height="56" rx="8" class="d-acc"/><text x="65" y="64" class="d-t d-c">Pod</text><text x="65" y="82" class="d-s d-c">volume: claim data</text>
+    <rect x="150" y="40" width="140" height="56" rx="8" class="d-box"/><text x="220" y="62" class="d-t d-c">PVC "data"</text><text x="220" y="80" class="d-s d-c">20Gi, RWO, fast-ssd</text>
+    <rect x="320" y="10" width="150" height="56" rx="8" class="d-box"/><text x="395" y="32" class="d-t d-c">StorageClass</text><text x="395" y="50" class="d-s d-c">driver ebs.csi.aws.com</text>
+    <rect x="320" y="84" width="150" height="56" rx="8" class="d-ok"/><text x="395" y="106" class="d-t d-c">PV pvc-3f1c…</text><text x="395" y="124" class="d-s d-c">bound to "data"</text>
+    <rect x="500" y="84" width="130" height="56" rx="8" class="d-box"/><text x="565" y="106" class="d-t d-c">cloud disk</text><text x="565" y="124" class="d-s d-c">zone eu-west-1a</text>
+    <path d="M120,68 H148" class="d-arrow" marker-end="url(#ah-k4a)"/><path d="M290,60 L318,42" class="d-arrow" marker-end="url(#ah-k4a)"/><path d="M290,76 L318,104" class="d-arrow" marker-end="url(#ah-k4a)"/><path d="M470,112 H498" class="d-arrow" marker-end="url(#ah-k4a)"/>
+    <text x="395" y="162" class="d-s d-c">created by the CSI driver when the Pod is scheduled (WaitForFirstConsumer)</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K4.1 · Dynamic provisioning. The claim is the application's request; the class is the platform's recipe; the volume is the disk that was made.</p>
+
+  <h3 id="pv-details">Details that cause incidents</h3>
+  <ul>
+    <li><strong>Access modes</strong>: <code>ReadWriteOnce</code> (one node at a time, the usual block disk), <code>ReadWriteOncePod</code> (one Pod), <code>ReadOnlyMany</code>, <code>ReadWriteMany</code> (many nodes; needs a network filesystem such as NFS, EFS or CephFS). A Deployment with an RWO claim and more than one replica works only while all replicas land on the same node, and a rolling update can deadlock: the new Pod waits for the disk the old Pod still holds.</li>
+    <li><strong>Zones</strong>: cloud block disks live in one zone. With <code>volumeBindingMode: WaitForFirstConsumer</code> the disk is created where the scheduler puts the Pod; with <code>Immediate</code> it is created first, possibly in a zone with no room for the Pod. After that, the Pod is pinned to the disk's zone forever: if that zone fails, it cannot run anywhere else. Replication across zones must happen at the application level (Kafka replicas, database replicas).</li>
+    <li><strong>Reclaim policy</strong>: <code>Delete</code> (the default for dynamic provisioning) deletes the disk when the claim is deleted. Use <code>Retain</code> for data you cannot afford to lose to a mistaken <code>kubectl delete</code>, and back up with <code>VolumeSnapshot</code>s or the application's own tools.</li>
+    <li><strong>Expansion</strong>: if the class has <code>allowVolumeExpansion: true</code>, increase the claim's request and the driver grows the disk and the filesystem, usually online. Shrinking is not possible.</li>
+  </ul>
+  <pre data-lang="yaml" data-title="A storage class and a claim (illustrative; not applied here)"><code>apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: fast-ssd}
+provisioner: ebs.csi.aws.com            # the CSI driver installed in the cluster
+parameters: {type: gp3, iops: "6000", throughput: "250"}
+volumeBindingMode: WaitForFirstConsumer # create the disk in the zone the Pod is scheduled to
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: shop}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: fast-ssd
+  resources: {requests: {storage: 20Gi}}</code></pre>
+
+  <div class="exercise"><span class="ex-title">Exercise K4.1</span>
+    <ol>
+      <li>A Deployment with one replica and an RWO claim is updated with the default rolling strategy (25% surge). The new Pod is stuck in <code>ContainerCreating</code> with a <code>Multi-Attach error</code>. Explain and fix.</li>
+      <li>A StorageClass uses <code>volumeBindingMode: Immediate</code>. A new Pod with a fresh claim stays Pending with <code>node(s) had volume node affinity conflict</code>. What happened?</li>
+      <li>Which volume would you use for (a) a 50 GiB scratch area for an ML job, (b) a Prometheus server's data, (c) a sidecar and an app sharing a Unix socket?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The surge starts the new Pod while the old one still runs and holds the disk, which can be attached to only one node; if the new Pod lands on another node, the attach fails until the old Pod is gone, and the old Pod is not removed until the new one is ready: a deadlock. Use <code>strategy: Recreate</code> for single-writer volumes (or <code>maxSurge: 0, maxUnavailable: 1</code>), or better, a StatefulSet.</p>
+      <p><b>2.</b> The disk was created at once in some zone, before scheduling, and the nodes with free capacity are in other zones. The Pod can only run in the disk's zone. Use <code>WaitForFirstConsumer</code> so the disk follows the scheduling decision.</p>
+      <p><b>3.</b> (a) A generic ephemeral volume (a real disk, deleted with the Pod), or <code>emptyDir</code> if the node's disk is large enough (set <code>sizeLimit</code>). (b) A PVC, with a StatefulSet. (c) An <code>emptyDir</code> mounted in both containers.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Storage">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why is <code>WaitForFirstConsumer</code> the right binding mode for zonal disks?</div>
+      <div class="q-opts"><button class="q-opt">It makes disks faster</button><button class="q-opt">The disk is created in the zone where the scheduler places the Pod, instead of a zone chosen blindly</button><button class="q-opt">It allows ReadWriteMany</button><button class="q-opt">It enables snapshots</button></div>
+      <div class="q-explain"><b>Scheduling first, then provisioning.</b></div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A claim with reclaim policy <code>Delete</code> is deleted. What happens to the data?</div>
+      <div class="q-opts"><button class="q-opt">It is kept until the namespace is deleted</button><button class="q-opt">It is moved to a snapshot</button><button class="q-opt">It stays on the node</button><button class="q-opt">The PersistentVolume and the underlying disk are deleted</button></div>
+      <div class="q-explain"><b>Delete means delete.</b> Use Retain and backups for important data.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="statefulsets">
+  <div class="section-head">
+    <span class="section-num">K4.2</span>
+    <div><h2>StatefulSets and Operators</h2><p>Stable identity for Pods that are not interchangeable, and controllers that know your software.</p></div>
+  </div>
+
+  <p class="lead-p">A <strong>StatefulSet</strong> manages Pods that each have a <em>stable identity</em>: a fixed ordinal name (<code>kafka-0</code>, <code>kafka-1</code>, <code>kafka-2</code>), a fixed DNS name through a headless Service, and their own PersistentVolumeClaim, created from a template, which follows the name through every reschedule. When <code>kafka-1</code>'s node dies, the replacement is again called <code>kafka-1</code>, resolves at the same name, and mounts the same disk. That is what replicated systems need: a broker or database replica that comes back as itself, with its data, so it only has to catch up instead of being rebuilt from scratch.</p>
+
+  <h3 id="sts-guarantees">What a StatefulSet guarantees</h3>
+  <ul>
+    <li><strong>Identity</strong>: Pod <code>&lt;name&gt;-&lt;ordinal&gt;</code>, DNS <code>&lt;name&gt;-&lt;ordinal&gt;.&lt;headless-service&gt;.&lt;namespace&gt;.svc.cluster.local</code>, claim <code>&lt;template&gt;-&lt;name&gt;-&lt;ordinal&gt;</code>.</li>
+    <li><strong>Ordering</strong> (with the default <code>podManagementPolicy: OrderedReady</code>): Pods are created 0, 1, 2, each only after the previous is ready, and removed in reverse order. <code>Parallel</code> drops the ordering for systems that do not need it, which makes scaling and recovery much faster.</li>
+    <li><strong>At most one Pod per identity</strong>: if a node becomes unreachable, the StatefulSet does <em>not</em> create a replacement until the old Pod is confirmed gone (its node is deleted, or marked with the <code>node.kubernetes.io/out-of-service</code> taint after a confirmed shutdown, or the Pod is force-deleted). Two Pods writing as <code>kafka-1</code> to the same disk would be far worse than a slow recovery. The price is that a lost node blocks its stateful Pods until a human or an automation confirms it.</li>
+    <li><strong>Updates</strong>: rolling, from the highest ordinal down, one Pod at a time, waiting for each to be ready. A <code>partition</code> value updates only ordinals at or above it, which allows staged (canary) updates of stateful sets.</li>
+    <li><strong>Claims outlive Pods</strong>: scaling down does not delete claims by default, so scaling up again reattaches the data. <code>persistentVolumeClaimRetentionPolicy</code> can delete them on scale-down or deletion.</li>
+  </ul>
+
+  <h3 id="operators">Operators</h3>
+  <p>A StatefulSet knows nothing about Kafka: it will happily restart a broker that leads partitions with no other in-sync replica, or roll all brokers while one is still recovering. An <strong>operator</strong> is a controller (Chapter 1) with that knowledge: you describe the system as a custom resource, and the operator creates and manages the StatefulSets (or Pods directly), Services, certificates and configuration, and performs operations such as rolling restarts and upgrades in an order the software tolerates. For Kafka the standard is <strong>Strimzi</strong>, a CNCF project; for PostgreSQL, <strong>CloudNativePG</strong> and others.</p>
+  <pre data-lang="yaml" data-title="A Kafka cluster with Strimzi, in KRaft mode (illustrative; not applied here)"><code>apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaNodePool
+metadata:
+  name: brokers
+  namespace: data
+  labels: {strimzi.io/cluster: events}
+spec:
+  replicas: 3
+  roles: [controller, broker]            # combined nodes; use separate pools in large clusters
+  storage:
+    type: jbod
+    volumes:
+      - {id: 0, type: persistent-claim, size: 500Gi, class: fast-ssd, deleteClaim: false}
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits:   {memory: 8Gi}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: events
+  namespace: data
+  annotations: {strimzi.io/node-pools: enabled, strimzi.io/kraft: enabled}
+spec:
+  kafka:
+    listeners:
+      - {name: tls, port: 9093, type: internal, tls: true, authentication: {type: tls}}
+    config:
+      default.replication.factor: 3
+      min.insync.replicas: 2
+      offsets.topic.replication.factor: 3
+    rack: {topologyKey: topology.kubernetes.io/zone}   # brokers spread over zones; replicas placed rack-aware
+  entityOperator:
+    topicOperator: {}                    # manages KafkaTopic resources
+    userOperator: {}                     # manages KafkaUser resources (mTLS or SCRAM credentials)
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: orders
+  namespace: data
+  labels: {strimzi.io/cluster: events}
+spec: {partitions: 12, replicas: 3, config: {retention.ms: 604800000}}</code></pre>
+  <p>The resource versions and annotations change between Strimzi releases (recent releases support only KRaft and node pools, and no longer need the two annotations); take the exact form from the documentation of the version you install.</p>
+  <div class="worked"><div class="w-head">Steps to run Kafka with Strimzi (on a real cluster; not run here)</div><div class="w-body">
+    <ol class="w-steps">
+      <li>Install the operator (Helm chart <code>strimzi-kafka-operator</code> or the release manifests) into its own namespace, configured to watch the namespaces that will hold clusters.</li>
+      <li>Create a StorageClass suited to Kafka (SSD, <code>WaitForFirstConsumer</code>, <code>Retain</code>, expandable) and make sure nodes exist in three zones.</li>
+      <li>Apply the <code>KafkaNodePool</code> and <code>Kafka</code> resources. The operator creates the broker Pods (one PVC each), Services, a cluster CA and certificates, and reports <code>Ready</code> in the Kafka resource's status when the cluster is up.</li>
+      <li>Create topics and users as <code>KafkaTopic</code> and <code>KafkaUser</code> resources in git (Chapter 5), so they are reviewed and reconciled like everything else. Applications mount the Secret the User Operator creates for their credentials.</li>
+      <li>Add a PodDisruptionBudget (Strimzi creates one allowing one broker down) and test a node drain in a staging cluster: the operator and the budget must keep at least two in-sync replicas for every partition throughout.</li>
+      <li>For upgrades, change the Kafka version in the resource; the operator rolls brokers one at a time, waiting for each to rejoin and for partitions to be back in sync. Monitor under-replicated partitions throughout (<a href="guide-ds-03-kafka-internals.html">Distributed Systems, Chapter 3</a>).</li>
+    </ol>
+  </div></div>
+  <div class="callout tip"><span class="callout-title">Should you run databases on Kubernetes?</span>A managed service (RDS, Cloud SQL, Confluent Cloud, Amazon MSK) removes most of the operational work, including backups, upgrades and failover, at a price. Running state on Kubernetes with a mature operator is reasonable when you need portability, cost control at scale or features the managed offering lacks, and you have people to own it: someone must understand storage performance, zone failures, backups and restores, and the operator's own failure modes. The worst choice is a hand-written StatefulSet for a database with no operator and no tested restore.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K4.2</span>
+    <ol>
+      <li>A three-broker Kafka StatefulSet runs with <code>OrderedReady</code>. <code>kafka-0</code> fails its readiness probe for an hour after a disk issue. What happens if you scale to four brokers, and if <code>kafka-2</code>'s node fails?</li>
+      <li>Why does the StatefulSet not replace <code>kafka-1</code> when its node becomes unreachable, while a Deployment would replace its Pod after about five minutes?</li>
+      <li>What does Strimzi's rolling restart do differently from <code>kubectl rollout restart statefulset</code>?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> With <code>OrderedReady</code>, the controller makes no progress past a Pod that is not ready: creating <code>kafka-3</code> waits for <code>kafka-0</code>, so the scale-up stalls. If <code>kafka-2</code>'s node fails, its replacement is first held until the old Pod is confirmed gone, and an unready <code>kafka-0</code> can hold it back further. Kafka-aware operators use <code>Parallel</code> management or manage Pods directly to avoid this coupling.</p>
+      <p><b>2.</b> An unreachable node may still be running the Pod (a network partition, not a crash). For a Deployment, a duplicate stateless Pod is harmless. For a StatefulSet, two Pods with the same identity could both write to the same data or both act as the same broker, corrupting it. Kubernetes chooses safety: wait for confirmation that the old Pod is gone.</p>
+      <p><b>3.</b> It restarts brokers one at a time in an order that avoids taking down the controller or a partition's last in-sync replica, waits after each until the broker has rejoined and its partitions are in sync again, and can skip or defer brokers whose restart would make partitions under-replicated. <code>kubectl rollout restart</code> only waits for readiness, which says the broker process is up, not that it has caught up.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · StatefulSets and operators">
+    <div class="q" data-answer="2">
+      <div class="q-text">What stays the same when a StatefulSet Pod is rescheduled to another node?</div>
+      <div class="q-opts"><button class="q-opt">Its IP address</button><button class="q-opt">Its node</button><button class="q-opt">Its name, DNS name and claim (so its data)</button><button class="q-opt">Nothing</button></div>
+      <div class="q-explain"><b>Stable identity</b>; the IP still changes, which is why clients use the DNS name.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is an operator?</div>
+      <div class="q-opts"><button class="q-opt">A controller that manages a custom resource with domain knowledge of the software it runs</button><button class="q-opt">A cluster administrator</button><button class="q-opt">A kubectl plugin</button><button class="q-opt">A kind of StatefulSet</button></div>
+      <div class="q-explain"><b>Custom resource + controller.</b> Chapter 1 built the controller half.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="rollouts">
+  <div class="section-head">
+    <span class="section-num">K4.3</span>
+    <div><h2>Probes and Rolling Updates</h2><p>How Kubernetes knows a Pod can serve, and how a Deployment replaces Pods without dropping capacity.</p></div>
+  </div>
+
+  <p class="lead-p">The kubelet runs up to three probes against every container, each an HTTP request, a TCP connection, a gRPC health check or a command, and each with a different consequence. Getting them right is the difference between a platform that heals itself and one that turns a slow database into a cluster-wide restart storm.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Probe</th><th>Question</th><th>On failure</th><th>Spring Boot endpoint</th></tr></thead>
+    <tbody>
+      <tr><td><b>startup</b></td><td>Has the application finished starting?</td><td>Keep waiting until <code>failureThreshold × periodSeconds</code>, then restart the container. Liveness and readiness are not run until it succeeds.</td><td>usually the liveness endpoint</td></tr>
+      <tr><td><b>readiness</b></td><td>Should this Pod receive traffic now?</td><td>Removed from Service endpoints (not restarted); added back when it passes</td><td><code>/actuator/health/readiness</code></td></tr>
+      <tr><td><b>liveness</b></td><td>Is the process broken beyond self-repair?</td><td>The container is restarted</td><td><code>/actuator/health/liveness</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>Spring Boot models this directly: an application has a <code>LivenessState</code> (CORRECT or BROKEN) and a <code>ReadinessState</code> (ACCEPTING_TRAFFIC or REFUSING_TRAFFIC), exposed as the two health groups above when probes are enabled (automatically when Boot detects it runs on Kubernetes). The program below runs <code>ShopApp</code>, a small Spring Boot 4.2 web application with one endpoint that can be made slow, checks both probes, makes the application refuse traffic and accept it again, and then shuts it down gracefully while a 3-second request is in flight.</p>
+  <pre data-lang="java" data-title="shop/GracefulShutdown.java — probes and graceful shutdown of a real Spring Boot app (Java 17, Spring Boot 4.2.0)"><code>package shop;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
+import org.springframework.context.ConfigurableApplicationContext;
+
+/** Probes and graceful shutdown of ShopApp: what Kubernetes sees, and what happens to a request in flight. */
+public class GracefulShutdown {
+    static final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    static long t0;
+
+    public static void main(String[] args) throws Exception {
+        ConfigurableApplicationContext ctx = SpringApplication.run(ShopApp.class,
+                "--server.port=18081", "--spring.main.banner-mode=off", "--logging.level.root=warn",
+                "--server.shutdown=graceful",                           // finish in-flight requests on shutdown
+                "--spring.lifecycle.timeout-per-shutdown-phase=20s",    // but no longer than this
+                "--management.endpoint.health.probes.enabled=true",     // automatic when Boot detects Kubernetes
+                "--management.endpoints.web.exposure.include=health");
+        t0 = System.nanoTime();
+        log("liveness  " + get("/actuator/health/liveness") + "   readiness " + get("/actuator/health/readiness"));
+
+        // The app decides it cannot serve (e.g. its cache is warming): readiness only, liveness untouched
+        AvailabilityChangeEvent.publish(ctx, ReadinessState.REFUSING_TRAFFIC);
+        log("app publishes REFUSING_TRAFFIC -&gt; liveness " + get("/actuator/health/liveness") + "   readiness " + get("/actuator/health/readiness"));
+        AvailabilityChangeEvent.publish(ctx, ReadinessState.ACCEPTING_TRAFFIC);
+        log("app publishes ACCEPTING_TRAFFIC -&gt; readiness " + get("/actuator/health/readiness"));
+
+        // A slow request is in flight when the pod is told to stop
+        t0 = System.nanoTime();
+        CompletableFuture&lt;String&gt; slow = CompletableFuture.supplyAsync(() -&gt; get("/checkout?ms=3000"));
+        Thread.sleep(500);
+        log("SIGTERM (the kubelet stops the container; here: context close, the same shutdown path)");
+        Thread closer = new Thread(ctx::close);
+        closer.start();
+        Thread.sleep(500);
+        log("new request during shutdown       -&gt; " + get("/checkout"));
+        log("in-flight request finished        -&gt; " + slow.join());
+        closer.join();
+        log("context closed, the JVM can exit");
+    }
+
+    static String get(String path) {
+        try {
+            HttpResponse&lt;String&gt; r = http.send(HttpRequest.newBuilder(URI.create("http://localhost:18081" + path))
+                    .timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
+            return r.statusCode() + " " + r.body();
+        } catch (IOException e) {
+            return "refused (" + e.getClass().getSimpleName() + ")";
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static synchronized void log(String s) {
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        System.out.printf("t=%4.1f s  %s%n", Math.round(ms / 100.0) / 10.0, s);
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output (identical over two runs)"><code>t= 0.4 s  liveness  200 {"status":"UP"}   readiness 200 {"status":"UP"}
+t= 0.4 s  app publishes REFUSING_TRAFFIC -&gt; liveness 200 {"status":"UP"}   readiness 503 {"status":"OUT_OF_SERVICE"}
+t= 0.4 s  app publishes ACCEPTING_TRAFFIC -&gt; readiness 200 {"status":"UP"}
+t= 0.5 s  SIGTERM (the kubelet stops the container; here: context close, the same shutdown path)
+t= 1.0 s  new request during shutdown       -&gt; refused (ConnectException)
+t= 3.0 s  in-flight request finished        -&gt; 200 ok
+t= 3.1 s  context closed, the JVM can exit</code></pre>
+  <p>Readiness and liveness are independent: when the application published <code>REFUSING_TRAFFIC</code>, readiness answered <code>503 OUT_OF_SERVICE</code> while liveness stayed <code>200 UP</code>, so Kubernetes would stop routing to the Pod without restarting it. That is the right behaviour for a temporary inability to serve (a cache warming, a circuit open to a critical dependency). The shutdown part is the subject of section 4: the in-flight request completed with <code>200 ok</code> after 3 s, but a new request half a second after the shutdown began was <em>refused</em>.</p>
+  <pre data-lang="yaml" data-title="Probes for a Spring Boot service (illustrative; not applied here)"><code>startupProbe:
+  httpGet: {path: /actuator/health/liveness, port: http}
+  periodSeconds: 5
+  failureThreshold: 36            # up to 3 minutes to start; then liveness takes over
+readinessProbe:
+  httpGet: {path: /actuator/health/readiness, port: http}
+  periodSeconds: 5
+  failureThreshold: 2             # out of the endpoints within ~10 s of trouble
+livenessProbe:
+  httpGet: {path: /actuator/health/liveness, port: http}
+  periodSeconds: 10
+  failureThreshold: 3             # restart only after 30 s of being broken</code></pre>
+  <div class="callout warn"><span class="callout-title">Never put dependencies in the liveness probe</span>If liveness checks the database, a database outage makes every Pod fail liveness, and Kubernetes restarts all of them, repeatedly, while the database recovers; each restart costs a JVM warm-up and drops in-flight work. Liveness should fail only for a state a restart fixes (a deadlock, a corrupted internal state). Spring Boot's liveness group includes no external checks by default; keep it that way. Be careful with readiness too: if every replica checks the same dependency, an outage of the dependency removes every Pod from the Service, turning degraded service into no service. Include in readiness only what makes <em>this</em> Pod unable to serve.</div>
+
+  <h3 id="rolling-update">Rolling updates</h3>
+  <p>When a Deployment's Pod template changes, the Deployment controller creates a new ReplicaSet and moves replicas from the old to the new in waves, bounded by two parameters: <code>maxSurge</code>, how many Pods above the desired count may exist, and <code>maxUnavailable</code>, how many below the desired count may be unavailable. Percentages are of the desired replicas, rounded up for surge and down for unavailability (25% each by default: 3 and 2 for 10 replicas). A new Pod counts as available once it has been ready for <code>minReadySeconds</code> (0 by default).</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🚀</span><h4>Rollout Lab: surge, unavailability and bad versions</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-rollout"></div>
+  </div>
+  <p>With the defaults (10 replicas, surge 3, unavailable 2, 30 s to become ready), the rollout takes <b>62 s</b>, never has fewer than 8 ready Pods, and runs at most 13 Pods at once. With surge 0 and unavailable 1 (the cautious choice when there is no spare capacity) it takes 310 s, one Pod at a time, never below 9. With surge 10 and unavailable 0 it takes 30 s at full capacity throughout, at the cost of briefly doubling the Pods. A version that crashes on start stops the rollout by itself: the controller never removes more old Pods than <code>maxUnavailable</code> allows, so it ends with <b>8 old Pods serving and 5 new ones crash-looping</b>, and after <code>progressDeadlineSeconds</code> the Deployment reports <code>ProgressDeadlineExceeded</code>, but it does not roll back on its own. The dangerous case is the version that passes readiness but returns errors: the rollout completes in 62 s as if all were well, the broken version serves 34% of requests on average while it rolls out, and then all of them. Recreate stops everything first: 30 s at zero capacity.</p>
+  <p>Roll back with <code>kubectl rollout undo deployment/checkout</code> (which scales the previous ReplicaSet back up through the same rolling mechanism) or, better, by reverting the change in git and letting GitOps apply it (Chapter 5).</p>
+
+  <h3 id="progressive">Progressive delivery</h3>
+  <p>Readiness cannot detect a version that is up but wrong. <strong>Canary</strong> releases can: send a small share of traffic to the new version, compare its error rate and latency with the old version's, and continue or abort automatically. Argo Rollouts and Flagger implement this as controllers: a <code>Rollout</code> resource replaces the Deployment, with steps (5% for 5 minutes, 25%, 50%, 100%) and analysis queries against Prometheus between steps; traffic is split by the Gateway API, a mesh or an ingress controller, or approximately by replica counts. A <strong>blue-green</strong> release runs the full new version beside the old and switches all traffic at once, with an instant switch back.</p>
+  <pre data-lang="yaml" data-title="A canary with Argo Rollouts and Prometheus analysis (illustrative; not applied here)"><code>apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: checkout, namespace: shop}
+spec:
+  replicas: 10
+  selector: {matchLabels: {app.kubernetes.io/name: checkout}}
+  template: { ... same Pod template as the Deployment ... }
+  strategy:
+    canary:
+      trafficRouting:
+        plugins: {argoproj-labs/gatewayAPI: {httpRoute: checkout, namespace: shop}}
+      steps:
+        - setWeight: 5
+        - pause: {duration: 5m}
+        - analysis: {templates: [{templateName: error-rate}]}   # abort if errors exceed the threshold
+        - setWeight: 25
+        - pause: {duration: 10m}
+        - analysis: {templates: [{templateName: error-rate}]}
+        - setWeight: 100</code></pre>
+
+  <div class="exercise"><span class="ex-title">Exercise K4.3</span>
+    <ol>
+      <li>A Deployment has 4 replicas with the default strategy. What are maxSurge and maxUnavailable in Pods? What if it has 1 replica?</li>
+      <li>A Spring Boot service takes 70 s to start. Its only probe is a liveness probe with <code>initialDelaySeconds: 30</code>, <code>periodSeconds: 10</code>, <code>failureThreshold: 3</code>. What happens on deploy, and how do you fix it?</li>
+      <li>In the Rollout Lab, find settings that finish in under 40 s without ever dropping below 10 ready Pods. What does it cost?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 25% of 4: surge ⌈1⌉ = 1, unavailable ⌊1⌋ = 1. With 1 replica: surge ⌈0.25⌉ = 1, unavailable ⌊0.25⌋ = 0; the new Pod starts beside the old one, which is removed only when the new one is ready: no downtime, if there is room for one extra Pod.</p>
+      <p><b>2.</b> Liveness starts failing at 30 s, and after three failures (around 50–60 s) the container is restarted, before it ever finishes starting: a restart loop, <code>CrashLoopBackOff</code>. Add a startup probe that allows enough time (for example <code>periodSeconds: 5, failureThreshold: 30</code>, 150 s) and drop the initial delay; also add a readiness probe so no traffic arrives before it is ready.</p>
+      <p><b>3.</b> maxUnavailable 0 and maxSurge 10 (or anything that creates all new Pods in one wave): 30 s, never below 10 ready. The cost is 20 Pods' worth of capacity during the rollout, which must exist in the cluster or be added by the autoscaler, which itself takes time.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Probes and rollouts">
+    <div class="q" data-answer="1">
+      <div class="q-text">What happens when a readiness probe fails?</div>
+      <div class="q-opts"><button class="q-opt">The container restarts</button><button class="q-opt">The Pod is removed from Service endpoints until it passes again</button><button class="q-opt">The Pod is rescheduled</button><button class="q-opt">The Deployment rolls back</button></div>
+      <div class="q-explain"><b>Readiness controls traffic; liveness controls restarts.</b></div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A new version passes readiness but returns HTTP 500 for 20% of requests. What stops the rollout?</div>
+      <div class="q-opts"><button class="q-opt">The readiness probe</button><button class="q-opt">progressDeadlineSeconds</button><button class="q-opt">maxUnavailable</button><button class="q-opt">Nothing in a plain Deployment; canary analysis on error rates would</button></div>
+      <div class="q-explain"><b>The Deployment controller only sees readiness.</b> Use Argo Rollouts, Flagger or a pipeline gate.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is checking the database in a liveness probe dangerous?</div>
+      <div class="q-opts"><button class="q-opt">A database outage restarts every replica repeatedly, making recovery slower and dropping work</button><button class="q-opt">Liveness probes cannot make network calls</button><button class="q-opt">It slows the database down</button><button class="q-opt">It disables readiness</button></div>
+      <div class="q-explain"><b>Restarts cannot fix a dependency.</b> Liveness should detect only states a restart fixes.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="shutdown">
+  <div class="section-head">
+    <span class="section-num">K4.4</span>
+    <div><h2>Disruptions and Graceful Shutdown</h2><p>Disruption budgets, and the race between endpoint removal and SIGTERM.</p></div>
+  </div>
+
+  <p class="lead-p">Pods are stopped all the time on purpose: rollouts, scale-downs, node upgrades, the cluster autoscaler emptying a node. These are <strong>voluntary disruptions</strong>, and Kubernetes gives you two tools to make them harmless: a budget that limits how many Pods may be disrupted at once, and a termination sequence that, configured correctly, finishes every request.</p>
+
+  <h3 id="pdb">PodDisruptionBudgets</h3>
+  <p>A <strong>PodDisruptionBudget</strong> (PDB) selects Pods by label and states <code>minAvailable</code> or <code>maxUnavailable</code>. Tools that remove Pods voluntarily use the <strong>Eviction API</strong> instead of deleting Pods directly, and the API server refuses an eviction (HTTP 429) that would break a budget. <code>kubectl drain</code>, node upgrades on managed clusters and the cluster autoscaler all evict, and they wait and retry when refused. Rollouts do not use evictions; their own <code>maxUnavailable</code> plays that role. Involuntary disruptions (a node crash) ignore budgets, but they do count against them: a budget that is already exhausted by a crashed Pod blocks further voluntary evictions.</p>
+  <pre data-lang="yaml" data-title="A disruption budget for checkout (illustrative; not applied here)"><code>apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: checkout, namespace: shop}
+spec:
+  maxUnavailable: 1                        # drains proceed one checkout Pod at a time
+  selector: {matchLabels: {app.kubernetes.io/name: checkout}}
+  unhealthyPodEvictionPolicy: AlwaysAllow  # a crash-looping Pod must not block node drains</code></pre>
+  <p>Two common mistakes. A budget of <code>minAvailable: 100%</code> (or <code>maxUnavailable: 0</code>) blocks every drain forever, so node upgrades hang until someone deletes it. And a budget for a single-replica Deployment with <code>minAvailable: 1</code> does the same: either run two replicas or accept the disruption.</p>
+
+  <h3 id="termination">The termination sequence</h3>
+  <p>When a Pod is deleted, it is marked <code>Terminating</code> with a deletion timestamp, and then two things happen <strong>in parallel, not in sequence</strong>:</p>
+  <figure class="diagram" role="img" aria-label="The termination race. At time zero the Pod is marked terminating. On the node, the kubelet runs the preStop hook, then sends SIGTERM, then after the grace period SIGKILL. In parallel, the EndpointSlice controller marks the endpoint as terminating and not ready, and each node's kube-proxy removes it from its rules at a different moment, the slowest several seconds later. If SIGTERM makes the application stop accepting connections before the slowest kube-proxy has updated, those nodes' new requests are refused"><svg viewBox="0 0 640 222"><defs><marker id="ah-k4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="10" y="20" class="d-s">t = 0: Pod marked Terminating</text>
+    <text x="10" y="58" class="d-t">kubelet</text>
+    <rect x="100" y="40" width="160" height="30" rx="6" class="d-ok"/><text x="180" y="60" class="d-s d-c">preStop (e.g. sleep 10)</text>
+    <rect x="262" y="40" width="200" height="30" rx="6" class="d-acc"/><text x="362" y="60" class="d-s d-c">SIGTERM: graceful shutdown</text>
+    <rect x="464" y="40" width="80" height="30" rx="6" class="d-bad"/><text x="504" y="60" class="d-s d-c">SIGKILL</text>
+    <text x="10" y="118" class="d-t">endpoints</text>
+    <rect x="100" y="100" width="90" height="30" rx="6" class="d-box"/><text x="145" y="120" class="d-s d-c">slice updated</text>
+    <path d="M190,115 H238" class="d-arrow" marker-end="url(#ah-k4b)"/>
+    <rect x="240" y="96" width="14" height="10" class="d-ok"/><rect x="240" y="110" width="40" height="10" class="d-ok"/><rect x="240" y="124" width="80" height="10" class="d-ok"/>
+    <text x="330" y="126" class="d-s">kube-proxy on each node, each at its own time</text>
+    <path d="M100,160 H600" class="d-arrow" marker-end="url(#ah-k4b)"/><text x="600" y="180" class="d-s" text-anchor="end">time; SIGKILL at terminationGracePeriodSeconds (30 s by default)</text>
+    <text x="100" y="212" class="d-s">safe when SIGTERM comes after the slowest node has updated</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K4.2 · The termination race. The grace period counts from t = 0 and includes the preStop hook.</p>
+  <ol>
+    <li>On the node, the kubelet runs the container's <code>preStop</code> hook, if any, then sends <strong>SIGTERM</strong> to the main process. When <code>terminationGracePeriodSeconds</code> (30 by default) has elapsed since the start, including the hook, it sends <strong>SIGKILL</strong>.</li>
+    <li>In the control plane, the EndpointSlice controller marks the endpoint as terminating and not ready; every kube-proxy (and every ingress controller, mesh proxy and client-side balancer) then stops sending new connections to it, each after its own delay, usually well under a second, but several seconds on a large or busy cluster.</li>
+  </ol>
+  <p>If the application stops accepting connections at SIGTERM, as Spring Boot's graceful shutdown does (the program showed a new request refused 0.5 s after shutdown began), then any client whose proxy has not yet updated gets <em>connection refused</em>. The fix is to keep serving for a few seconds after the Pod is marked terminating: a <strong>preStop sleep</strong>, after which SIGTERM triggers the graceful shutdown that finishes requests in flight.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🏁</span><h4>Shutdown Race Lab: preStop, propagation and the grace period</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-shutdown"></div>
+  </div>
+  <p>With graceful shutdown but no preStop sleep, SIGTERM arrives at once, the application stops accepting, and while the slowest of 20 nodes takes 5 s to update, <b>687 requests are refused</b>. A 5 s preStop sleep removes every refusal: the Pod keeps accepting until all nodes have updated, then finishes its requests in flight and is gone at 7.4 s. Make requests long (up to 30 s) with a 10 s sleep and the default 30 s grace period: no refusals, but <b>33 requests are cut off</b> by SIGKILL, because the grace period must cover the sleep plus the longest request; with 45 s, none are. An application that exits on SIGTERM without a sleep loses both ways: 687 refused and 599 in-flight requests cut off.</p>
+  <pre data-lang="yaml" data-title="Shutdown settings for a Spring Boot service (illustrative; not applied here)"><code>spec:
+  terminationGracePeriodSeconds: 45          # preStop sleep + longest request + margin
+  containers:
+    - name: checkout
+      lifecycle:
+        preStop:
+          sleep: {seconds: 10}               # native sleep action (Kubernetes 1.30+); else exec: ["sleep", "10"]
+      env:
+        - {name: SERVER_SHUTDOWN, value: graceful}
+        - {name: SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE, value: 30s}   # less than the grace period left</code></pre>
+  <div class="callout tip"><span class="callout-title">Shutting down Kafka consumers</span>A consumer that is killed without closing leaves its group only when its session times out (45 s by default in current clients), and its partitions sit unconsumed until then. On SIGTERM, Spring Kafka stops its listener containers, finishes the records in hand, commits offsets and closes the consumer, which leaves the group at once and triggers an immediate rebalance; make sure the grace period covers the longest batch. For rolling restarts, <em>static membership</em> (<code>group.instance.id</code> set to the Pod name, natural with a StatefulSet) lets a restarted consumer reclaim its partitions without a rebalance, if it returns within the session timeout.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K4.4</span>
+    <ol>
+      <li>A node drain is stuck. <code>kubectl get pdb -A</code> shows a budget with <code>ALLOWED DISRUPTIONS 0</code> for a Deployment with 3 replicas, one of which is in <code>CrashLoopBackOff</code>. Explain and give two fixes.</li>
+      <li>A service has requests of up to 20 s, a preStop sleep of 10 s and the default grace period. What fraction of a shutdown's in-flight requests can be cut off, and what should the grace period be?</li>
+      <li>In the Shutdown Race Lab, set the slowest propagation to 12 s. What preStop sleep do you need, and what grace period for requests of up to 3 s?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The budget (say <code>minAvailable: 2</code>) counts only healthy Pods: with one crash-looping, exactly 2 are available, so no eviction is allowed, and the drain waits forever for the Pod on the draining node. Fixes: set <code>unhealthyPodEvictionPolicy: AlwaysAllow</code> so unhealthy Pods can always be evicted; fix the crashing Pod; or run more replicas. Deleting the budget works but removes the protection.</p>
+      <p><b>2.</b> SIGTERM arrives at 10 s, and SIGKILL at 30 s, leaving 20 s. A request accepted just before SIGTERM may need 20 s and will just finish; but anything slower, or accepted while the shutdown phase timeout is shorter, is cut. Set the grace period to at least 10 + 20 + a margin, around 35–40 s, and Spring's <code>timeout-per-shutdown-phase</code> to about 25 s.</p>
+      <p><b>3.</b> A sleep of at least 12 s (13 for margin), and a grace period of at least 12 + 3 s plus margin; the default 30 s is enough.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Disruptions and shutdown">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which of these respects a PodDisruptionBudget?</div>
+      <div class="q-opts"><button class="q-opt">A node crashing</button><button class="q-opt">kubectl delete pod</button><button class="q-opt">kubectl drain, through the Eviction API</button><button class="q-opt">A rolling update</button></div>
+      <div class="q-explain"><b>Only evictions consult budgets.</b> Rolling updates use maxUnavailable instead.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why add a preStop sleep to a service that already has graceful shutdown?</div>
+      <div class="q-opts"><button class="q-opt">To delay the readiness probe</button><button class="q-opt">Endpoint removal propagates in parallel with SIGTERM; the sleep keeps the Pod accepting until every proxy has stopped sending to it</button><button class="q-opt">To flush logs</button><button class="q-opt">Kubernetes requires it</button></div>
+      <div class="q-explain"><b>The termination race.</b> Graceful shutdown handles requests in flight; the sleep handles requests still on their way.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">When does the kubelet send SIGKILL?</div>
+      <div class="q-opts"><button class="q-opt">Immediately after SIGTERM</button><button class="q-opt">terminationGracePeriodSeconds after SIGTERM</button><button class="q-opt">When the preStop hook ends</button><button class="q-opt">terminationGracePeriodSeconds after the Pod was marked terminating, the preStop hook included</button></div>
+      <div class="q-explain"><b>The grace period includes the hook.</b> Size it for sleep + longest request.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Give the DNS name of the third broker of a StatefulSet named <code>kafka</code>, with headless Service <code>kafka-headless</code> in namespace <code>data</code>, and the name of its claim if the claim template is called <code>logs</code>.</li>
+      <li><span class="lvl e">warm-up</span>A Deployment has 20 replicas and <code>maxSurge: 25%</code>, <code>maxUnavailable: 10%</code>. How many Pods can exist at once, and how few can be ready, during a rollout?</li>
+      <li><span class="lvl m">core</span>Write the probes for a Spring Boot service that loads a 2 GB cache for 2 to 4 minutes at startup, must not receive traffic until the cache is loaded, and occasionally deadlocks under load.</li>
+      <li><span class="lvl m">core</span>During every deployment, a few hundred requests fail with "connection refused" and some with "connection reset". Diagnose with this chapter's concepts and give the configuration that fixes both.</li>
+      <li><span class="lvl m">core</span>Plan a node pool upgrade (all nodes replaced) for a cluster running a 3-broker Strimzi Kafka cluster across 3 zones, a 3-replica PostgreSQL cluster managed by CloudNativePG, and 40 stateless services. What must be in place, and in what order do things happen?</li>
+      <li><span class="lvl h">challenge</span>Design a release process for checkout that catches a version which passes readiness but has a 2% higher error rate, without ever exposing more than 5% of users to it, and that rolls back automatically. Cover the controller, traffic splitting, metrics, thresholds and what happens to the database schema.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Ordinals start at 0, so the third is <code>kafka-2</code>: <code>kafka-2.kafka-headless.data.svc.cluster.local</code>; claim <code>logs-kafka-2</code>.</p>
+      <p><b>2.</b> Surge ⌈5⌉ = 5: up to 25 Pods. Unavailable ⌊2⌋ = 2: at least 18 ready.</p>
+      <p><b>3.</b> A startup probe on the liveness endpoint with room for the slowest start (for example <code>periodSeconds: 10, failureThreshold: 30</code>, 5 minutes). A readiness probe on <code>/actuator/health/readiness</code>, with the application publishing <code>ReadinessState.REFUSING_TRAFFIC</code> until the cache is loaded (or a custom health indicator in the readiness group that reports the cache's state). A liveness probe on <code>/actuator/health/liveness</code>, with a custom check that detects the deadlock (for example a watchdog that sets <code>LivenessState.BROKEN</code> when a worker heartbeat stalls), and a threshold of about 30 s so a slow garbage collection does not trigger a restart.</p>
+      <p><b>4.</b> "Connection refused": the old Pods stop accepting at SIGTERM while some proxies still send new connections: add a preStop sleep longer than endpoint propagation. "Connection reset": in-flight requests or kept-alive connections are cut when the process dies: enable <code>server.shutdown=graceful</code>, make the grace period cover sleep plus the longest request, and make sure clients retry idempotent requests on reset (an idle pooled connection closed by the server is unavoidable). Also check that new Pods become ready only when they can serve, and that the rollout keeps enough capacity (<code>maxUnavailable</code>).</p>
+      <p><b>5.</b> In place first: PDBs for every workload (Strimzi's allows one broker down; CloudNativePG's protects the primary and quorum; stateless services with <code>maxUnavailable: 1</code> or 10–25%); topology spread so that every zone has replicas; <code>WaitForFirstConsumer</code> and zonal capacity so stateful Pods can return to their disks' zones; graceful shutdown everywhere. Order: add new nodes (surge capacity), then cordon and drain old nodes one zone at a time, one node at a time; evictions wait for budgets: the Kafka broker on a node moves only when all partitions are in sync, the PostgreSQL operator switches over the primary before its Pod is evicted, stateless Pods reschedule onto the new nodes. Watch under-replicated partitions, replication lag and error rates between nodes; pause if any budget blocks for long, rather than forcing it.</p>
+      <p><b>6.</b> Argo Rollouts (or Flagger) with Gateway API or mesh traffic splitting: steps of 1%, 5% (held for 15–30 minutes each, long enough to collect thousands of requests), with analysis comparing the canary's 5xx rate against the stable version's over the same window, and failing when the difference exceeds, say, 1 percentage point with a minimum request count, plus a latency check. Abort triggers an immediate shift back to 0% and scales the canary down. Users: with weighted routing by request, many users touch the canary occasionally; to keep exposure per user, route by a hashed user header so the same 5% of users see it. Schema: use expand-and-contract migrations, so both versions work on the same schema throughout (add columns before the code that uses them, remove them only after the old version is gone), which makes rollback safe.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Kubernetes documentation: Persistent Volumes, Storage Classes, StatefulSets</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">Binding modes, access modes, reclaim policies, ordering and update strategies.</span></li>
+    <li><span class="rl-title">Kubernetes documentation: Configure Liveness, Readiness and Startup Probes; Pod Lifecycle (termination of Pods)</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">Probe semantics and the exact termination sequence.</span></li>
+    <li><span class="rl-title">Specifying a Disruption Budget for your Application</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">How evictions, drains and budgets interact, including unhealthy Pod eviction.</span></li>
+    <li><span class="rl-title">Spring Boot reference: Kubernetes Probes, Application Availability, Graceful Shutdown</span><span class="rl-meta">docs.spring.io</span><span class="rl-why">The availability states and settings used in the GracefulShutdown program.</span></li>
+    <li><span class="rl-title">Strimzi documentation: Deploying and Managing</span><span class="rl-meta">strimzi.io</span><span class="rl-why">Node pools, KRaft, listeners, rolling updates and the topic and user operators.</span></li>
+    <li><span class="rl-title">Argo Rollouts and Flagger documentation</span><span class="rl-meta">argoproj.github.io · flagger.app</span><span class="rl-why">Canary and blue-green controllers with metric analysis.</span></li>
+    <li><span class="rl-title">Kubernetes Patterns, 2nd edition</span><span class="rl-meta">Ibryam &amp; Huß · O'Reilly, 2023</span><span class="rl-why">Health probes, managed lifecycle, stateful services and operators as reusable patterns.</span></li>
+    <li><span class="rl-title">Release It!, 2nd edition</span><span class="rl-meta">Nygard · Pragmatic Bookshelf, 2018</span><span class="rl-why">Deployments, health checks and failure modes from the application's side.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>State with identity, change without dropped requests.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="PVC, StorageClass, PV">The claim is the request, the class the recipe, the volume the disk that was made (by a CSI driver).</div>
+    <div class="flash" data-front="WaitForFirstConsumer">Provision the disk where the Pod is scheduled; zonal disks then pin the Pod to that zone.</div>
+    <div class="flash" data-front="Access modes">RWO (one node), RWOP (one Pod), ROX, RWX (network filesystems).</div>
+    <div class="flash" data-front="StatefulSet guarantees">Stable name, DNS and claim per ordinal; ordered by default; never two Pods with one identity.</div>
+    <div class="flash" data-front="Unreachable node, StatefulSet">No replacement until the old Pod is confirmed gone (node deleted, out-of-service taint, force delete).</div>
+    <div class="flash" data-front="Operator">Custom resource + controller with domain knowledge: Strimzi for Kafka, CloudNativePG for PostgreSQL.</div>
+    <div class="flash" data-front="Probes">Startup: still starting? Readiness: send traffic? Liveness: restart? Never dependencies in liveness.</div>
+    <div class="flash" data-front="Spring Boot availability">LivenessState and ReadinessState, exposed at /actuator/health/liveness and /readiness.</div>
+    <div class="flash" data-front="maxSurge / maxUnavailable">Pods above desired (rounded up) / ready Pods below desired (rounded down). 25% each by default.</div>
+    <div class="flash" data-front="Bad rollouts">Crashing versions stall at maxUnavailable; versions that pass readiness but fail requests complete. Canary analysis catches them.</div>
+    <div class="flash" data-front="PodDisruptionBudget">Limits voluntary evictions (drains, autoscaler). Use unhealthyPodEvictionPolicy: AlwaysAllow; never budget 0 disruptions.</div>
+    <div class="flash" data-front="Termination race">Endpoint removal and preStop/SIGTERM run in parallel; propagation takes seconds.</div>
+    <div class="flash" data-front="Clean shutdown recipe">preStop sleep > propagation; server.shutdown=graceful; grace period > sleep + longest request.</div>
+    <div class="flash" data-front="Kafka consumers on shutdown">Close the consumer to leave the group at once; static membership avoids rebalances on rolling restarts.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Check every Deployment you own for a startup, readiness and liveness probe, and for dependencies in liveness.</li>
+      <li>During a deployment, count refused and reset connections at the caller (client metrics or ingress logs); if there are any, apply the shutdown recipe and measure again.</li>
+      <li>Extend <code>GracefulShutdown.java</code> with a 2-second sleep before closing the context, playing the preStop hook, and show that the request sent at 1.0 s now succeeds.</li>
+      <li>List the PDBs in a cluster you use and find any that allow 0 disruptions.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-k8s-04.js"></script>
+</body>
+</html>

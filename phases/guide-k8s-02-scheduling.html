@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kubernetes 2 · Scheduling and Resources — The One Guide</title>
+<meta name="description" content="Resources in Kubernetes: requests and limits, node allocatable, QoS classes, OOM kills and node-pressure eviction, CPU limits as CFS quotas and the throttling they cause, sizing the JVM's heap, threads and garbage collector in a container, the scheduler's filter and score phases, affinity, taints and topology spread, and horizontal, vertical and cluster autoscaling.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="33">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Kubernetes · Chapter 2 · The One Guide Library</span>
+      <h1>Scheduling <span class="accent">and Resources</span></h1>
+      <p class="lede">Most Kubernetes incidents in JVM shops are resource incidents: a service <strong>OOMKilled</strong> although its heap was fine, p99 latency that doubles under a CPU limit the service never reaches on average, Pods <strong>Pending</strong> on a cluster that looks half empty, an autoscaler that adds replicas too late. Each comes from a precise mechanism: requests that the scheduler reserves, limits that the Linux kernel enforces, a JVM that sizes itself from what the container shows it, and a scheduler that places Pods by rules you can read. This chapter works through each mechanism with programs and simulations, and ends with rules for sizing a Spring Boot service.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapter 1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">K2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain what requests and limits do for CPU and memory, work out a Pod's QoS class, and predict which Pods die first under memory pressure</li>
+      <li>Explain CFS throttling, read its metrics, and decide whether a service should have a CPU limit</li>
+      <li>Predict the heap size, CPU count and garbage collector a JVM chooses in a container, and size a Spring Boot service's memory limit from its real footprint</li>
+      <li>Follow the scheduler's filter and score phases, and use node selectors, affinity, taints and topology spread to place Pods</li>
+      <li>Configure horizontal, vertical and cluster autoscaling, and predict how they interact</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="requests">
+  <div class="section-head">
+    <span class="section-num">K2.1</span>
+    <div><h2>Requests, Limits and QoS</h2><p>What the scheduler reserves, what the kernel enforces, and who is killed first.</p></div>
+  </div>
+
+  <p class="lead-p">Every container can declare, for CPU and for memory, a <strong>request</strong> and a <strong>limit</strong>. They are often described together, but they act at different times through different components. The request is a <em>reservation</em> used by the scheduler when placing the Pod and by the kernel when CPU is contended. The limit is a <em>ceiling</em> enforced by the kernel's control groups (cgroups) on the node, all the time.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>CPU (in cores or millicores: <code>500m</code> = half a core)</th><th>Memory (in bytes: <code>512Mi</code>, <code>2Gi</code>)</th></tr></thead>
+    <tbody>
+      <tr><td><b>request</b></td><td>The scheduler places the Pod only on a node whose unrequested CPU covers it. On the node it becomes a cgroup <em>weight</em>: when containers compete, CPU time is shared in proportion to requests. When the node is idle, a container may use more.</td><td>The scheduler places the Pod only where unrequested memory covers it. On the node it does not reserve anything by itself, but it sets the OOM score and the eviction order: containers using more than their request are the first to go.</td></tr>
+      <tr><td><b>limit</b></td><td>Becomes a CFS bandwidth quota: at most <em>limit × 100 ms</em> of CPU time per 100 ms period. Above it the container is <b>throttled</b> (paused until the next period), never killed.</td><td>Becomes the cgroup's <code>memory.max</code>. Above it the kernel's OOM killer kills a process in the container: the container exits with code 137 and reason <code>OOMKilled</code>, and the kubelet restarts it.</td></tr>
+      <tr><td><b>unset</b></td><td>No request: the Pod is placed as if it needed nothing and gets the minimum weight. No limit: it may use any idle CPU on the node.</td><td>No request: placed as if it needed nothing; first in line for eviction. No limit: may use all the node's memory, until the node runs short and the kubelet evicts it.</td></tr>
+    </tbody>
+  </table></div>
+  <p>The scheduler compares the <em>sum of requests</em> with the node's <strong>allocatable</strong> resources, not with actual use. A node full of Pods requesting 4 CPUs is "full" at 4 requested CPUs even if they use 0.3; a node of Pods with no requests is never full, however busy. That is why accurate requests matter more than anything else in this chapter: they are the only information the scheduler and the cluster autoscaler have.</p>
+
+  <figure class="diagram" role="img" aria-label="Node allocatable. A node's capacity of 16 GiB memory is divided into system reserved, kube reserved and the eviction threshold, with the remainder, allocatable, available to Pods. Inside allocatable, Pod requests are stacked; limits can extend beyond allocatable, which is overcommitment"><svg viewBox="0 0 640 170"><defs><marker id="ah-k2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <text x="10" y="20" class="d-s">node capacity: 16 GiB memory</text>
+    <rect x="10" y="30" width="60" height="44" rx="6" class="d-bad"/><text x="40" y="50" class="d-s d-c">system</text><text x="40" y="64" class="d-s d-c">reserved</text>
+    <rect x="72" y="30" width="60" height="44" rx="6" class="d-bad"/><text x="102" y="50" class="d-s d-c">kube</text><text x="102" y="64" class="d-s d-c">reserved</text>
+    <rect x="134" y="30" width="56" height="44" rx="6" class="d-bad"/><text x="162" y="50" class="d-s d-c">eviction</text><text x="162" y="64" class="d-s d-c">threshold</text>
+    <rect x="192" y="30" width="438" height="44" rx="6" class="d-ok"/><text x="411" y="56" class="d-t d-c">allocatable: what Pods' requests may add up to</text>
+    <rect x="192" y="92" width="120" height="30" rx="6" class="d-acc"/><text x="252" y="112" class="d-s d-c">checkout 2 Gi</text>
+    <rect x="314" y="92" width="190" height="30" rx="6" class="d-acc"/><text x="409" y="112" class="d-s d-c">search 4 Gi (limit 6 Gi)</text>
+    <rect x="506" y="92" width="60" height="30" rx="6" class="d-acc"/><text x="536" y="112" class="d-s d-c">1 Gi</text>
+    <rect x="440" y="128" width="190" height="26" rx="6" class="d-box" stroke-dasharray="4 3"/><text x="535" y="145" class="d-s d-c">limits may add up to more</text>
+    <text x="192" y="166" class="d-s">requests: sum ≤ allocatable (scheduler)</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K2.1 · Allocatable is capacity minus what the kubelet keeps for the operating system, for Kubernetes' own daemons, and as an eviction margin. Requests must fit in allocatable; limits may add up to more, which is overcommitment, safe only as long as Pods do not all use their limits at once.</p>
+
+  <h3 id="qos">Quality-of-service classes</h3>
+  <p>From the requests and limits of all its containers, every Pod gets a <strong>QoS class</strong>, shown in <code>status.qosClass</code>:</p>
+  <ul>
+    <li><strong>Guaranteed</strong>: every container has CPU and memory limits, and requests equal to them. (A container with only limits gets requests equal to its limits by default, so it counts.)</li>
+    <li><strong>BestEffort</strong>: no container has any request or limit.</li>
+    <li><strong>Burstable</strong>: everything else.</li>
+  </ul>
+  <p>The class decides the Pod's <code>oom_score_adj</code>, the number Linux adds to a process's "badness" when choosing what to kill when the node itself runs out of memory: −997 for Guaranteed, 1000 for BestEffort, and for Burstable \( 1000 - 1000 \times \text{memory request} / \text{node memory} \), kept between 3 and 999 so that it always falls between the other two. The program applies the kubelet's rules to five Pods on a 16 GiB node:</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="qos.py — QoS class and OOM score adjustment (Python 3.9+)"><code>"""QoS class and OOM score of a pod, following the kubelet's rules."""
+GI = 1024 ** 3
+NODE_MEMORY = 16 * GI                                    # memory capacity of the node
+
+
+def qos_class(containers):
+    """containers: list of {"requests": {...}, "limits": {...}} with keys "cpu" and/or "memory"."""
+    guaranteed, any_set = True, False
+    for c in containers:
+        req, lim = dict(c.get("requests", {})), c.get("limits", {})
+        for r in ("cpu", "memory"):
+            if r in lim and r not in req:
+                req[r] = lim[r]                          # the API server defaults a missing request to the limit
+        if req or lim:
+            any_set = True
+        for r in ("cpu", "memory"):
+            if r not in lim or req.get(r) != lim[r]:
+                guaranteed = False
+    if not any_set:
+        return "BestEffort"
+    return "Guaranteed" if guaranteed else "Burstable"
+
+
+def oom_score_adj(qos, memory_request):
+    if qos == "Guaranteed":
+        return -997
+    if qos == "BestEffort":
+        return 1000
+    score = 1000 - (1000 * memory_request) // NODE_MEMORY
+    return max(3, min(score, 999))                       # Burstable stays between Guaranteed and BestEffort
+
+
+def memory_request(containers):
+    total = 0
+    for c in containers:
+        total += c.get("requests", {}).get("memory", c.get("limits", {}).get("memory", 0))
+    return total
+
+
+pods = {
+    "checkout (requests = limits)": [{"requests": {"cpu": 1000, "memory": 2 * GI}, "limits": {"cpu": 1000, "memory": 2 * GI}}],
+    "orders (limits only)": [{"limits": {"cpu": 500, "memory": GI}}],
+    "search (request &lt; limit)": [{"requests": {"cpu": 500, "memory": 4 * GI}, "limits": {"memory": 6 * GI}}],
+    "payments + bare sidecar": [{"requests": {"cpu": 500, "memory": GI}, "limits": {"cpu": 500, "memory": GI}}, {}],
+    "nightly-report (nothing set)": [{}],
+}
+print(f"{'pod':&lt;30}{'QoS class':&lt;12}oom_score_adj")
+for name, containers in pods.items():
+    q = qos_class(containers)
+    print(f"{name:&lt;30}{q:&lt;12}{oom_score_adj(q, memory_request(containers))}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>pod                           QoS class   oom_score_adj
+checkout (requests = limits)  Guaranteed  -997
+orders (limits only)          Guaranteed  -997
+search (request &lt; limit)      Burstable   750
+payments + bare sidecar       Burstable   938
+nightly-report (nothing set)  BestEffort  1000</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Qos.java — QoS class and OOM score adjustment (Java 17)"><code>import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** QoS class and OOM score of a pod, following the kubelet's rules. */
+public class Qos {
+    static final long GI = 1L &lt;&lt; 30;
+    static final long NODE_MEMORY = 16 * GI;                 // memory capacity of the node
+
+    record Container(Map&lt;String, Long&gt; requests, Map&lt;String, Long&gt; limits) {
+        static Container none() { return new Container(Map.of(), Map.of()); }
+    }
+
+    static String qosClass(List&lt;Container&gt; containers) {
+        boolean guaranteed = true, anySet = false;
+        for (Container c : containers) {
+            Map&lt;String, Long&gt; req = new HashMap&lt;&gt;(c.requests());
+            for (String r : List.of("cpu", "memory"))
+                if (c.limits().containsKey(r) &amp;&amp; !req.containsKey(r))
+                    req.put(r, c.limits().get(r));            // the API server defaults a missing request to the limit
+            if (!req.isEmpty() || !c.limits().isEmpty()) anySet = true;
+            for (String r : List.of("cpu", "memory"))
+                if (!c.limits().containsKey(r) || !c.limits().get(r).equals(req.get(r))) guaranteed = false;
+        }
+        if (!anySet) return "BestEffort";
+        return guaranteed ? "Guaranteed" : "Burstable";
+    }
+
+    static long oomScoreAdj(String qos, long memoryRequest) {
+        if (qos.equals("Guaranteed")) return -997;
+        if (qos.equals("BestEffort")) return 1000;
+        long score = 1000 - (1000 * memoryRequest) / NODE_MEMORY;
+        return Math.max(3, Math.min(score, 999));            // Burstable stays between Guaranteed and BestEffort
+    }
+
+    static long memoryRequest(List&lt;Container&gt; containers) {
+        long total = 0;
+        for (Container c : containers)
+            total += c.requests().getOrDefault("memory", c.limits().getOrDefault("memory", 0L));
+        return total;
+    }
+
+    public static void main(String[] args) {
+        Map&lt;String, List&lt;Container&gt;&gt; pods = new LinkedHashMap&lt;&gt;();
+        pods.put("checkout (requests = limits)", List.of(new Container(Map.of("cpu", 1000L, "memory", 2 * GI), Map.of("cpu", 1000L, "memory", 2 * GI))));
+        pods.put("orders (limits only)", List.of(new Container(Map.of(), Map.of("cpu", 500L, "memory", GI))));
+        pods.put("search (request &lt; limit)", List.of(new Container(Map.of("cpu", 500L, "memory", 4 * GI), Map.of("memory", 6 * GI))));
+        pods.put("payments + bare sidecar", List.of(new Container(Map.of("cpu", 500L, "memory", GI), Map.of("cpu", 500L, "memory", GI)), Container.none()));
+        pods.put("nightly-report (nothing set)", List.of(Container.none()));
+        System.out.printf("%-30s%-12s%s%n", "pod", "QoS class", "oom_score_adj");
+        pods.forEach((name, cs) -&gt; {
+            String q = qosClass(cs);
+            System.out.printf("%-30s%-12s%d%n", name, q, oomScoreAdj(q, memoryRequest(cs)));
+        });
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>pod                           QoS class   oom_score_adj
+checkout (requests = limits)  Guaranteed  -997
+orders (limits only)          Guaranteed  -997
+search (request &lt; limit)      Burstable   750
+payments + bare sidecar       Burstable   938
+nightly-report (nothing set)  BestEffort  1000</code></pre>
+    </div>
+  </div>
+  <p>Three lessons. <code>orders</code> set only limits and is Guaranteed anyway, because its requests were defaulted to its limits. One container without resources is enough to make a Pod Burstable: <code>payments</code> would be Guaranteed but for its bare sidecar. And among Burstable Pods, the one requesting less memory gets the higher score: <code>payments</code> (1 GiB requested, 938) dies before <code>search</code> (4 GiB, 750) if the kernel must choose.</p>
+
+  <h3 id="oom">Two ways to die of memory</h3>
+  <p>A container can be killed for memory in two different ways, and you fix them differently:</p>
+  <ol>
+    <li><strong>It exceeded its own limit.</strong> The kernel OOM-kills it inside its cgroup, whatever the node's state. <code>kubectl describe pod</code> shows <code>Last State: Terminated, Reason: OOMKilled, Exit Code: 137</code>, and the kubelet restarts the container (repeated, this becomes <code>CrashLoopBackOff</code>). Fix: the limit is too low for the process's real footprint, which for a JVM is far more than the heap (section 3).</li>
+    <li><strong>The node ran short.</strong> When available memory falls below the kubelet's eviction threshold (<code>memory.available&lt;100Mi</code> by default), the kubelet <strong>evicts</strong> whole Pods to protect the node: first those using more than their request, ranked by priority and by how far over their request they are. Evicted Pods show <code>Status: Failed, Reason: Evicted</code> and are replaced by their controllers on other nodes. If memory runs out faster than the kubelet reacts, the kernel's node-level OOM killer acts first, guided by <code>oom_score_adj</code>. Fix: requests that reflect real use, so the scheduler does not overpack nodes.</li>
+  </ol>
+  <div class="callout tip"><span class="callout-title">A sound default for services</span>For memory, set the limit equal to the request: memory cannot be throttled, only reclaimed by killing, so memory above the request is borrowed from neighbours who may want it back. For CPU, always set a request; whether to set a limit is the next section's question. Namespace defaults can be set with a <code>LimitRange</code> (default requests and limits for containers that declare none) and totals capped with a <code>ResourceQuota</code>.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K2.1</span>
+    <ol>
+      <li>A Pod has one container with <code>requests: {cpu: 250m, memory: 512Mi}</code> and <code>limits: {memory: 512Mi}</code>. What is its QoS class? What changes if you add <code>cpu: 250m</code> to its limits?</li>
+      <li>A node with 8 GiB allocatable runs four Pods, each requesting 1 GiB with a 3 GiB limit, each using 2.5 GiB. What happens, and which Pods are affected first?</li>
+      <li>A team's Pods request <code>cpu: 100m</code> "to fit more on a node" but use 800m each. What goes wrong, and when?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Burstable: CPU has a request but no limit. With <code>cpu: 250m</code> as the limit too, every resource has a limit equal to its request: Guaranteed.</p>
+      <p><b>2.</b> Use totals 10 GiB on an 8 GiB node, which is impossible: the node runs short long before. The kubelet evicts Pods using more than their requests, which here is all four (each uses 1.5 GiB more than requested), starting with the lowest priority and the largest excess; if memory falls too fast, the kernel OOM-kills by score first. Limits far above requests overcommitted the node.</p>
+      <p><b>3.</b> The scheduler packs eight such Pods where only one or two fit by real use. When they get busy at the same time, CPU is shared by weight, so each gets a fraction of what it needs and latency rises everywhere on the node; the HPA, which measures utilization relative to the request (800%), scales out aggressively, and the cluster autoscaler sees nothing wrong, since requests fit. Requests must reflect normal use.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Requests, limits and QoS">
+    <div class="q" data-answer="2">
+      <div class="q-text">What happens when a container uses more CPU than its limit?</div>
+      <div class="q-opts"><button class="q-opt">It is OOM-killed</button><button class="q-opt">It is evicted</button><button class="q-opt">It is throttled until the next CFS period</button><button class="q-opt">Nothing: CPU limits are advisory</button></div>
+      <div class="q-explain"><b>CPU is compressible.</b> Excess CPU use is delayed, not punished; excess memory use is killed.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does the scheduler compare against a node's allocatable resources?</div>
+      <div class="q-opts"><button class="q-opt">The sum of the requests of the Pods on it, plus the new Pod's</button><button class="q-opt">The node's actual CPU and memory use</button><button class="q-opt">The sum of limits</button><button class="q-opt">The number of Pods only</button></div>
+      <div class="q-explain"><b>Requests are reservations.</b> Actual use plays no part in scheduling.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A container shows <code>Reason: OOMKilled, Exit Code: 137</code>. What happened?</div>
+      <div class="q-opts"><button class="q-opt">The node ran short and the kubelet evicted the Pod</button><button class="q-opt">The container exceeded its own memory limit and the kernel killed it</button><button class="q-opt">The liveness probe failed</button><button class="q-opt">The JVM threw OutOfMemoryError</button></div>
+      <div class="q-explain"><b>137 = 128 + 9 (SIGKILL).</b> A Java <code>OutOfMemoryError</code> is different: the heap is full, the JVM is alive, and the exit code (if it exits) is set by the JVM.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cpu">
+  <div class="section-head">
+    <span class="section-num">K2.2</span>
+    <div><h2>CPU Limits and Throttling</h2><p>Why a service using half its limit can still be throttled, and what to do about it.</p></div>
+  </div>
+
+  <p class="lead-p">A CPU limit sounds like "this container may use at most one core". The kernel implements something different: the Completely Fair Scheduler's <strong>bandwidth control</strong> gives the container's cgroup a <em>quota</em> of CPU time per <em>period</em>, 100 ms by default. A limit of 1 means 100 ms of CPU time per 100 ms, and it can be spent by any number of threads on any number of cores. Eight threads running on eight cores spend it in 12.5 ms of wall-clock time; the whole container then stops for the remaining 87.5 ms. A JVM is exactly that kind of process: dozens of threads, and a garbage collector that uses many of them at once.</p>
+  <div class="eq"><span class="eq-label">CFS bandwidth control (cgroup v2 <code>cpu.max</code>)</span>
+    $$\text{quota} = \text{limit} \times \text{period}, \qquad \text{period} = 100\ \text{ms} \qquad \Rightarrow \qquad \text{a 1-core limit} = \texttt{cpu.max: 100000 100000}$$
+    <p class="eq-plain">In each period, once the cgroup has used its quota, all its threads wait for the next period. The kernel counts <code>nr_periods</code>, <code>nr_throttled</code> and <code>throttled_usec</code> in <code>cpu.stat</code>; cAdvisor exports them as <code>container_cpu_cfs_periods_total</code>, <code>container_cpu_cfs_throttled_periods_total</code> and <code>container_cpu_cfs_throttled_seconds_total</code>.</p>
+  </div>
+
+  <div class="demo">
+    <div class="demo-head"><span>⏱️</span><h4>Throttling Lab: a CPU limit, bursts and garbage collection</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-throttle"></div>
+  </div>
+  <p>With the defaults (1-core limit, 30 requests a second at 20 ms of CPU each, a young collection every second needing 150 ms of CPU across 8 GC threads), the service uses <b>0.76 cores</b> on average, comfortably under its limit. Yet <b>42%</b> of periods are throttled, and p99 latency is <b>209 ms</b>, against 39 ms on the same arrivals without a limit. The chart shows why: when a collection starts, eight threads spend whatever quota is left in a few milliseconds, and everything stops until the period ends; the worst GC pause grows from 19 ms to 151 ms. Reducing GC threads does not rescue it: with 2 threads, p99 is still 209 ms, and with 1 thread every collection takes 150 ms even without a limit. Raising the limit does: at 1.5 cores, 12% of periods are throttled and p99 is 74 ms; at 2 cores, 5% and 58 ms; at 3 cores, none, and 39 ms. Below the average demand (0.75 cores) the queue grows without bound. Note that the 0.76-core average would look perfectly healthy on a dashboard that shows CPU use per minute.</p>
+
+  <h3 id="limits-or-not">Should services have CPU limits?</h3>
+  <p>This is a genuine debate, and the answer depends on what you need to protect:</p>
+  <ul>
+    <li><strong>Without CPU limits</strong>, a container may use idle CPU on its node. CPU requests still guarantee each container its share under contention, through cgroup weights, so a noisy neighbour cannot starve you below your request; it can only use what you are not using. Latency-sensitive services avoid throttling entirely. Many platform teams therefore set CPU requests everywhere and CPU limits nowhere for services.</li>
+    <li><strong>With CPU limits</strong>, performance is predictable and does not depend on neighbours, which makes load tests and capacity plans honest (a service that only meets its SLO by borrowing idle CPU will fail on a busy node), and multi-tenant clusters can cap a tenant's use. If you set them, set them well above the average (two to four times the request for bursty JVM services), and alert on the throttled-periods ratio, not on CPU use.</li>
+  </ul>
+  <p>Either way, align the JVM with the limit, which the next section covers, and watch the throttling metrics after every change. Kubernetes 1.33 made <strong>in-place Pod resize</strong> beta and on by default: CPU and memory requests and limits can be changed through the Pod's <code>resize</code> subresource without restarting it, which the vertical autoscaler can use.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K2.2</span>
+    <ol>
+      <li>A container's limit is 500m. In one period, four threads each want 20 ms of CPU starting at the same moment. When does each finish, in wall-clock time?</li>
+      <li>Over one hour a container reports 36,000 periods, 9,000 of them throttled, and 0.4 cores of average use against a 1-core limit. Is it CPU-bound? What would you check and change?</li>
+      <li>In the Throttling Lab, keep the 1-core limit and 8 GC threads, and reduce the requests to 10 a second. Average use halves, yet periods are still throttled and p99 stays far above the unlimited case. Which of the two sources of bursts dominates now, and how can you tell from the chart and readouts? What changes at a 2-core limit?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The quota is 50 ms per 100 ms period. The four threads need 80 ms in total; running in parallel they spend 50 ms of quota in 12.5 ms of wall time, each having done 12.5 ms of its 20. They are throttled until the period ends at 100 ms, then need 7.5 ms each, 30 ms of quota, which takes another 7.5 ms. All four finish at about 107.5 ms, instead of 20 ms without a limit.</p>
+      <p><b>2.</b> 25% of periods throttled at 40% average use means it is burst-bound, not CPU-bound. Check how many threads run at once (GC threads, parallel streams, thread pools) and the latency percentiles. Change: raise or remove the CPU limit, or align thread counts with the limit (GC threads, <code>-XX:ActiveProcessorCount</code>), and keep watching the throttled ratio.</p>
+      <p><b>3.</b> Garbage collection. At 10 requests a second the service uses 0.37 cores, but 13% of periods are throttled and p99 is 121 ms against 39 ms; the worst GC pause is 151 ms against 19 ms. In the chart the red band follows the collection marked "GC"; counted over the 30 s, about 80% of the throttled milliseconds fall within 110 ms of a collection. At a 2-core limit, periods are almost never throttled and p99 returns to 39 ms, but a collection that starts late in a busy period still waits: the worst pause is 51 ms instead of 19.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · CPU throttling">
+    <div class="q" data-answer="3">
+      <div class="q-text">A container with a 2-core limit has 16 runnable threads on a 16-core node. How long can they all run in each 100 ms period?</div>
+      <div class="q-opts"><button class="q-opt">100 ms</button><button class="q-opt">200 ms</button><button class="q-opt">50 ms</button><button class="q-opt">12.5 ms, then they wait</button></div>
+      <div class="q-explain"><b>200 ms of quota / 16 threads = 12.5 ms each.</b></div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which metric reveals throttling that average CPU use hides?</div>
+      <div class="q-opts"><button class="q-opt">container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total</button><button class="q-opt">container_cpu_usage_seconds_total</button><button class="q-opt">Node load average</button><button class="q-opt">container_memory_working_set_bytes</button></div>
+      <div class="q-explain"><b>The ratio of throttled periods.</b> Pair it with latency percentiles.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Without a CPU limit, what stops a busy neighbour from starving your container?</div>
+      <div class="q-opts"><button class="q-opt">Nothing</button><button class="q-opt">CPU requests, which become cgroup weights that share contended CPU proportionally</button><button class="q-opt">The kubelet evicts the neighbour</button><button class="q-opt">The scheduler moves it</button></div>
+      <div class="q-explain"><b>Requests guarantee a share under contention</b>; limits cap use even when the node is idle.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="jvm">
+  <div class="section-head">
+    <span class="section-num">K2.3</span>
+    <div><h2>The JVM in a Container</h2><p>What the JVM decides from the limits it sees, and how big a Spring Boot service really is.</p></div>
+  </div>
+
+  <p class="lead-p">Since JDK 10 (and 8u191) the JVM is container-aware: it reads the cgroup's memory limit and CPU quota and sizes itself from them instead of from the node. Several defaults follow from what it reads: the maximum heap, the number of CPUs it believes it has (and so the size of the GC thread pool, the JIT compiler threads and the common ForkJoin pool), and even which garbage collector it uses. Getting these right is most of the work of running Java on Kubernetes.</p>
+
+  <h3 id="ergonomics">What the JVM chooses</h3>
+  <ul>
+    <li><strong>Heap</strong>: by default <code>MaxRAMPercentage=25</code>, a quarter of the container's memory limit, with a floor of about 125 MB; below about 250 MB of memory it uses half (<code>MinRAMPercentage=50</code>). For a service in a container, a quarter wastes memory: set <code>-XX:MaxRAMPercentage</code> explicitly, usually between 50 and 75.</li>
+    <li><strong>CPUs</strong>: <code>Runtime.availableProcessors()</code> returns the CPU limit rounded up, or the node's CPU count if there is no limit. Older JDKs (before 19, and some 11 and 17 updates) also derived it from the CPU <em>request</em>; check your version's behaviour rather than assuming. <code>-XX:ActiveProcessorCount=n</code> overrides it.</li>
+    <li><strong>Garbage collector</strong>: with fewer than 2 CPUs or less than about 1792 MB of memory, the JVM does not consider the machine "server class" and picks SerialGC, a single-threaded collector, instead of G1. A 1-CPU or 1 GiB container therefore gets SerialGC unless you choose: set <code>-XX:+UseG1GC</code> (or ZGC for large heaps and low pauses) explicitly.</li>
+    <li><strong>Thread pools</strong>: G1's parallel GC threads, the JIT compiler threads and <code>ForkJoinPool.commonPool()</code> (which backs parallel streams and <code>CompletableFuture.supplyAsync</code> without an executor) are sized from the CPU count. The common pool has <em>CPUs − 1</em> workers.</li>
+  </ul>
+  <p>The program prints what the JVM decided. It was run once per row with the flags shown, on JDK 17.0.7. <code>-XX:MaxRAM</code> and <code>-XX:ActiveProcessorCount</code> tell the JVM how much memory and how many CPUs to assume, which is what it would otherwise read from the cgroup, so the rows emulate containers of those sizes without a container runtime.</p>
+  <pre data-lang="java" data-title="JvmLimits.java — run as: java &lt;flags&gt; JvmLimits &lt;flags&gt; (Java 17)"><code>import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.util.concurrent.ForkJoinPool;
+import java.util.stream.Collectors;
+
+/** What the JVM decided from the memory and CPUs it believes it has. */
+public class JvmLimits {
+    public static void main(String[] args) {
+        Runtime rt = Runtime.getRuntime();
+        String gc = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .map(GarbageCollectorMXBean::getName).collect(Collectors.joining(", "));
+        System.out.printf("%-66s cpus=%d  max heap=%5d MiB  pool=%d  gc=%s%n",
+                String.join(" ", args), rt.availableProcessors(), rt.maxMemory() &gt;&gt; 20,
+                ForkJoinPool.commonPool().getParallelism(), gc);
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output (JDK 17.0.7, one run per row)"><code>-XX:MaxRAM=256m -XX:ActiveProcessorCount=1                         cpus=1  max heap=  121 MiB  pool=1  gc=Copy, MarkSweepCompact
+-XX:MaxRAM=512m -XX:ActiveProcessorCount=1                         cpus=1  max heap=  123 MiB  pool=1  gc=Copy, MarkSweepCompact
+-XX:MaxRAM=2g -XX:ActiveProcessorCount=2                           cpus=2  max heap=  512 MiB  pool=1  gc=G1 Young Generation, G1 Old Generation
+-XX:MaxRAM=2g -XX:ActiveProcessorCount=2 -XX:MaxRAMPercentage=75   cpus=2  max heap= 1536 MiB  pool=1  gc=G1 Young Generation, G1 Old Generation
+-XX:MaxRAM=4g -XX:ActiveProcessorCount=8                           cpus=8  max heap= 1024 MiB  pool=7  gc=G1 Young Generation, G1 Old Generation</code></pre>
+  <p>At 256 MB and 512 MB the heap is the same, about 125 MB: at 256 MB, a half; at 512 MB, the 125 MB floor beats a quarter (128 MB minus a survivor space, as <code>maxMemory()</code> reports it). With 1 CPU the JVM picks SerialGC (<code>Copy</code> and <code>MarkSweepCompact</code> are its young and old collectors). At 2 GB and 2 CPUs it picks G1 and a 512 MB heap, a quarter, which <code>-XX:MaxRAMPercentage=75</code> raises to 1536 MB. With 2 CPUs the common ForkJoin pool has a single worker thread: a parallel stream on a 2-CPU container runs on the caller and one helper. One caveat about the emulation: <code>-XX:MaxRAM</code> does not feed the server-class check, which reads the machine's physical memory, so a row for 1 GB and 2 CPUs would wrongly show G1 here; a real 1 GiB container gets SerialGC. That row is left out.</p>
+
+  <h3 id="footprint">The heap is not the footprint</h3>
+  <p>A container's memory limit applies to the whole process, and the heap is only part of it. The JVM also needs metaspace for class metadata, the code cache for JIT-compiled code, a stack for every thread, the garbage collector's own data structures, symbol tables, direct and mapped byte buffers (Netty, Kafka clients), and memory allocated by native libraries. Native Memory Tracking (<code>-XX:NativeMemoryTracking=summary</code>, then <code>jcmd &lt;pid&gt; VM.native_memory summary</code>) reports most of it. The program below starts a small Spring Boot 4.2 web service with Actuator under an emulated 1 GB, 2-CPU limit, sends it 200 requests, and asks the JVM for its committed memory:</p>
+  <pre data-lang="java" data-title="shop/Footprint.java — start ShopApp with Native Memory Tracking and read its summary (Java 17, Spring Boot 4.2.0)"><code>package shop;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Start ShopApp with Native Memory Tracking under an emulated 1 GiB / 2 CPU limit and ask the JVM where its memory is. */
+public class Footprint {
+    public static void main(String[] args) throws Exception {
+        String java = ProcessHandle.current().info().command().orElse("java");
+        Process app = new ProcessBuilder(java, "-XX:NativeMemoryTracking=summary", "-XX:MaxRAM=1g", "-XX:ActiveProcessorCount=2",
+                "-cp", System.getProperty("java.class.path"), "shop.ShopApp",
+                "--server.port=18080", "--spring.main.banner-mode=off", "--logging.level.root=warn",
+                "--management.endpoints.web.exposure.include=health")
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            HttpClient http = HttpClient.newHttpClient();
+            waitUntilUp(http);
+            for (int i = 0; i &lt; 200; i++) {                // serve some traffic so the code and threads are warm
+                int code = http.send(HttpRequest.newBuilder(URI.create("http://localhost:18080/checkout")).build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+                if (code != 200) throw new IllegalStateException("HTTP " + code);
+            }
+            String jcmd = java.replaceAll("java(\\.exe)?$", "jcmd$1");
+            Process nmt = new ProcessBuilder(jcmd, String.valueOf(app.pid()), "VM.native_memory", "summary", "scale=MB").start();
+            String report = new String(nmt.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            System.out.println("Spring Boot service, -XX:MaxRAM=1g, after 200 requests (committed memory, MiB)");
+            for (String area : List.of("Java Heap", "Class", "Thread", "Code", "GC", "Compiler", "Internal", "Symbol", "Metaspace", "Other"))
+                print(report, area);
+            Matcher total = Pattern.compile("Total: reserved=(\\d+)MB, committed=(\\d+)MB").matcher(report);
+            if (total.find()) System.out.printf("%-10s %5s%n", "Total", total.group(2));
+            Matcher threads = Pattern.compile("\\(threads? #(\\d+)\\)").matcher(report);
+            if (threads.find()) System.out.println("threads: " + threads.group(1));
+        } finally {
+            app.destroy();
+        }
+    }
+
+    static void print(String report, String area) {
+        Matcher m = Pattern.compile("-\\s+" + Pattern.quote(area) + " \\(reserved=(\\d+)MB, committed=(\\d+)MB\\)").matcher(report);
+        if (m.find()) System.out.printf("%-10s %5s%n", area, m.group(2));
+    }
+
+    static void waitUntilUp(HttpClient http) throws InterruptedException {
+        for (int i = 0; i &lt; 120; i++) {
+            try {
+                if (http.send(HttpRequest.newBuilder(URI.create("http://localhost:18080/actuator/health")).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode() == 200) return;
+            } catch (IOException e) { /* not listening yet */ }
+            Thread.sleep(500);
+        }
+        throw new IllegalStateException("app did not start");
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output (one run; totals in other runs were 170 to 178 MB)"><code>Spring Boot service, -XX:MaxRAM=1g, after 200 requests (committed memory, MiB)
+Java Heap     42
+Class          6
+Thread         2
+Code          16
+GC            38
+Symbol         9
+Metaspace     32
+Total        178
+threads: 36</code></pre>
+  <p>After 200 requests, the heap has committed only 42 MB, but the process has committed 178 MB in total: <b>136 MB outside the heap</b>, of which the GC's structures (38 MB, G1's remembered sets and marking bitmaps), metaspace (32 MB, every Spring, Tomcat and Jackson class), the code cache (16 MB) and symbols (9 MB) are the largest. Smaller categories are omitted, so the rows do not add up to the total. Thread stacks show only 2 MB for 36 threads because stacks are committed as they are used; a busy Tomcat with 200 threads uses far more. And NMT does not see memory allocated by native libraries through <code>malloc</code> outside the JVM, nor the C library's arena overhead, which can add tens of megabytes in a container. The resident memory that the cgroup counts is what matters, and it is always larger than NMT's total.</p>
+
+  <div class="worked"><div class="w-head">Sizing the memory limit of a Spring Boot service</div><div class="w-body">
+    <p>A checkout service needs, by load test, a live heap of about 400 MB after full collections, and runs Tomcat with up to 200 threads plus a Kafka producer.</p>
+    <ol class="w-steps">
+      <li>Heap: live set × 2 to 3 for headroom, so collections are cheap and infrequent: <code>-Xmx</code> ≈ 1 GB. (With <code>MaxRAMPercentage</code>, choose the limit first and the percentage to land here.)</li>
+      <li>Non-heap, from NMT under load: metaspace ~80 MB for a larger application, code cache ~50 MB, GC structures ~5–10% of the heap for G1 (~80 MB), thread stacks 200 × up to 1 MB but typically ~0.5 MB used (~100 MB), direct buffers for Kafka and Netty (~64 MB, capped with <code>-XX:MaxDirectMemorySize</code>), other ~50 MB. About 430 MB.</li>
+      <li>Native allocations outside NMT and arena overhead: add 10–15% of the total, ~150 MB.</li>
+      <li>Total ≈ 1 GB + 430 MB + 150 MB ≈ 1.6 GB. Set the memory request and limit to <b>1.6Gi</b> and <code>-XX:MaxRAMPercentage=62</code> (62% of 1.6 GiB ≈ 1 GiB of heap).</li>
+      <li>Verify: run the load test in the cluster, watch <code>container_memory_working_set_bytes</code> (what the kubelet compares to the limit) over hours, including after traffic peaks, and check that it stays well under 1.6 GiB. Add <code>-XX:+ExitOnOutOfMemoryError</code> so that a full heap restarts the container instead of leaving a half-working process.</li>
+    </ol>
+    <div class="answer">The heap is about two thirds of the container. Setting <code>-Xmx</code> equal to the limit, or <code>MaxRAMPercentage=90</code>, guarantees an OOMKill the first time the non-heap parts grow; leaving the default 25% wastes three quarters of the memory you pay for.</div>
+  </div></div>
+
+  <pre data-lang="yaml" data-title="JVM settings for the checkout container (illustrative; not applied here)"><code>containers:
+  - name: checkout
+    image: registry.example.com/shop/checkout:1.4.0
+    resources:
+      requests: {cpu: "1", memory: 1600Mi}
+      limits:   {memory: 1600Mi}                 # no CPU limit; or 2-4x the request if your platform requires one
+    env:
+      - name: JAVA_TOOL_OPTIONS                   # read by every JVM in the container
+        value: >-
+          -XX:MaxRAMPercentage=62
+          -XX:+UseG1GC
+          -XX:ActiveProcessorCount=2
+          -XX:MaxDirectMemorySize=64m
+          -XX:+ExitOnOutOfMemoryError</code></pre>
+  <p>With no CPU limit, the JVM would see every CPU on the node and size its GC and compiler threads for, say, 32 cores; <code>-XX:ActiveProcessorCount</code> pins it to what the service actually gets. With a CPU limit, the JVM reads it and the flag is optional.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K2.3</span>
+    <ol>
+      <li>A container has a 512 MiB memory limit, 1 CPU and no JVM flags. Which collector, what maximum heap, and how many ForkJoin common pool workers? Is that reasonable for a Spring Boot service?</li>
+      <li>A service is OOMKilled every few days although heap dashboards never pass 60% of <code>-Xmx</code>. List three causes outside the heap and how to find each.</li>
+      <li>A team sets <code>-Xmx2g</code> in a container with a 2 GiB limit. What happens, and roughly when?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> SerialGC (1 CPU), a heap of about 125 MB (the floor; 123 MiB as the program reports it), and one ForkJoin worker (the minimum, since 1 − 1 = 0). For Spring Boot, the heap is cramped and 380 MB of the limit is unused: set <code>-XX:MaxRAMPercentage=60</code> or so. SerialGC is acceptable for a small heap on one CPU.</p>
+      <p><b>2.</b> Metaspace growth (a class-loader leak, or many generated proxies): NMT's Class and Metaspace lines over time. Direct buffers growing (Netty, Kafka, NIO): NMT's Other line, <code>BufferPoolMXBean</code>, and cap with <code>MaxDirectMemorySize</code>. Thread growth (an unbounded pool): the thread count in NMT or JFR. Native allocations by a library (compression, a JNI driver) or glibc arena fragmentation: the gap between the container's working set and NMT's total; try <code>MALLOC_ARENA_MAX=2</code> or jemalloc.</p>
+      <p><b>3.</b> As soon as the heap fills towards 2 GB, the process exceeds 2 GiB including its non-heap memory, and the kernel OOM-kills it. Typically after the first period of heavy load, or after hours, when the old generation has grown to its maximum.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The JVM in a container">
+    <div class="q" data-answer="1">
+      <div class="q-text">With no flags, what maximum heap does a JVM choose in a container with a 4 GiB memory limit?</div>
+      <div class="q-opts"><button class="q-opt">4 GiB</button><button class="q-opt">1 GiB (25%)</button><button class="q-opt">3 GiB (75%)</button><button class="q-opt">A quarter of the node's memory</button></div>
+      <div class="q-explain"><b>MaxRAMPercentage defaults to 25</b>, applied to the container limit since JDK 10.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why can a 1-CPU container end up with SerialGC?</div>
+      <div class="q-opts"><button class="q-opt">G1 needs a GPU</button><button class="q-opt">Kubernetes disables G1</button><button class="q-opt">Below 2 CPUs or ~1.8 GB the JVM is not "server class" and picks SerialGC by default</button><button class="q-opt">SerialGC is always the default</button></div>
+      <div class="q-explain"><b>Ergonomics.</b> Choose the collector explicitly in containers.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the Footprint output, the heap had committed 42 MB. How much did the whole JVM commit?</div>
+      <div class="q-opts"><button class="q-opt">178 MB, and the cgroup sees more still</button><button class="q-opt">42 MB</button><button class="q-opt">1 GB</button><button class="q-opt">256 MB</button></div>
+      <div class="q-explain"><b>Non-heap memory is most of a small service's footprint.</b> Native allocations outside NMT add to it.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="scheduling">
+  <div class="section-head">
+    <span class="section-num">K2.4</span>
+    <div><h2>The Scheduler and Autoscaling</h2><p>Filter, score, bind; and the three autoscalers that change Pods and nodes.</p></div>
+  </div>
+
+  <p class="lead-p">The scheduler takes Pods without a node from a priority queue, one at a time, and runs a <strong>scheduling cycle</strong> for each: <em>filter</em> the nodes to those that can run it, <em>score</em> the survivors, pick the highest, and write a binding. Every step is a plugin of the scheduling framework, and every reason you see in a <code>FailedScheduling</code> event is a filter plugin's message.</p>
+
+  <figure class="diagram" role="img" aria-label="The scheduling cycle. Unscheduled Pods wait in a priority queue. For each Pod, filter plugins remove nodes that cannot run it: resources, node affinity, taints, pod affinity and topology spread, volumes. Score plugins rank the remaining nodes. The Pod is bound to the best node. If no node passes the filters, preemption may evict lower-priority Pods, otherwise the Pod stays Pending and the cluster autoscaler may add a node"><svg viewBox="0 0 640 190"><defs><marker id="ah-k2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="40" width="110" height="56" rx="8" class="d-box"/><text x="65" y="64" class="d-t d-c">queue</text><text x="65" y="82" class="d-s d-c">by priority</text>
+    <rect x="138" y="20" width="200" height="96" rx="8" class="d-acc"/><text x="238" y="40" class="d-t d-c">filter</text><text x="238" y="58" class="d-s d-c">NodeResourcesFit</text><text x="238" y="72" class="d-s d-c">NodeAffinity, TaintToleration</text><text x="238" y="86" class="d-s d-c">InterPodAffinity</text><text x="238" y="100" class="d-s d-c">PodTopologySpread, volumes …</text>
+    <rect x="356" y="20" width="140" height="96" rx="8" class="d-acc"/><text x="426" y="40" class="d-t d-c">score</text><text x="426" y="58" class="d-s d-c">LeastAllocated</text><text x="426" y="72" class="d-s d-c">BalancedAllocation</text><text x="426" y="86" class="d-s d-c">TopologySpread</text><text x="426" y="100" class="d-s d-c">ImageLocality …</text>
+    <rect x="516" y="40" width="114" height="56" rx="8" class="d-ok"/><text x="573" y="64" class="d-t d-c">bind</text><text x="573" y="82" class="d-s d-c">Pod → node</text>
+    <path d="M120,68 H136" class="d-arrow" marker-end="url(#ah-k2b)"/><path d="M338,68 H354" class="d-arrow" marker-end="url(#ah-k2b)"/><path d="M496,68 H514" class="d-arrow" marker-end="url(#ah-k2b)"/>
+    <path d="M238,116 V150" class="d-arrow" marker-end="url(#ah-k2b)"/><rect x="40" y="150" width="560" height="34" rx="8" class="d-bad"/><text x="320" y="171" class="d-s d-c">no node fits: preempt lower-priority Pods, or stay Pending (autoscaler may add a node)</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K2.2 · The scheduling cycle. Filters are yes/no per node; scores rank what remains. Large clusters score only a sample of feasible nodes (<code>percentageOfNodesToScore</code>) to stay fast.</p>
+
+  <h3 id="placement">Placement rules</h3>
+  <ul>
+    <li><strong><code>nodeSelector</code> and node affinity</strong>: run only on (or prefer) nodes with certain labels, such as <code>topology.kubernetes.io/zone</code>, an instance type or <code>accelerator=nvidia</code>. Required rules filter; preferred rules score.</li>
+    <li><strong>Taints and tolerations</strong>: a taint on a node repels every Pod that does not tolerate it. Taint GPU and other expensive nodes (<code>NoSchedule</code>) so that only workloads that need them land there; <code>NoExecute</code> also evicts running Pods, which is how unreachable nodes are emptied (Chapter 1).</li>
+    <li><strong>Pod anti-affinity</strong>: keep Pods apart, for example at most one <code>checkout</code> per node (<code>topologyKey: kubernetes.io/hostname</code>). As a hard rule it caps replicas at the number of nodes, as the program shows.</li>
+    <li><strong>Topology spread constraints</strong>: spread Pods evenly across zones or nodes with a maximum skew, softly or strictly. Usually the better tool for availability than anti-affinity, because it scales past the number of nodes.</li>
+    <li><strong>Priority and preemption</strong>: a <code>PriorityClass</code> ranks Pods; a pending high-priority Pod may evict lower-priority ones to make room. Give critical services a higher class than batch work.</li>
+  </ul>
+  <p>The program is a scheduler in miniature with four filters (node selector, taints, anti-affinity, resources) and the LeastAllocated score: the average fraction of CPU and memory left free after placing the Pod, as a percentage. The general nodes have 4 CPUs and 16 GiB each, with 2.5 and 1 CPUs already requested; the GPU node is tainted.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="scheduler.py — filter, score, bind (Python 3.9+)"><code>"""A kube-scheduler in miniature: filter nodes, score the survivors, bind. CPU in millicores, memory in MiB."""
+from collections import Counter
+
+nodes = {
+    "node-a": {"cpu": 4000, "mem": 16384, "labels": {}, "taints": [], "used": {"cpu": 2500, "mem": 6144}, "apps": []},
+    "node-b": {"cpu": 4000, "mem": 16384, "labels": {}, "taints": [], "used": {"cpu": 1000, "mem": 10240}, "apps": []},
+    "node-gpu": {"cpu": 8000, "mem": 32768, "labels": {"accelerator": "nvidia"}, "taints": ["gpu=true:NoSchedule"],
+                 "used": {"cpu": 0, "mem": 0}, "apps": []},
+}
+pods = [  # name, cpu, mem, app, anti-affinity with own app, tolerations, node selector
+    ("checkout-1", 1000, 2048, "checkout", True, [], {}),
+    ("checkout-2", 1000, 2048, "checkout", True, [], {}),
+    ("checkout-3", 1000, 2048, "checkout", True, [], {}),
+    ("trainer", 4000, 24576, "trainer", False, ["gpu=true:NoSchedule"], {"accelerator": "nvidia"}),
+    ("report", 2000, 4096, "report", False, [], {}),
+    ("batch", 1500, 2048, "batch", False, [], {}),
+]
+
+
+def why_not(node, cpu, mem, app, anti, tolerations, selector):
+    for key, value in selector.items():
+        if node["labels"].get(key) != value:
+            return "node(s) didn't match Pod's node affinity/selector"
+    for taint in node["taints"]:
+        if taint not in tolerations:
+            return "node(s) had untolerated taint {%s: %s}" % tuple(taint.split(":")[0].split("="))
+    if anti and app in node["apps"]:
+        return "node(s) didn't match pod anti-affinity rules"
+    if node["used"]["cpu"] + cpu &gt; node["cpu"]:
+        return "Insufficient cpu"
+    if node["used"]["mem"] + mem &gt; node["mem"]:
+        return "Insufficient memory"
+    return None
+
+
+def score(node, cpu, mem):  # LeastAllocated: prefer the node with the most room left after placing the pod
+    free_cpu = (node["cpu"] - node["used"]["cpu"] - cpu) / node["cpu"]
+    free_mem = (node["mem"] - node["used"]["mem"] - mem) / node["mem"]
+    return int((free_cpu + free_mem) / 2 * 100 + 0.5)       # round half up, like Java's Math.round
+
+
+for name, cpu, mem, app, anti, tolerations, selector in pods:
+    reasons, scores = Counter(), {}
+    for node_name, node in nodes.items():
+        reason = why_not(node, cpu, mem, app, anti, tolerations, selector)
+        if reason:
+            reasons[reason] += 1
+        else:
+            scores[node_name] = score(node, cpu, mem)
+    if not scores:
+        detail = ", ".join(sorted(f"{n} {r}" for r, n in reasons.items()))
+        print(f"{name:&lt;11} Pending: 0/{len(nodes)} nodes are available: {detail}.")
+        continue
+    best = max(scores, key=scores.get)                     # ties: the first node (the real scheduler picks at random)
+    nodes[best]["used"]["cpu"] += cpu
+    nodes[best]["used"]["mem"] += mem
+    nodes[best]["apps"].append(app)
+    print(f"{name:&lt;11} -&gt; {best:&lt;9} scores: " + ", ".join(f"{n} {s}" for n, s in scores.items()))</code></pre>
+    <pre data-lang="text" data-title="output"><code>checkout-1  -&gt; node-b    scores: node-a 31, node-b 38
+checkout-2  -&gt; node-a    scores: node-a 31
+checkout-3  Pending: 0/3 nodes are available: 1 node(s) had untolerated taint {gpu: true}, 2 node(s) didn't match pod anti-affinity rules.
+trainer     -&gt; node-gpu  scores: node-gpu 38
+report      -&gt; node-b    scores: node-b 0
+batch       Pending: 0/3 nodes are available: 1 node(s) had untolerated taint {gpu: true}, 2 Insufficient cpu.</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Scheduler.java — filter, score, bind (Java 17)"><code>import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/** A kube-scheduler in miniature: filter nodes, score the survivors, bind. CPU in millicores, memory in MiB. */
+public class Scheduler {
+    static final class Node {
+        final int cpu, mem; final Map&lt;String, String&gt; labels; final List&lt;String&gt; taints;
+        int usedCpu, usedMem; final List&lt;String&gt; apps = new ArrayList&lt;&gt;();
+        Node(int cpu, int mem, Map&lt;String, String&gt; labels, List&lt;String&gt; taints, int usedCpu, int usedMem) {
+            this.cpu = cpu; this.mem = mem; this.labels = labels; this.taints = taints; this.usedCpu = usedCpu; this.usedMem = usedMem;
+        }
+    }
+    record Pod(String name, int cpu, int mem, String app, boolean antiAffinity, List&lt;String&gt; tolerations, Map&lt;String, String&gt; selector) { }
+
+    static String whyNot(Node n, Pod p) {
+        for (var e : p.selector().entrySet())
+            if (!e.getValue().equals(n.labels.get(e.getKey()))) return "node(s) didn't match Pod's node affinity/selector";
+        for (String taint : n.taints)
+            if (!p.tolerations().contains(taint)) {
+                String[] kv = taint.split(":")[0].split("=");
+                return "node(s) had untolerated taint {" + kv[0] + ": " + kv[1] + "}";
+            }
+        if (p.antiAffinity() &amp;&amp; n.apps.contains(p.app())) return "node(s) didn't match pod anti-affinity rules";
+        if (n.usedCpu + p.cpu() &gt; n.cpu) return "Insufficient cpu";
+        if (n.usedMem + p.mem() &gt; n.mem) return "Insufficient memory";
+        return null;
+    }
+
+    static long score(Node n, Pod p) {   // LeastAllocated: prefer the node with the most room left after placing the pod
+        double freeCpu = (double) (n.cpu - n.usedCpu - p.cpu()) / n.cpu;
+        double freeMem = (double) (n.mem - n.usedMem - p.mem()) / n.mem;
+        return Math.round((freeCpu + freeMem) / 2 * 100);
+    }
+
+    public static void main(String[] args) {
+        Map&lt;String, Node&gt; nodes = new LinkedHashMap&lt;&gt;();
+        nodes.put("node-a", new Node(4000, 16384, Map.of(), List.of(), 2500, 6144));
+        nodes.put("node-b", new Node(4000, 16384, Map.of(), List.of(), 1000, 10240));
+        nodes.put("node-gpu", new Node(8000, 32768, Map.of("accelerator", "nvidia"), List.of("gpu=true:NoSchedule"), 0, 0));
+        List&lt;Pod&gt; pods = List.of(
+                new Pod("checkout-1", 1000, 2048, "checkout", true, List.of(), Map.of()),
+                new Pod("checkout-2", 1000, 2048, "checkout", true, List.of(), Map.of()),
+                new Pod("checkout-3", 1000, 2048, "checkout", true, List.of(), Map.of()),
+                new Pod("trainer", 4000, 24576, "trainer", false, List.of("gpu=true:NoSchedule"), Map.of("accelerator", "nvidia")),
+                new Pod("report", 2000, 4096, "report", false, List.of(), Map.of()),
+                new Pod("batch", 1500, 2048, "batch", false, List.of(), Map.of()));
+
+        for (Pod p : pods) {
+            Map&lt;String, Integer&gt; reasons = new TreeMap&lt;&gt;();
+            Map&lt;String, Long&gt; scores = new LinkedHashMap&lt;&gt;();
+            nodes.forEach((name, n) -&gt; {
+                String reason = whyNot(n, p);
+                if (reason != null) reasons.merge(reason, 1, Integer::sum);
+                else scores.put(name, score(n, p));
+            });
+            if (scores.isEmpty()) {
+                List&lt;String&gt; parts = new ArrayList&lt;&gt;();
+                reasons.forEach((r, count) -&gt; parts.add(count + " " + r));
+                parts.sort(null);
+                System.out.printf("%-11s Pending: 0/%d nodes are available: %s.%n", p.name(), nodes.size(), String.join(", ", parts));
+                continue;
+            }
+            String best = null;
+            for (var e : scores.entrySet())                 // ties: the first node (the real scheduler picks at random)
+                if (best == null || e.getValue() &gt; scores.get(best)) best = e.getKey();
+            Node n = nodes.get(best);
+            n.usedCpu += p.cpu(); n.usedMem += p.mem(); n.apps.add(p.app());
+            List&lt;String&gt; s = new ArrayList&lt;&gt;();
+            scores.forEach((name, v) -&gt; s.add(name + " " + v));
+            System.out.printf("%-11s -&gt; %-9s scores: %s%n", p.name(), best, String.join(", ", s));
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>checkout-1  -&gt; node-b    scores: node-a 31, node-b 38
+checkout-2  -&gt; node-a    scores: node-a 31
+checkout-3  Pending: 0/3 nodes are available: 1 node(s) had untolerated taint {gpu: true}, 2 node(s) didn't match pod anti-affinity rules.
+trainer     -&gt; node-gpu  scores: node-gpu 38
+report      -&gt; node-b    scores: node-b 0
+batch       Pending: 0/3 nodes are available: 1 node(s) had untolerated taint {gpu: true}, 2 Insufficient cpu.</code></pre>
+    </div>
+  </div>
+  <p>The first checkout Pod goes to node-b, which has more room left (38 against 31). The second must avoid node-b because of anti-affinity. The third cannot go anywhere: the message, in the real scheduler's format, counts one reason per rejected node, and <em>one</em> node with an untolerated taint plus <em>two</em> failing anti-affinity cover all three. The trainer tolerates the taint and selects the GPU label. <code>batch</code> is pending although the cluster has 3.5 free CPUs, on the GPU node it may not use; and the general nodes are now fully requested (<code>report</code>'s score of 0 means node-b is full). The real scheduler breaks ties at random among the best nodes; the program takes the first, so that both versions print the same.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧩</span><h4>Scheduler Lab: spreading, bin-packing and the cluster autoscaler</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-scheduler"></div>
+  </div>
+  <p>With LeastAllocated and no autoscaler, the lab reproduces the program for the first six Pods and continues: <code>cart-1</code> fits on node-a, and <code>cart-2</code> and <code>search</code> stay pending, so 5 of 9 Pods run and the general nodes are 100% requested. Switch to MostAllocated: the first checkout goes to node-a instead (69 against 62), because bin-packing prefers the fuller node, but the same four Pods stay pending: placement order matters less than capacity. Turn on the autoscaler: it adds node-c1 when <code>checkout-3</code> cannot be placed (on a new empty node, anti-affinity is satisfied) and node-c2 for <code>search</code>; all 9 Pods run on 5 nodes, and the general nodes are 81% requested. Bin-packing matters most when the autoscaler <em>removes</em> nodes: it packs Pods onto fewer nodes and leaves others empty enough to delete.</p>
+
+  <h3 id="autoscaling">Three autoscalers</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Autoscaler</th><th>Changes</th><th>Based on</th><th>Watch out for</th></tr></thead>
+    <tbody>
+      <tr><td><b>HorizontalPodAutoscaler</b> (built in)</td><td>A workload's replicas</td><td>CPU or memory utilization relative to the <em>request</em>, custom metrics (requests per second), or external metrics (Kafka lag through KEDA, <a href="guide-ds-05-eda-production.html">Distributed Systems, Chapter 5</a>)</td><td>JVM warm-up: new Pods are slow and CPU-hungry while JIT-compiling, which can trigger more scaling. CPU utilization is meaningless without accurate requests.</td></tr>
+      <tr><td><b>VerticalPodAutoscaler</b> (add-on)</td><td>A workload's requests (and limits proportionally)</td><td>Observed use over days</td><td>Do not let VPA and HPA act on the same metric (CPU) for the same workload. In <code>Recreate</code> mode it restarts Pods to apply changes; <code>InPlaceOrRecreate</code> uses in-place resize where possible. <code>Off</code> mode only recommends: a safe way to learn real requests.</td></tr>
+      <tr><td><b>Cluster Autoscaler</b> or <b>Karpenter</b> (add-on or managed)</td><td>The number (and, for Karpenter, the type) of nodes</td><td>Pending Pods that would fit on a new node; nodes whose requests fall under a threshold (50% by default for Cluster Autoscaler) for a while (10 minutes by default)</td><td>Only requests count, not use. A node is not removed if a Pod on it cannot be moved: a PodDisruptionBudget at its limit, local storage, or the annotation <code>cluster-autoscaler.kubernetes.io/safe-to-evict: "false"</code>.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="eq"><span class="eq-label">The HPA's rule</span>
+    $$\text{desired} = \left\lceil \text{current replicas} \times \frac{\text{current metric}}{\text{target}} \right\rceil$$
+    <p class="eq-plain">Skipped when the ratio is within 10% of 1 (the tolerance). Scale-down uses the highest recommendation of the last 5 minutes (the default stabilization window), so a brief dip does not remove Pods; scale-up is immediate, up to doubling (or 4 Pods) every 15 s by default. Both are tunable in <code>spec.behavior</code>. Example: 4 replicas at 90% CPU against a 60% target: \( \lceil 4 \times 90/60 \rceil = 6 \).</p>
+  </div>
+  <pre data-lang="yaml" data-title="An HPA for checkout with JVM-friendly behaviour (illustrative; not applied here)"><code>apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: checkout, namespace: shop}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: checkout}
+  minReplicas: 3                       # at least one per zone
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60   # ignore the CPU spike of JIT warm-up in new Pods
+      policies: [{type: Percent, value: 50, periodSeconds: 60}]
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies: [{type: Pods, value: 2, periodSeconds: 120}]</code></pre>
+  <p>The Deployment's manifest should then leave out <code>replicas</code>, so that applying it does not reset what the HPA chose (Chapter 1, server-side apply). Readiness probes keep cold Pods out of traffic until they are ready (Chapter 4), and features such as class data sharing (CDS) and Spring Boot's AOT processing shorten warm-up.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K2.4</span>
+    <ol>
+      <li>A Pod is pending with <code>0/6 nodes are available: 2 Insufficient memory, 3 node(s) had untolerated taint {dedicated: kafka}, 1 node(s) didn't match Pod's node affinity/selector.</code> Describe the cluster and give two fixes.</li>
+      <li>An HPA targets 70% CPU. 5 replicas each request 1 CPU and use 1.2 CPUs. What does it do? What if each used 0.75?</li>
+      <li>In the Scheduler Lab, with MostAllocated and the autoscaler on, how many nodes are needed? Then compare with LeastAllocated. Why is the count the same here, and when would bin-packing save nodes?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Six nodes: three reserved for Kafka with a taint, one excluded by the Pod's own node selector or affinity, and two eligible nodes without enough unrequested memory. Fixes: lower the Pod's memory request if it is inflated; free requested memory on the two general nodes (other workloads' inflated requests); add general nodes (or let the autoscaler); or relax the affinity rule if it is unnecessary. Do not add a toleration for the Kafka taint unless the Pod belongs there.</p>
+      <p><b>2.</b> Utilization 120% against 70%: \( \lceil 5 \times 120/70 \rceil = \lceil 8.57 \rceil = 9 \) replicas. At 75%: ratio 75/70 = 1.07, within the 10% tolerance, so nothing changes.</p>
+      <p><b>3.</b> Five nodes either way (two added). With only nine Pods and anti-affinity forcing a third node, both strategies need the same capacity. Bin-packing saves nodes over time: when load falls and Pods are removed, MostAllocated has kept Pods concentrated, so some nodes fall below the scale-down threshold and are removed; LeastAllocated spreads Pods so that every node stays partly used and none can be removed.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Scheduling and autoscaling">
+    <div class="q" data-answer="3">
+      <div class="q-text">How do you make sure only GPU workloads run on GPU nodes?</div>
+      <div class="q-opts"><button class="q-opt">A node selector on the GPU workloads</button><button class="q-opt">Pod anti-affinity</button><button class="q-opt">A higher PriorityClass</button><button class="q-opt">A taint on the GPU nodes, a toleration (and a selector) on GPU workloads</button></div>
+      <div class="q-explain"><b>Taints repel; selectors attract.</b> You need both: the taint keeps others off, the selector sends GPU work there.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does the cluster autoscaler look at to add a node?</div>
+      <div class="q-opts"><button class="q-opt">Pending Pods that would fit on a new node</button><button class="q-opt">Node CPU use above 80%</button><button class="q-opt">The HPA's metrics</button><button class="q-opt">Memory pressure evictions</button></div>
+      <div class="q-explain"><b>Requests and pending Pods</b>, never actual use.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">10 replicas at 30% CPU utilization, target 60%. What does the HPA recommend before stabilization?</div>
+      <div class="q-opts"><button class="q-opt">10</button><button class="q-opt">3</button><button class="q-opt">5</button><button class="q-opt">20</button></div>
+      <div class="q-explain"><b>⌈10 × 30/60⌉ = 5</b>, applied after the scale-down stabilization window.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Give the QoS class and, on a 32 GiB node, the <code>oom_score_adj</code> of a Pod with one container requesting <code>memory: 8Gi</code> with a 12Gi limit and no CPU settings.</li>
+      <li><span class="lvl e">warm-up</span>A container has a 1.5-CPU limit. What is its CFS quota, and what does <code>availableProcessors()</code> return in a container-aware JVM?</li>
+      <li><span class="lvl m">core</span>A Kafka consumer service (Spring Boot) has 2 CPU limit, 2 GiB memory limit, no JVM flags, and processes records with a parallel stream. Throughput is poor and p99 is spiky. List what the JVM chose and what you would change.</li>
+      <li><span class="lvl m">core</span>Twelve nodes with 8 CPUs each show 35% average CPU use, yet new Pods are pending with <code>Insufficient cpu</code>. Explain and plan the fix, including how to find the right requests.</li>
+      <li><span class="lvl m">core</span>Spread 6 checkout replicas across 3 zones so that losing a zone leaves at least 4 running, and so that a node failure never takes more than one. Write the constraints, and say what happens to scheduling when one zone is out of capacity.</li>
+      <li><span class="lvl h">challenge</span>Design resource settings and autoscaling for a checkout service with a daily peak 8 times its night load, a 30-second JVM warm-up, a 300 ms p99 SLO and a strict budget. Cover requests and limits, JVM flags, HPA metric and behaviour, cluster autoscaling, and how you would validate it.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Burstable (requests differ from limits, and no CPU settings). \( 1000 - 1000 \times 8/32 = 750 \).</p>
+      <p><b>2.</b> 150 ms per 100 ms period (<code>cpu.max: 150000 100000</code>). The limit rounded up: 2.</p>
+      <p><b>3.</b> With 2 CPUs and 2 GiB (≥ ~1792 MB): G1, a 512 MB heap (25%), and a common ForkJoin pool with one worker, so the parallel stream runs on two threads at most. The 512 MB heap is small for a consumer with large batches, causing frequent collections; G1's threads burst against the CPU quota. Changes: <code>-XX:MaxRAMPercentage=60</code> or so; replace the parallel stream with an explicit executor sized for the work, or raise concurrency by partitions and consumer threads instead; raise or remove the CPU limit, or check the throttled ratio; measure with NMT and JFR.</p>
+      <p><b>4.</b> Scheduling uses requests: the nodes are fully <em>requested</em> although lightly used, because requests are inflated. Fix: measure real use per container (VPA in <code>Off</code> mode for recommendations, or the 95th percentile of <code>container_cpu_usage_seconds_total</code> rates over two weeks), set requests to normal use with headroom, roll out gradually while watching throttling and latency. Freed requests let pending Pods schedule and the cluster autoscaler remove nodes.</p>
+      <p><b>5.</b> Two <code>topologySpreadConstraints</code>: <code>topologyKey: topology.kubernetes.io/zone, maxSkew: 1, whenUnsatisfiable: DoNotSchedule</code> (2 per zone; losing a zone leaves 4), and <code>topologyKey: kubernetes.io/hostname, maxSkew: 1</code> (preferably <code>DoNotSchedule</code> too, with at least 6 nodes, so no node holds two). If one zone has no capacity, the zone constraint blocks Pods whose placement would exceed the skew, and they stay pending until the autoscaler adds capacity in that zone. With <code>ScheduleAnyway</code> they would be placed unevenly instead: choose which failure you prefer.</p>
+      <p><b>6.</b> One design. Resources: CPU request from load-test use at peak per Pod (say 1 CPU), no CPU limit or a limit of 3; memory request = limit from NMT and working-set measurements (say 1.6Gi), <code>MaxRAMPercentage=62</code>, G1, <code>ActiveProcessorCount=2</code>, <code>ExitOnOutOfMemoryError</code>. HPA on CPU at 60% (or requests per second per Pod, more stable than CPU for JVMs), <code>minReplicas</code> for night load with one Pod per zone at least, scale-up stabilization of 60 s to ignore warm-up, scale-down slow (10 minutes, 2 Pods at a time). Readiness probe that fails until warm-up is done, plus CDS or AOT to shorten it. Cluster autoscaler or Karpenter with a little spare capacity (low-priority placeholder Pods that are preempted first) so that scale-up does not wait for new nodes. Validate: a load test replaying the daily curve at 1.2× peak, watching p99, throttled ratio, HPA decisions, pending time, and cost per request.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Kubernetes documentation: Resource Management for Pods and Containers, Pod Quality of Service Classes, Node-pressure Eviction</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">The definitive rules for requests, limits, QoS, OOM scores and eviction.</span></li>
+    <li><span class="rl-title">CFS Bandwidth Control</span><span class="rl-meta">Linux kernel documentation (scheduler/sched-bwc)</span><span class="rl-why">How quotas and periods work, from the source.</span></li>
+    <li><span class="rl-title">Unthrottled: Fixing CPU Limits in the Cloud</span><span class="rl-meta">Indeed Engineering blog, 2019</span><span class="rl-why">The investigation that found and fixed a kernel bug causing excess throttling, with a clear explanation of the mechanism.</span></li>
+    <li><span class="rl-title">JDK documentation: Java Virtual Machine Guide, Ergonomics; JDK-8146115 (container support)</span><span class="rl-meta">docs.oracle.com · openjdk.org</span><span class="rl-why">How the JVM chooses heap, collector and thread counts, and how it reads cgroups.</span></li>
+    <li><span class="rl-title">Native Memory Tracking</span><span class="rl-meta">Oracle, Java SE Troubleshooting Guide</span><span class="rl-why">Every NMT category, and how to track memory growth over time.</span></li>
+    <li><span class="rl-title">Kubernetes Scheduler: Scheduling Framework, Pod Topology Spread Constraints, Taints and Tolerations</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">The plugins behind every scheduling decision and message.</span></li>
+    <li><span class="rl-title">Horizontal Pod Autoscaling and the Cluster Autoscaler FAQ</span><span class="rl-meta">kubernetes.io · github.com/kubernetes/autoscaler</span><span class="rl-why">The HPA algorithm and behaviour fields; when the cluster autoscaler adds and removes nodes, and what blocks it.</span></li>
+    <li><span class="rl-title">Karpenter documentation</span><span class="rl-meta">karpenter.sh</span><span class="rl-why">A node autoscaler that chooses instance types per pending Pod, with consolidation.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Requests for the scheduler, limits for the kernel, flags for the JVM.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="CPU request">Scheduling reservation and cgroup weight: your share under contention. Free to use idle CPU above it.</div>
+    <div class="flash" data-front="CPU limit">CFS quota: limit × 100 ms of CPU per 100 ms period, across all threads. Excess: throttled, not killed.</div>
+    <div class="flash" data-front="Memory limit">cgroup memory.max. Exceeded: OOMKilled, exit code 137, container restarted.</div>
+    <div class="flash" data-front="Allocatable">Capacity − system reserved − kube reserved − eviction threshold. Requests must fit in it.</div>
+    <div class="flash" data-front="QoS classes">Guaranteed (requests = limits everywhere), BestEffort (nothing set), Burstable (the rest). Limits-only counts as Guaranteed.</div>
+    <div class="flash" data-front="oom_score_adj">Guaranteed −997; BestEffort 1000; Burstable 1000 − 1000 × request / node memory, within 3–999.</div>
+    <div class="flash" data-front="Eviction vs OOMKill">Eviction: the kubelet removes Pods when the node is short. OOMKill: the kernel kills a process over its limit (or when the node is out).</div>
+    <div class="flash" data-front="Throttling signal">throttled periods / periods. Average CPU use hides it; latency percentiles show it.</div>
+    <div class="flash" data-front="JVM defaults in a container">Heap 25% of the limit (floor ~125 MB); CPUs = limit rounded up; SerialGC below 2 CPUs or ~1.8 GB.</div>
+    <div class="flash" data-front="JVM flags to set">MaxRAMPercentage 50–75, an explicit GC, ActiveProcessorCount if no CPU limit, MaxDirectMemorySize, ExitOnOutOfMemoryError.</div>
+    <div class="flash" data-front="Footprint">Heap + metaspace + code cache + GC structures + threads + direct buffers + native. Measure with NMT and the working set.</div>
+    <div class="flash" data-front="Scheduling cycle">Queue → filter (yes/no) → score (rank) → bind. Pending message: one reason per rejected node.</div>
+    <div class="flash" data-front="Taints and selectors">Taints repel Pods without tolerations; selectors and affinity attract. Dedicated nodes need both.</div>
+    <div class="flash" data-front="HPA">desired = ⌈current × metric / target⌉; 10% tolerance; scale-down stabilization 5 min by default.</div>
+    <div class="flash" data-front="Cluster autoscaler">Adds nodes for pending Pods; removes nodes under 50% requested for 10 min unless a Pod cannot move.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>For one service you run, print <code>availableProcessors()</code>, <code>maxMemory()</code> and the collector names from inside its container, and compare with what you expected.</li>
+      <li>Graph the throttled-periods ratio of your busiest services next to their p99 latency for a week.</li>
+      <li>Run your service with <code>-XX:NativeMemoryTracking=summary</code> under load and compare NMT's total with <code>container_memory_working_set_bytes</code>.</li>
+      <li>Extend <code>scheduler.py</code> with a MostAllocated score and a topology spread filter, and check it against the Scheduler Lab.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-k8s-02.js"></script>
+</body>
+</html>

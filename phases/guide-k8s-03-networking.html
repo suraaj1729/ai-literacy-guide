@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kubernetes 3 · Networking — The One Guide</title>
+<meta name="description" content="Kubernetes networking from the packet up: the Pod network model and CNI plugins, Services, EndpointSlices and kube-proxy's iptables rules, why long-lived HTTP/2 and gRPC connections do not balance, cluster DNS and the ndots search list, Ingress and the Gateway API, NetworkPolicy semantics, and what a service mesh adds.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="34">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Kubernetes · Chapter 3 · The One Guide Library</span>
+      <h1>Networking</h1>
+      <p class="lede">Kubernetes networking looks like magic until something goes wrong: a gRPC service whose new replicas receive no traffic, a DNS lookup that takes five seconds, a NetworkPolicy that lets in more than intended, a load balancer that hides the client's address. Underneath there are only a few mechanisms: <strong>every Pod gets a routable IP</strong>, a <strong>Service is a virtual IP that kube-proxy rewrites into a Pod IP when a connection opens</strong>, <strong>DNS turns names into those IPs through a search list</strong>, and <strong>policies are allow-lists that the network plugin enforces</strong>. This chapter takes each apart with programs that reproduce kube-proxy's rules, the resolver's search order and the NetworkPolicy evaluation exactly.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">K3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>State the Kubernetes network model and trace a packet between Pods on different nodes through a CNI plugin</li>
+      <li>Explain how a ClusterIP Service works, read kube-proxy's rules, and choose among Service types and traffic policies</li>
+      <li>Diagnose unbalanced long-lived connections and fix them for gRPC and HTTP clients</li>
+      <li>Predict the DNS queries a lookup generates from a Pod's search list and <code>ndots</code>, and remove the waste</li>
+      <li>Expose services with Ingress or the Gateway API, write NetworkPolicies whose meaning is what you intended, and judge when a service mesh is worth it</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="pod-network">
+  <div class="section-head">
+    <span class="section-num">K3.1</span>
+    <div><h2>The Pod Network</h2><p>One IP per Pod, no NAT between Pods, and the plugins that make it so.</p></div>
+  </div>
+
+  <p class="lead-p">Kubernetes does not implement Pod networking itself. It states a model and leaves the implementation to a <strong>CNI plugin</strong> (Container Network Interface). The model has three rules: every Pod gets its own IP address; every Pod can reach every other Pod on any node <em>without NAT</em>, using that address; and agents on a node (the kubelet, for probes) can reach every Pod on the node. The consequence that matters most to you: a Pod is addressed like a small virtual machine, so ports never clash between Pods, and an application sees its peers' real addresses.</p>
+
+  <h3 id="inside-a-node">Inside a node</h3>
+  <p>When the kubelet starts a Pod, the container runtime first creates a <em>sandbox</em> with its own Linux network namespace (held by the tiny <code>pause</code> container), then calls the CNI plugin, which gives the namespace an interface and an IP from the node's Pod range (its <code>podCIDR</code>, such as 10.1.1.0/24). Usually the interface is one end of a <strong>veth pair</strong> whose other end sits in the node's root namespace, attached to a bridge or routed directly. All containers in the Pod join that namespace, which is why they share the IP and reach each other on <code>localhost</code>.</p>
+
+  <h3 id="between-nodes">Between nodes</h3>
+  <p>Getting a packet from a Pod on node 1 to a Pod on node 2 is the plugin's main job. There are three broad designs:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Design</th><th>How the packet travels</th><th>Examples</th><th>Trade-offs</th></tr></thead>
+    <tbody>
+      <tr><td><b>Overlay</b></td><td>Encapsulated (VXLAN or Geneve) in a UDP packet between node IPs, decapsulated on the other side</td><td>Flannel, Calico in VXLAN mode, Cilium tunnel mode</td><td>Works on any network; ~50 bytes of overhead per packet (watch the MTU), some CPU</td></tr>
+      <tr><td><b>Routed</b></td><td>Plain IP routing: each node announces its Pod range (BGP, or cloud route tables)</td><td>Calico with BGP, Cilium native routing, GKE routes</td><td>No encapsulation; the network must carry Pod routes</td></tr>
+      <tr><td><b>VPC-native</b></td><td>Pods get IPs from the cloud network itself, on secondary interfaces of the VM</td><td>AWS VPC CNI, Azure CNI, GKE VPC-native</td><td>Pods are first-class in the VPC (security groups, no hop); Pod IPs consume subnet space, and the number per node is limited by the instance's interfaces</td></tr>
+    </tbody>
+  </table></div>
+  <figure class="diagram" role="img" aria-label="A packet from Pod A on node 1 to Pod B on node 2. Pod A sends from 10.1.1.5 to 10.1.2.7 through its veth pair to node 1's root namespace. Node 1's routing table sends 10.1.2.0/24 to node 2, either encapsulated in VXLAN between the node IPs or routed directly. Node 2 delivers it through Pod B's veth pair. The Pod addresses are never translated"><svg viewBox="0 0 640 200"><defs><marker id="ah-k3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="20" width="280" height="140" rx="10" class="d-box"/><text x="22" y="40" class="d-s">node 1 · 192.168.0.11 · podCIDR 10.1.1.0/24</text>
+    <rect x="24" y="56" width="110" height="44" rx="8" class="d-acc"/><text x="79" y="76" class="d-t d-c">Pod A</text><text x="79" y="92" class="d-s d-c">10.1.1.5</text>
+    <rect x="164" y="56" width="112" height="90" rx="8" class="d-box"/><text x="220" y="76" class="d-t d-c">root netns</text><text x="220" y="96" class="d-s d-c">route 10.1.2.0/24</text><text x="220" y="112" class="d-s d-c">→ node 2</text><text x="220" y="130" class="d-s d-c">(VXLAN or direct)</text>
+    <path d="M134,78 H162" class="d-arrow" marker-end="url(#ah-k3a)"/><text x="148" y="70" class="d-s d-c">veth</text>
+    <rect x="350" y="20" width="280" height="140" rx="10" class="d-box"/><text x="362" y="40" class="d-s">node 2 · 192.168.0.12 · podCIDR 10.1.2.0/24</text>
+    <rect x="364" y="56" width="112" height="90" rx="8" class="d-box"/><text x="420" y="76" class="d-t d-c">root netns</text><text x="420" y="96" class="d-s d-c">10.1.2.7 is local</text>
+    <rect x="506" y="56" width="110" height="44" rx="8" class="d-acc"/><text x="561" y="76" class="d-t d-c">Pod B</text><text x="561" y="92" class="d-s d-c">10.1.2.7</text>
+    <path d="M476,78 H504" class="d-arrow" marker-end="url(#ah-k3a)"/>
+    <path d="M276,110 H362" class="d-arrow" marker-end="url(#ah-k3a)"/><text x="320" y="102" class="d-s d-c">network</text>
+    <text x="320" y="186" class="d-s d-c">src 10.1.1.5 → dst 10.1.2.7 end to end: no NAT between Pods</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K3.1 · Pod to Pod across nodes. Whatever the plugin does in the middle (encapsulate, route, or use VPC addresses), the Pods see each other's real IPs.</p>
+  <p>The plugin also usually enforces NetworkPolicies (section 4); not all do: Flannel alone does not, so a policy you create has no effect. Some plugins, notably Cilium, also replace kube-proxy with eBPF programs. Traffic leaving the cluster to the internet is normally source-NATed to the node's address, which is why an external firewall sees node IPs, not Pod IPs, unless you configure dedicated egress gateways.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K3.1</span>
+    <ol>
+      <li>Two containers in one Pod both try to listen on port 8080. What happens, and why does the same not happen for two Pods on one node?</li>
+      <li>On EKS with the VPC CNI, a node type supports 3 interfaces with 10 addresses each. Roughly how many Pods can it run, and what else limits this?</li>
+      <li>Large requests between two services time out, while small ones work. The cluster uses a VXLAN overlay on a network with a 1500-byte MTU. What do you suspect?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The second fails to bind (address already in use): containers in a Pod share one network namespace. Two Pods have separate namespaces and IPs, so both can use 8080.</p>
+      <p><b>2.</b> Each interface uses one address for itself, so about 3 × (10 − 1) = 27 Pod IPs (AWS's formula adds 2 for host-network Pods: the documented maximum for such an instance is 29). Subnet size also limits it: every Pod consumes a VPC address. Prefix delegation raises the per-node limit by assigning /28 prefixes instead of single addresses.</p>
+      <p><b>3.</b> An MTU mismatch: VXLAN adds about 50 bytes, so Pod interfaces must use an MTU of about 1450. If they use 1500, full-size packets are too large once encapsulated and are dropped (especially if ICMP "fragmentation needed" messages are blocked), so large transfers stall while small packets pass. Fix the plugin's MTU setting.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The Pod network">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does the Kubernetes network model require between Pods?</div>
+      <div class="q-opts"><button class="q-opt">That Pods talk through Services only</button><button class="q-opt">That every Pod can reach every other Pod by its IP, without NAT</button><button class="q-opt">That Pods in different namespaces are isolated</button><button class="q-opt">That traffic between nodes is encrypted</button></div>
+      <div class="q-explain"><b>A flat, NAT-free Pod network.</b> Isolation and encryption are added by policies and meshes.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Who assigns a Pod its IP address?</div>
+      <div class="q-opts"><button class="q-opt">The scheduler</button><button class="q-opt">kube-proxy</button><button class="q-opt">The API server</button><button class="q-opt">The CNI plugin, called by the container runtime when the Pod's sandbox is created</button></div>
+      <div class="q-explain"><b>CNI.</b> The kubelet then reports the IP in the Pod's status.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="services">
+  <div class="section-head">
+    <span class="section-num">K3.2</span>
+    <div><h2>Services and kube-proxy</h2><p>A virtual IP rewritten at connection time, and what that means for load balancing.</p></div>
+  </div>
+
+  <p class="lead-p">Pods come and go with new IPs; clients need a stable address. A <strong>Service</strong> provides one: a <em>ClusterIP</em> from a separate range (such as 10.96.0.0/12) and a DNS name. The ClusterIP is not assigned to any interface, and nothing listens on it. It exists only as rules: on every node, kube-proxy watches Services and their EndpointSlices and programs the kernel so that a packet sent to the ClusterIP is rewritten, by destination NAT, to the IP of one ready Pod. The connection-tracking table (conntrack) remembers the choice, so all later packets of that connection go to the same Pod.</p>
+
+  <h3 id="endpoints">EndpointSlices</h3>
+  <p>The EndpointSlice controller keeps, for each Service, the list of Pods matching its selector, with their IPs, ports, node and zone, and a <code>ready</code> condition that follows the Pods' readiness probes. Only ready endpoints receive new connections. Terminating Pods are marked <code>terminating</code> (Chapter 4 relies on this). Each slice holds up to 100 endpoints, so a change to one Pod in a 5,000-Pod Service rewrites one small object instead of one huge one.</p>
+
+  <h3 id="iptables">The rules kube-proxy writes</h3>
+  <p>In its long-standing <code>iptables</code> mode (the default on most clusters; the newer <code>nftables</code> mode works the same way with more efficient rule sets), kube-proxy writes a chain per Service that chooses an endpoint at random with the <code>statistic</code> module. The trick for a uniform choice is that the first rule matches with probability 1/n, the second with 1/(n−1) of what is left, and so on, the last matching unconditionally. The program prints that chain for three endpoints, checks the distribution over 300,000 connections, then sends traffic as gRPC clients do: one long-lived HTTP/2 connection per client, carrying every request.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="kube_proxy.py — the Service chain and connection-level balancing (Python 3.9+)"><code>"""How kube-proxy (iptables mode) spreads connections over a Service's endpoints, and why long-lived connections don't spread."""
+
+
+def mulberry32(seed):                     # a small seeded generator, identical in the Java version
+    state = seed &amp; 0xFFFFFFFF
+
+    def rand():
+        nonlocal state
+        state = (state + 0x6D2B79F5) &amp; 0xFFFFFFFF
+        t = state
+        t = ((t ^ (t &gt;&gt; 15)) * (t | 1)) &amp; 0xFFFFFFFF
+        t ^= (t + (((t ^ (t &gt;&gt; 7)) * (t | 61)) &amp; 0xFFFFFFFF)) &amp; 0xFFFFFFFF
+        return ((t ^ (t &gt;&gt; 14)) &amp; 0xFFFFFFFF) / 4294967296
+    return rand
+
+
+endpoints = ["10.1.0.11", "10.1.1.12", "10.1.2.13"]
+n = len(endpoints)
+# The rules kube-proxy writes into the Service's chain: rule i matches with probability 1/(n - i)
+print("KUBE-SVC chain for checkout (3 endpoints):")
+for i, ip in enumerate(endpoints):
+    match = f"-m statistic --mode random --probability {1 / (n - i):.10f} " if i &lt; n - 1 else ""
+    print(f"  -A KUBE-SVC-CHECKOUT {match}-j KUBE-SEP-{i}   # DNAT to {ip}:8080")
+
+
+def pick(rand):                           # walk the chain: the first rule that matches wins
+    for i in range(n - 1):
+        if rand() &lt; 1 / (n - i):
+            return i
+    return n - 1
+
+
+rand = mulberry32(42)
+counts = [0] * n
+for _ in range(300_000):                  # each NEW connection walks the chain once
+    counts[pick(rand)] += 1
+print("300,000 new connections:", ", ".join(f"{ip} {c / 3000:.1f}%" for ip, c in zip(endpoints, counts)))
+
+# A gRPC (HTTP/2) client opens ONE connection and sends every request over it
+rand = mulberry32(7)
+for clients in (2, 4, 12):
+    load = [0] * n
+    for _ in range(clients):
+        load[pick(rand)] += 1000          # each client sends 1,000 requests on its single connection
+    print(f"{clients:&gt;2} gRPC clients x 1,000 requests: " + ", ".join(f"{ip} {r:&gt;5,}" for ip, r in zip(endpoints, load)))</code></pre>
+    <pre data-lang="text" data-title="output"><code>KUBE-SVC chain for checkout (3 endpoints):
+  -A KUBE-SVC-CHECKOUT -m statistic --mode random --probability 0.3333333333 -j KUBE-SEP-0   # DNAT to 10.1.0.11:8080
+  -A KUBE-SVC-CHECKOUT -m statistic --mode random --probability 0.5000000000 -j KUBE-SEP-1   # DNAT to 10.1.1.12:8080
+  -A KUBE-SVC-CHECKOUT -j KUBE-SEP-2   # DNAT to 10.1.2.13:8080
+300,000 new connections: 10.1.0.11 33.3%, 10.1.1.12 33.4%, 10.1.2.13 33.3%
+ 2 gRPC clients x 1,000 requests: 10.1.0.11 2,000, 10.1.1.12     0, 10.1.2.13     0
+ 4 gRPC clients x 1,000 requests: 10.1.0.11     0, 10.1.1.12 2,000, 10.1.2.13 2,000
+12 gRPC clients x 1,000 requests: 10.1.0.11 6,000, 10.1.1.12 4,000, 10.1.2.13 2,000</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="KubeProxy.java — the Service chain and connection-level balancing (Java 17)"><code>import java.util.ArrayList;
+import java.util.List;
+import java.util.function.DoubleSupplier;
+
+/** How kube-proxy (iptables mode) spreads connections over a Service's endpoints, and why long-lived connections don't spread. */
+public class KubeProxy {
+    static DoubleSupplier mulberry32(int seed) {       // a small seeded generator, identical in the Python version
+        int[] state = {seed};
+        return () -&gt; {
+            state[0] += 0x6D2B79F5;
+            int t = state[0];
+            t = (t ^ (t &gt;&gt;&gt; 15)) * (t | 1);
+            t ^= t + ((t ^ (t &gt;&gt;&gt; 7)) * (t | 61));
+            return ((t ^ (t &gt;&gt;&gt; 14)) &amp; 0xFFFFFFFFL) / 4294967296.0;
+        };
+    }
+
+    static final List&lt;String&gt; ENDPOINTS = List.of("10.1.0.11", "10.1.1.12", "10.1.2.13");
+    static final int N = ENDPOINTS.size();
+
+    static int pick(DoubleSupplier rand) {             // walk the chain: the first rule that matches wins
+        for (int i = 0; i &lt; N - 1; i++)
+            if (rand.getAsDouble() &lt; 1.0 / (N - i)) return i;
+        return N - 1;
+    }
+
+    public static void main(String[] args) {
+        // The rules kube-proxy writes into the Service's chain: rule i matches with probability 1/(n - i)
+        System.out.println("KUBE-SVC chain for checkout (3 endpoints):");
+        for (int i = 0; i &lt; N; i++) {
+            String match = i &lt; N - 1 ? String.format("-m statistic --mode random --probability %.10f ", 1.0 / (N - i)) : "";
+            System.out.printf("  -A KUBE-SVC-CHECKOUT %s-j KUBE-SEP-%d   # DNAT to %s:8080%n", match, i, ENDPOINTS.get(i));
+        }
+        DoubleSupplier rand = mulberry32(42);
+        int[] counts = new int[N];
+        for (int c = 0; c &lt; 300_000; c++) counts[pick(rand)]++;   // each NEW connection walks the chain once
+        List&lt;String&gt; parts = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; N; i++) parts.add(String.format("%s %.1f%%", ENDPOINTS.get(i), counts[i] / 3000.0));
+        System.out.println("300,000 new connections: " + String.join(", ", parts));
+
+        // A gRPC (HTTP/2) client opens ONE connection and sends every request over it
+        rand = mulberry32(7);
+        for (int clients : new int[] {2, 4, 12}) {
+            int[] load = new int[N];
+            for (int c = 0; c &lt; clients; c++) load[pick(rand)] += 1000;   // 1,000 requests on its single connection
+            List&lt;String&gt; l = new ArrayList&lt;&gt;();
+            for (int i = 0; i &lt; N; i++) l.add(String.format("%s %,5d", ENDPOINTS.get(i), load[i]));
+            System.out.printf("%2d gRPC clients x 1,000 requests: %s%n", clients, String.join(", ", l));
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>KUBE-SVC chain for checkout (3 endpoints):
+  -A KUBE-SVC-CHECKOUT -m statistic --mode random --probability 0.3333333333 -j KUBE-SEP-0   # DNAT to 10.1.0.11:8080
+  -A KUBE-SVC-CHECKOUT -m statistic --mode random --probability 0.5000000000 -j KUBE-SEP-1   # DNAT to 10.1.1.12:8080
+  -A KUBE-SVC-CHECKOUT -j KUBE-SEP-2   # DNAT to 10.1.2.13:8080
+300,000 new connections: 10.1.0.11 33.3%, 10.1.1.12 33.4%, 10.1.2.13 33.3%
+ 2 gRPC clients x 1,000 requests: 10.1.0.11 2,000, 10.1.1.12     0, 10.1.2.13     0
+ 4 gRPC clients x 1,000 requests: 10.1.0.11     0, 10.1.1.12 2,000, 10.1.2.13 2,000
+12 gRPC clients x 1,000 requests: 10.1.0.11 6,000, 10.1.1.12 4,000, 10.1.2.13 2,000</code></pre>
+    </div>
+  </div>
+  <p>New connections spread evenly: 33.3%, 33.4% and 33.3%. Requests on long-lived connections do not. With 2 gRPC clients, both connections happened to land on the same Pod, which served all 2,000 requests while the other two idled; with 4, one Pod got nothing; with 12, the split was 6,000, 4,000 and 2,000. kube-proxy works at layer 4: it sees connections, never the HTTP/2 requests multiplexed inside them. The same applies to HTTP/1.1 clients with keep-alive pools, Kafka clients (which choose brokers themselves anyway), database pools and WebSockets.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>⚖️</span><h4>Load Balancing Lab: connections, requests and scaling out</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-lb"></div>
+  </div>
+  <p>With one gRPC connection per client, the 12 clients landed unevenly on the 3 original Pods, and after the HPA scaled to 6, the busiest Pod still carries <b>700 req/s</b> against a fair share of 200 while the three new Pods receive <b>0%</b> of the traffic, indefinitely. Keep-alive pools are no better here: the busiest Pod gets 450 req/s and the new Pods nothing, because no client opens a new connection. Opening a connection per request balances perfectly (the new Pods get their share at once), at the cost of a handshake per request. The two practical fixes: have the <em>server</em> close connections after a maximum age (gRPC's <code>MaxConnectionAge</code>, about 60 s here), after which clients reconnect and are balanced again among all 6 Pods; the new Pods carry 58% of the requests by the end, although with 12 connections over 6 Pods the busiest still gets 300 req/s. Or balance on the <em>client</em>: a headless Service returns every Pod IP, the gRPC client connects to all of them and spreads requests round robin, re-resolving DNS periodically; within 30 s of the scale-out every Pod gets exactly 200 req/s. A service mesh (section 4) balances each request without changing the client.</p>
+
+  <pre data-lang="java" data-title="Client-side balancing for a gRPC Java client (illustrative; not run here)"><code>// A headless Service (clusterIP: None) makes DNS return one A record per ready Pod
+ManagedChannel channel = ManagedChannelBuilder
+        .forTarget("dns:///payments.billing.svc.cluster.local:9090")
+        .defaultLoadBalancingPolicy("round_robin")      // connect to every address, spread requests
+        .usePlaintext()
+        .build();
+// Server side, for clients you do not control: force periodic reconnection
+Server server = NettyServerBuilder.forPort(9090)
+        .maxConnectionAge(60, TimeUnit.SECONDS)
+        .maxConnectionAgeGrace(10, TimeUnit.SECONDS)    // let in-flight calls finish
+        .addService(new PaymentsService())
+        .build();</code></pre>
+
+  <h3 id="service-types">Service types and traffic policies</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Type</th><th>What you get</th><th>Use for</th></tr></thead>
+    <tbody>
+      <tr><td><b>ClusterIP</b> (default)</td><td>A virtual IP reachable inside the cluster</td><td>Service-to-service traffic</td></tr>
+      <tr><td><b>Headless</b> (<code>clusterIP: None</code>)</td><td>No virtual IP; DNS returns the Pod IPs directly</td><td>Client-side load balancing; StatefulSets, where each Pod needs its own name (<code>kafka-0.kafka-headless</code>, Chapter 4)</td></tr>
+      <tr><td><b>NodePort</b></td><td>A port (30000–32767) open on every node, forwarding to the Service</td><td>A building block for external load balancers; rarely used directly</td></tr>
+      <tr><td><b>LoadBalancer</b></td><td>A NodePort plus a cloud load balancer created by the cloud controller (or MetalLB on bare metal)</td><td>Exposing a single TCP or UDP service; for HTTP, prefer one Gateway for many services</td></tr>
+      <tr><td><b>ExternalName</b></td><td>A DNS CNAME to an outside name</td><td>Giving an external database a cluster name</td></tr>
+    </tbody>
+  </table></div>
+  <ul>
+    <li><code>externalTrafficPolicy: Local</code> on a NodePort or LoadBalancer Service sends external traffic only to Pods on the node that received it: the client's source IP is preserved and there is no second hop, but nodes without a ready Pod must fail the load balancer's health check, and load follows the node distribution. The default, <code>Cluster</code>, spreads evenly but source-NATs the client address away.</li>
+    <li><strong>Topology-aware routing</strong> (<code>trafficDistribution: PreferClose</code> in recent versions) keeps traffic within the client's zone when there are enough endpoints there, which saves cross-zone transfer costs and latency.</li>
+    <li><code>sessionAffinity: ClientIP</code> pins a client address to a Pod; it is crude (all clients behind one NAT go to one Pod) and rarely what you want.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Exercise K3.2</span>
+    <ol>
+      <li>Write the probabilities in kube-proxy's chain for a Service with 4 endpoints, and show that each endpoint is chosen with probability 1/4.</li>
+      <li>A Spring Boot service calls a Spring WebFlux (Reactor Netty) service through a ClusterIP Service with an Apache HttpClient pool (keep-alive, no maximum connection lifetime). After scaling the callee from 4 to 8 Pods, its CPU graphs show 4 busy Pods and 4 idle. Explain and give two fixes. Why is the effect weaker when the callee runs on Tomcat?</li>
+      <li>In the Load Balancing Lab, why does the max-connection-age mode never reach a perfectly even split, while client-side round robin does?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 1/4, 1/3, 1/2, then unconditional. Endpoint 2: \( (3/4)(1/3) = 1/4 \); endpoint 3: \( (3/4)(2/3)(1/2) = 1/4 \); endpoint 4: \( (3/4)(2/3)(1/2) = 1/4 \).</p>
+      <p><b>2.</b> The pooled connections were opened to the original 4 Pods and stay open; the new Pods only get connections opened after the scale-out, which a warm pool rarely needs. Fixes: set a connection time-to-live in the pool (<code>setConnectionTimeToLive</code> in HttpClient 4, <code>ConnectionConfig</code>'s time-to-live in HttpClient 5; a few minutes), or have the server close connections periodically, or use a mesh for request-level balancing. Tomcat (and so Spring MVC) closes a keep-alive connection after 100 requests by default (<code>server.tomcat.max-keep-alive-requests</code>), which forces clients to reconnect and rebalance continually; Reactor Netty sets no such limit.</p>
+      <p><b>3.</b> Max connection age re-runs kube-proxy's random choice for 12 connections; random placement of 12 items in 6 bins is rarely even, and each connection still carries a whole client's traffic. Client-side round robin spreads each client's <em>requests</em> over all Pods, so the balance is exact regardless of the number of clients.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Services">
+    <div class="q" data-answer="0">
+      <div class="q-text">Where does a ClusterIP live?</div>
+      <div class="q-opts"><button class="q-opt">Only in rules (iptables, nftables or eBPF) on every node; no interface has it</button><button class="q-opt">On the kube-proxy Pod</button><button class="q-opt">On a load balancer VM</button><button class="q-opt">On the first Pod of the Service</button></div>
+      <div class="q-explain"><b>A virtual IP.</b> That is why you cannot ping it on many clusters: only the Service's ports are translated.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why do new replicas of a gRPC service receive no traffic after scaling?</div>
+      <div class="q-opts"><button class="q-opt">gRPC does not support Services</button><button class="q-opt">Readiness probes fail for gRPC</button><button class="q-opt">kube-proxy balances connections, and existing clients keep their long-lived connections to the old Pods</button><button class="q-opt">DNS caches the old ClusterIP</button></div>
+      <div class="q-explain"><b>Layer 4 balancing.</b> Fix with max connection age, client-side balancing over a headless Service, or a mesh.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does <code>externalTrafficPolicy: Local</code> buy you?</div>
+      <div class="q-opts"><button class="q-opt">Encryption</button><button class="q-opt">The client's real source IP and no extra hop, at the risk of uneven load</button><button class="q-opt">Session affinity</button><button class="q-opt">Faster DNS</button></div>
+      <div class="q-explain"><b>No second hop, no SNAT.</b> Nodes without local Pods drop out of the load balancer's pool.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="dns">
+  <div class="section-head">
+    <span class="section-num">K3.3</span>
+    <div><h2>Cluster DNS</h2><p>Names for Services and Pods, the search list, and the queries you did not mean to send.</p></div>
+  </div>
+
+  <p class="lead-p">Every cluster runs a DNS server, almost always <strong>CoreDNS</strong> behind a Service named <code>kube-dns</code> in <code>kube-system</code>. It watches Services and EndpointSlices and answers for the cluster domain (<code>cluster.local</code> by default), forwarding everything else upstream. Names follow a fixed scheme:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Answer</th></tr></thead>
+    <tbody>
+      <tr><td><code>payments.billing.svc.cluster.local</code></td><td>A record: the Service's ClusterIP</td></tr>
+      <tr><td>the same, for a headless Service</td><td>One A record per ready Pod</td></tr>
+      <tr><td><code>kafka-0.kafka-headless.data.svc.cluster.local</code></td><td>One Pod of a StatefulSet, through its headless Service (Chapter 4)</td></tr>
+      <tr><td><code>_grpc._tcp.payments.billing.svc.cluster.local</code></td><td>SRV record for a named port: port number and target</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="ndots">The search list and ndots</h3>
+  <p>So that a Pod can call <code>payments</code> or <code>payments.billing</code>, the kubelet writes a <code>/etc/resolv.conf</code> into each Pod with a search list and an option:</p>
+  <pre data-lang="text" data-title="/etc/resolv.conf in a Pod in namespace shop (the format the kubelet writes)"><code>search shop.svc.cluster.local svc.cluster.local cluster.local
+nameserver 10.96.0.10
+options ndots:5</code></pre>
+  <p>The resolver's rule: a name with fewer dots than <code>ndots</code> is tried with each search domain appended <em>first</em>, and as written only last; a name with at least <code>ndots</code> dots is tried as written first; a name ending in a dot is fully qualified and never searched. Five is high: <code>api.stripe.com</code> has two dots, so it goes through the whole list before the real name is tried. The program replays the resolver's order against a cluster where <code>payments</code> exists in both <code>shop</code> and <code>billing</code>:</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="ndots.py — the search order of a Pod's resolver (Python 3.9+)"><code>"""What a pod's resolver asks the cluster DNS for, given the resolv.conf Kubernetes writes for a pod in namespace "shop"."""
+SEARCH = ["shop.svc.cluster.local", "svc.cluster.local", "cluster.local"]
+NDOTS = 5
+EXISTS = {"payments.shop.svc.cluster.local", "payments.billing.svc.cluster.local", "api.stripe.com"}
+
+
+def candidates(name):
+    if name.endswith("."):                                    # fully qualified: no search list at all
+        return [name.rstrip(".")]
+    expanded = [f"{name}.{domain}" for domain in SEARCH]
+    if name.count(".") &gt;= NDOTS:                              # "enough" dots: try the name as-is first
+        return [name] + expanded
+    return expanded + [name]                                  # otherwise the search list first
+
+
+def resolve(name):
+    tried = []
+    for candidate in candidates(name):
+        tried.append(candidate)
+        if candidate in EXISTS:
+            break
+    return tried
+
+
+for name in ["payments", "payments.billing", "payments.billing.svc.cluster.local", "api.stripe.com", "api.stripe.com."]:
+    tried = resolve(name)
+    # glibc asks for A and AAAA records for every candidate, so each step is two queries
+    plural = "s," if len(tried) &gt; 1 else ", "
+    print(f"{name:&lt;36} {len(tried)} lookup{plural} {2 * len(tried):&gt;2} queries -&gt; {tried[-1]}")
+    for wasted in tried[:-1]:
+        print(f"{'':&lt;38}NXDOMAIN {wasted}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>payments                             1 lookup,   2 queries -&gt; payments.shop.svc.cluster.local
+payments.billing                     2 lookups,  4 queries -&gt; payments.billing.svc.cluster.local
+                                      NXDOMAIN payments.billing.shop.svc.cluster.local
+payments.billing.svc.cluster.local   4 lookups,  8 queries -&gt; payments.billing.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.shop.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.cluster.local
+api.stripe.com                       4 lookups,  8 queries -&gt; api.stripe.com
+                                      NXDOMAIN api.stripe.com.shop.svc.cluster.local
+                                      NXDOMAIN api.stripe.com.svc.cluster.local
+                                      NXDOMAIN api.stripe.com.cluster.local
+api.stripe.com.                      1 lookup,   2 queries -&gt; api.stripe.com</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Ndots.java — the search order of a Pod's resolver (Java 17)"><code>import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** What a pod's resolver asks the cluster DNS for, given the resolv.conf Kubernetes writes for a pod in namespace "shop". */
+public class Ndots {
+    static final List&lt;String&gt; SEARCH = List.of("shop.svc.cluster.local", "svc.cluster.local", "cluster.local");
+    static final int NDOTS = 5;
+    static final Set&lt;String&gt; EXISTS = Set.of("payments.shop.svc.cluster.local", "payments.billing.svc.cluster.local", "api.stripe.com");
+
+    static List&lt;String&gt; candidates(String name) {
+        if (name.endsWith(".")) return List.of(name.substring(0, name.length() - 1));   // fully qualified: no search list
+        List&lt;String&gt; expanded = new ArrayList&lt;&gt;();
+        for (String domain : SEARCH) expanded.add(name + "." + domain);
+        long dots = name.chars().filter(c -&gt; c == '.').count();
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        if (dots &gt;= NDOTS) { out.add(name); out.addAll(expanded); }    // "enough" dots: try the name as-is first
+        else { out.addAll(expanded); out.add(name); }                  // otherwise the search list first
+        return out;
+    }
+
+    static List&lt;String&gt; resolve(String name) {
+        List&lt;String&gt; tried = new ArrayList&lt;&gt;();
+        for (String c : candidates(name)) {
+            tried.add(c);
+            if (EXISTS.contains(c)) break;
+        }
+        return tried;
+    }
+
+    public static void main(String[] args) {
+        for (String name : List.of("payments", "payments.billing", "payments.billing.svc.cluster.local", "api.stripe.com", "api.stripe.com.")) {
+            List&lt;String&gt; tried = resolve(name);
+            // glibc asks for A and AAAA records for every candidate, so each step is two queries
+            String plural = tried.size() &gt; 1 ? "s," : ", ";
+            System.out.printf("%-36s %d lookup%s %2d queries -&gt; %s%n", name, tried.size(), plural, 2 * tried.size(), tried.get(tried.size() - 1));
+            for (String wasted : tried.subList(0, tried.size() - 1)) System.out.printf("%-38sNXDOMAIN %s%n", "", wasted);
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>payments                             1 lookup,   2 queries -&gt; payments.shop.svc.cluster.local
+payments.billing                     2 lookups,  4 queries -&gt; payments.billing.svc.cluster.local
+                                      NXDOMAIN payments.billing.shop.svc.cluster.local
+payments.billing.svc.cluster.local   4 lookups,  8 queries -&gt; payments.billing.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.shop.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.svc.cluster.local
+                                      NXDOMAIN payments.billing.svc.cluster.local.cluster.local
+api.stripe.com                       4 lookups,  8 queries -&gt; api.stripe.com
+                                      NXDOMAIN api.stripe.com.shop.svc.cluster.local
+                                      NXDOMAIN api.stripe.com.svc.cluster.local
+                                      NXDOMAIN api.stripe.com.cluster.local
+api.stripe.com.                      1 lookup,   2 queries -&gt; api.stripe.com</code></pre>
+    </div>
+  </div>
+  <p>Short names are cheap: <code>payments</code> resolves at the first try, to the one in the caller's own namespace (a cross-namespace call must say <code>payments.billing</code>). Long names are expensive: the fully spelled-out <code>payments.billing.svc.cluster.local</code> has four dots, still fewer than five, so it costs 3 NXDOMAIN answers and 8 queries, and every external name such as <code>api.stripe.com</code> costs the same. Only the trailing dot (<code>api.stripe.com.</code>) skips the list. In a service that calls external APIs heavily, most of CoreDNS's load can be such wasted queries.</p>
+  <p>Fixes, in order of preference: lower <code>ndots</code> for Pods that call external names (with <code>dnsConfig</code>, below); use fully qualified names with a trailing dot in configuration where the client library accepts it; and run <strong>NodeLocal DNSCache</strong>, a caching DNS agent on every node, which absorbs repeated queries and also avoids a known Linux conntrack race in which the parallel A and AAAA queries over UDP collide and one is dropped, producing the infamous five-second lookup delays.</p>
+  <pre data-lang="yaml" data-title="Lowering ndots for one workload (illustrative; not applied here)"><code>spec:
+  template:
+    spec:
+      dnsConfig:
+        options:
+          - {name: ndots, value: "2"}   # payments.billing still uses the search list; api.stripe.com goes straight out</code></pre>
+  <div class="callout warn"><span class="callout-title">The JVM caches DNS too</span>Java's <code>InetAddress</code> caches successful lookups for 30 seconds by default (when no security manager is installed; the <code>networkaddress.cache.ttl</code> security property changes it) and failures for 10 seconds (<code>networkaddress.cache.negative.ttl</code>). For ClusterIP Services this is harmless, since the IP is stable. For headless Services and external names whose addresses change, a long cache sends traffic to old Pod IPs; set the TTL explicitly in <code>java.security</code> or with <code>Security.setProperty</code> at startup. Client libraries with their own resolvers (gRPC, Netty, the Kafka client) have their own refresh settings.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K3.3</span>
+    <ol>
+      <li>With the default search list and <code>ndots:5</code>, how many queries does a Pod in <code>shop</code> send to resolve <code>db.internal.example.com</code> (which exists, with an A and AAAA record)? And with <code>ndots:2</code>?</li>
+      <li>A Pod in namespace <code>shop</code> calls <code>http://payments:8080</code>, intending the payments service in <code>billing</code>. A team then creates a <code>payments</code> Service in <code>shop</code>. What happens?</li>
+      <li>A service resolves a headless Service once at startup and caches the addresses forever. What happens during the target's rolling update?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Three dots, fewer than five: three search candidates (each answered NXDOMAIN) and then the name itself, four lookups, each an A and an AAAA query: 8 queries. With <code>ndots:2</code>, three dots is enough: the name is tried first and found: 2 queries.</p>
+      <p><b>2.</b> Before, <code>payments</code> was looked up as <code>payments.shop.svc.cluster.local</code> (absent), <code>payments.svc.cluster.local</code> and <code>payments.cluster.local</code> (absent), then <code>payments</code> itself, which fails: the call never worked, unless the code really used <code>payments.billing</code>. After the new Service appears, <code>payments</code> silently resolves to the one in <code>shop</code>. The lesson: always qualify cross-namespace names with at least the namespace.</p>
+      <p><b>3.</b> The rolling update replaces every Pod with new IPs; the cached addresses point at terminated Pods and every connection attempt fails once the last old Pod is gone. Clients must re-resolve periodically (gRPC's DNS resolver does, on connection failures and at intervals) or use the ClusterIP.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · DNS">
+    <div class="q" data-answer="3">
+      <div class="q-text">With <code>ndots:5</code>, which name is resolved without trying the search list?</div>
+      <div class="q-opts"><button class="q-opt"><code>payments</code></button><button class="q-opt"><code>payments.billing.svc.cluster.local</code></button><button class="q-opt"><code>api.stripe.com</code></button><button class="q-opt"><code>api.stripe.com.</code></button></div>
+      <div class="q-explain"><b>Only a trailing dot</b> (or five or more dots) skips the search list first.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does DNS return for a headless Service?</div>
+      <div class="q-opts"><button class="q-opt">The IPs of its ready Pods</button><button class="q-opt">Its ClusterIP</button><button class="q-opt">The node IPs</button><button class="q-opt">NXDOMAIN</button></div>
+      <div class="q-explain"><b>No virtual IP</b>, so DNS hands out the endpoints themselves.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="edge">
+  <div class="section-head">
+    <span class="section-num">K3.4</span>
+    <div><h2>Ingress, Gateways, Policies and Meshes</h2><p>Getting traffic in, keeping unwanted traffic out, and when to add a mesh.</p></div>
+  </div>
+
+  <p class="lead-p">Inside the cluster, Services and DNS connect workloads. Three more layers decide what traffic arrives from outside, what traffic is allowed between workloads, and how requests (not just connections) are handled. None of them can be shown here without a cluster, so this section gives their semantics, the configuration and the steps to set them up, and verifies the one part that is pure logic, NetworkPolicy evaluation, with a program.</p>
+
+  <h3 id="gateway">Ingress and the Gateway API</h3>
+  <p>An <strong>Ingress</strong> object routes HTTP(S) by host and path to Services, and is implemented by an <em>ingress controller</em> you install (an NGINX-, Envoy- or HAProxy-based proxy, or a cloud load balancer controller). Its API is small, and everything beyond host, path and TLS (timeouts, rewrites, canaries) lives in controller-specific annotations, which do not carry over between controllers. The community <code>ingress-nginx</code> controller, long the most common, was retired in 2026 after an announcement in November 2025, so new setups should not start with it.</p>
+  <p>The <strong>Gateway API</strong> (<code>gateway.networking.k8s.io</code>, generally available since 2023) is its successor. It splits responsibilities across roles: the platform team owns <code>GatewayClass</code> (which implementation) and <code>Gateway</code> (listeners, ports, certificates), and application teams own <code>HTTPRoute</code> and <code>GRPCRoute</code> objects that attach to a Gateway, with matching on paths, headers and methods, weighted traffic splitting and timeouts in the standard API. Implementations include Envoy Gateway, Istio, Cilium, NGINX Gateway Fabric, and the GKE and AWS load balancer controllers.</p>
+  <pre data-lang="yaml" data-title="A Gateway and a canary HTTPRoute (illustrative; not applied here)"><code>apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: public, namespace: infra}
+spec:
+  gatewayClassName: envoy                    # the installed implementation
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.shop.example.com"
+      tls: {certificateRefs: [{name: shop-wildcard-tls}]}   # issued by cert-manager
+      allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {exposed: "true"}}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: checkout, namespace: shop}
+spec:
+  parentRefs: [{name: public, namespace: infra}]
+  hostnames: ["api.shop.example.com"]
+  rules:
+    - matches: [{path: {type: PathPrefix, value: /checkout}}]
+      timeouts: {request: 5s}
+      backendRefs:
+        - {name: checkout,    port: 8080, weight: 95}
+        - {name: checkout-v2, port: 8080, weight: 5}   # canary: 5% of requests</code></pre>
+  <div class="worked"><div class="w-head">Steps to set up a Gateway (on a real cluster; not run here)</div><div class="w-body">
+    <ol class="w-steps">
+      <li>Install the Gateway API CRDs (the "standard channel" release manifest from the Gateway API project), unless your managed cluster already provides them.</li>
+      <li>Install an implementation, for example Envoy Gateway with its Helm chart, and create its <code>GatewayClass</code> (often done by the chart).</li>
+      <li>Install cert-manager and a <code>ClusterIssuer</code> for your certificate authority (for example Let's Encrypt with a DNS-01 solver for wildcards), and request the certificate referenced by the listener.</li>
+      <li>Apply the <code>Gateway</code>; the implementation creates its proxy Deployment and a <code>LoadBalancer</code> Service, and writes the external address into the Gateway's status. Point your DNS records at it (or let ExternalDNS do it).</li>
+      <li>Label namespaces allowed to attach routes (<code>exposed=true</code> above), then let each team apply its <code>HTTPRoute</code>. Check <code>status.parents[].conditions</code> on the route: <code>Accepted</code> and <code>ResolvedRefs</code> must be true.</li>
+      <li>For a canary, shift the weights step by step while watching error rates (Chapter 4 covers progressive delivery tools that automate this).</li>
+    </ol>
+  </div></div>
+
+  <h3 id="networkpolicy">NetworkPolicy</h3>
+  <p>By default every Pod accepts traffic from everywhere. A <strong>NetworkPolicy</strong> selects Pods in its namespace and lists what may reach them (<code>ingress</code>) or what they may reach (<code>egress</code>). The semantics are simple once stated precisely, and easy to get wrong:</p>
+  <ul>
+    <li>A Pod that no policy selects is <em>not isolated</em>: it accepts everything. As soon as one policy selects it for ingress, it accepts only what <em>some</em> selecting policy allows. Policies only add allowances; there are no deny rules in the standard API.</li>
+    <li>A policy that selects all Pods (<code>podSelector: {}</code>) with no rules is a <strong>default deny</strong> for the namespace.</li>
+    <li>Within a <code>from</code> list, separate entries (separate dashes in YAML) are OR'ed. Inside one entry, a <code>namespaceSelector</code> and a <code>podSelector</code> are AND'ed. A <code>podSelector</code> alone means Pods in the policy's own namespace.</li>
+    <li>A rule with ports but no <code>from</code> allows any source on those ports.</li>
+  </ul>
+  <p>The program evaluates a default deny, two path policies and a Prometheus scrape policy written two ways, one dash apart:</p>
+  <pre data-lang="yaml" data-title="The scrape policy: one peer (AND) versus two peers (OR)"><code>ingress:                                   ingress:
+  - from:                                    - from:
+      - namespaceSelector:                       - namespaceSelector:
+          matchLabels: {team: obs}                   matchLabels: {team: obs}
+        podSelector:                             - podSelector:          # one more dash
+          matchLabels: {app: prometheus}             matchLabels: {app: prometheus}
+    ports: [{port: 9090}]                      ports: [{port: 9090}]</code></pre>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="netpol.py — NetworkPolicy ingress semantics (Python 3.9+)"><code>"""NetworkPolicy ingress semantics, evaluated the way a CNI plugin enforces them."""
+NAMESPACES = {"shop": {"team": "shop"}, "monitoring": {"team": "obs"}, "other": {}}
+PODS = {"shop/web": {"app": "web"}, "shop/api": {"app": "api"}, "shop/db": {"app": "db"},
+        "monitoring/prometheus": {"app": "prometheus"}, "monitoring/grafana": {"app": "grafana"}, "other/web": {"app": "web"}}
+
+
+def matches(selector, labels):                       # matchLabels: every pair must be present; {} selects everything
+    return all(labels.get(k) == v for k, v in selector.items())
+
+
+def peer_matches(peer, policy_ns, source):
+    ns, labels = source.split("/")[0], PODS[source]
+    if "namespaceSelector" in peer and not matches(peer["namespaceSelector"], NAMESPACES[ns]):
+        return False
+    if "namespaceSelector" not in peer and ns != policy_ns:   # a bare podSelector means "in the policy's namespace"
+        return False
+    return matches(peer.get("podSelector", {}), labels)
+
+
+def allowed(policies, source, target, port):
+    target_ns, target_labels = target.split("/")[0], PODS[target]
+    selecting = [p for p in policies if p["ns"] == target_ns and matches(p["podSelector"], target_labels)]
+    if not selecting:
+        return True                                  # no policy selects the pod: it is not isolated
+    for p in selecting:                              # isolated: allowed if ANY selecting policy allows it
+        for rule in p["ingress"]:
+            peers_ok = not rule.get("from") or any(peer_matches(peer, p["ns"], source) for peer in rule["from"])
+            ports_ok = not rule.get("ports") or port in rule["ports"]
+            if peers_ok and ports_ok:
+                return True
+    return False
+
+
+base = [
+    {"ns": "shop", "name": "default-deny", "podSelector": {}, "ingress": []},
+    {"ns": "shop", "name": "web-to-api", "podSelector": {"app": "api"},
+     "ingress": [{"from": [{"podSelector": {"app": "web"}}], "ports": [8080]}]},
+    {"ns": "shop", "name": "api-to-db", "podSelector": {"app": "db"},
+     "ingress": [{"from": [{"podSelector": {"app": "api"}}], "ports": [5432]}]},
+]
+# One peer with both selectors (AND) ...
+scrape_and = {"ns": "shop", "name": "scrape", "podSelector": {"app": "api"},
+              "ingress": [{"from": [{"namespaceSelector": {"team": "obs"}, "podSelector": {"app": "prometheus"}}], "ports": [9090]}]}
+# ... versus two peers, one extra "-" in the YAML (OR)
+scrape_or = {"ns": "shop", "name": "scrape", "podSelector": {"app": "api"},
+             "ingress": [{"from": [{"namespaceSelector": {"team": "obs"}}, {"podSelector": {"app": "prometheus"}}], "ports": [9090]}]}
+
+tests = [("shop/web", "shop/api", 8080), ("other/web", "shop/api", 8080), ("monitoring/prometheus", "shop/api", 9090),
+         ("monitoring/grafana", "shop/api", 9090), ("shop/web", "shop/db", 5432), ("shop/api", "shop/db", 5432),
+         ("monitoring/prometheus", "shop/web", 8080)]
+print(f"{'connection':&lt;42}{'no policies':&lt;13}{'AND peer':&lt;10}OR peers (extra dash)")
+for src, dst, port in tests:
+    row = ["allow" if allowed(ps, src, dst, port) else "deny" for ps in ([], base + [scrape_and], base + [scrape_or])]
+    print(f"{src + ' -&gt; ' + dst + ':' + str(port):&lt;42}{row[0]:&lt;13}{row[1]:&lt;10}{row[2]}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>connection                                no policies  AND peer  OR peers (extra dash)
+shop/web -&gt; shop/api:8080                 allow        allow     allow
+other/web -&gt; shop/api:8080                allow        deny      deny
+monitoring/prometheus -&gt; shop/api:9090    allow        allow     allow
+monitoring/grafana -&gt; shop/api:9090       allow        deny      allow
+shop/web -&gt; shop/db:5432                  allow        deny      deny
+shop/api -&gt; shop/db:5432                  allow        allow     allow
+monitoring/prometheus -&gt; shop/web:8080    allow        deny      deny</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="NetPol.java — NetworkPolicy ingress semantics (Java 17)"><code>import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** NetworkPolicy ingress semantics, evaluated the way a CNI plugin enforces them. */
+public class NetPol {
+    static final Map&lt;String, Map&lt;String, String&gt;&gt; NAMESPACES = Map.of("shop", Map.of("team", "shop"), "monitoring", Map.of("team", "obs"), "other", Map.of());
+    static final Map&lt;String, Map&lt;String, String&gt;&gt; PODS = Map.of("shop/web", Map.of("app", "web"), "shop/api", Map.of("app", "api"),
+            "shop/db", Map.of("app", "db"), "monitoring/prometheus", Map.of("app", "prometheus"),
+            "monitoring/grafana", Map.of("app", "grafana"), "other/web", Map.of("app", "web"));
+
+    /** A peer in "from": null selector = not given. Both given = AND. */
+    record Peer(Map&lt;String, String&gt; namespaceSelector, Map&lt;String, String&gt; podSelector) { }
+    record Rule(List&lt;Peer&gt; from, List&lt;Integer&gt; ports) { }
+    record Policy(String ns, String name, Map&lt;String, String&gt; podSelector, List&lt;Rule&gt; ingress) { }
+
+    static boolean matches(Map&lt;String, String&gt; selector, Map&lt;String, String&gt; labels) {   // {} selects everything
+        return selector.entrySet().stream().allMatch(e -&gt; e.getValue().equals(labels.get(e.getKey())));
+    }
+
+    static boolean peerMatches(Peer peer, String policyNs, String source) {
+        String ns = source.split("/")[0];
+        if (peer.namespaceSelector() != null &amp;&amp; !matches(peer.namespaceSelector(), NAMESPACES.get(ns))) return false;
+        if (peer.namespaceSelector() == null &amp;&amp; !ns.equals(policyNs)) return false;      // bare podSelector: same namespace
+        return peer.podSelector() == null || matches(peer.podSelector(), PODS.get(source));
+    }
+
+    static boolean allowed(List&lt;Policy&gt; policies, String source, String target, int port) {
+        String targetNs = target.split("/")[0];
+        List&lt;Policy&gt; selecting = policies.stream()
+                .filter(p -&gt; p.ns().equals(targetNs) &amp;&amp; matches(p.podSelector(), PODS.get(target))).toList();
+        if (selecting.isEmpty()) return true;            // no policy selects the pod: it is not isolated
+        for (Policy p : selecting)                       // isolated: allowed if ANY selecting policy allows it
+            for (Rule r : p.ingress()) {
+                boolean peersOk = r.from().isEmpty() || r.from().stream().anyMatch(peer -&gt; peerMatches(peer, p.ns(), source));
+                boolean portsOk = r.ports().isEmpty() || r.ports().contains(port);
+                if (peersOk &amp;&amp; portsOk) return true;
+            }
+        return false;
+    }
+
+    public static void main(String[] args) {
+        List&lt;Policy&gt; base = List.of(
+                new Policy("shop", "default-deny", Map.of(), List.of()),
+                new Policy("shop", "web-to-api", Map.of("app", "api"), List.of(new Rule(List.of(new Peer(null, Map.of("app", "web"))), List.of(8080)))),
+                new Policy("shop", "api-to-db", Map.of("app", "db"), List.of(new Rule(List.of(new Peer(null, Map.of("app", "api"))), List.of(5432)))));
+        // One peer with both selectors (AND) ...
+        Policy scrapeAnd = new Policy("shop", "scrape", Map.of("app", "api"), List.of(new Rule(
+                List.of(new Peer(Map.of("team", "obs"), Map.of("app", "prometheus"))), List.of(9090))));
+        // ... versus two peers, one extra "-" in the YAML (OR)
+        Policy scrapeOr = new Policy("shop", "scrape", Map.of("app", "api"), List.of(new Rule(
+                List.of(new Peer(Map.of("team", "obs"), null), new Peer(null, Map.of("app", "prometheus"))), List.of(9090))));
+        List&lt;Policy&gt; withAnd = new ArrayList&lt;&gt;(base); withAnd.add(scrapeAnd);
+        List&lt;Policy&gt; withOr = new ArrayList&lt;&gt;(base); withOr.add(scrapeOr);
+
+        Object[][] tests = {{"shop/web", "shop/api", 8080}, {"other/web", "shop/api", 8080}, {"monitoring/prometheus", "shop/api", 9090},
+                {"monitoring/grafana", "shop/api", 9090}, {"shop/web", "shop/db", 5432}, {"shop/api", "shop/db", 5432},
+                {"monitoring/prometheus", "shop/web", 8080}};
+        System.out.printf("%-42s%-13s%-10s%s%n", "connection", "no policies", "AND peer", "OR peers (extra dash)");
+        for (Object[] t : tests) {
+            String src = (String) t[0], dst = (String) t[1]; int port = (Integer) t[2];
+            String[] row = new String[3];
+            List&lt;List&lt;Policy&gt;&gt; sets = List.of(List.of(), withAnd, withOr);
+            for (int i = 0; i &lt; 3; i++) row[i] = allowed(sets.get(i), src, dst, port) ? "allow" : "deny";
+            System.out.printf("%-42s%-13s%-10s%s%n", src + " -&gt; " + dst + ":" + port, row[0], row[1], row[2]);
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>connection                                no policies  AND peer  OR peers (extra dash)
+shop/web -&gt; shop/api:8080                 allow        allow     allow
+other/web -&gt; shop/api:8080                allow        deny      deny
+monitoring/prometheus -&gt; shop/api:9090    allow        allow     allow
+monitoring/grafana -&gt; shop/api:9090       allow        deny      allow
+shop/web -&gt; shop/db:5432                  allow        deny      deny
+shop/api -&gt; shop/db:5432                  allow        allow     allow
+monitoring/prometheus -&gt; shop/web:8080    allow        deny      deny</code></pre>
+    </div>
+  </div>
+  <p>Without policies, all seven connections are allowed. With the policies, <code>other/web</code> is refused although its labels match <code>app=web</code>, because a bare <code>podSelector</code> only matches Pods in the policy's namespace; <code>shop/web</code> cannot reach the database; and Prometheus may scrape the API but not <code>web</code>, which has no scrape policy. The only difference between the AND and OR columns is Grafana: one extra dash turned "Prometheus in an observability namespace" into "anything in an observability namespace, or anything called Prometheus in <code>shop</code>".</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🛡️</span><h4>NetworkPolicy Lab: what does each policy allow?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-netpol"></div>
+  </div>
+  <p>With all policies on (scrape as one peer), 3 of the 17 connections are allowed: web → api, api → db and Prometheus → api:9090. Switch the scrape policy to two peers and Grafana gains access (4 of 17). Turn off the default deny and <code>shop/web</code> is no longer isolated (no other policy selects it), so it accepts anything: 7 of 17. With only the default deny, nothing is allowed, not even between Pods of the same namespace; with no policies at all, everything is. Two things the lab does not show but production needs: an <strong>egress</strong> default deny also blocks DNS, so allow UDP and TCP port 53 to <code>kube-dns</code> first, and policies need a plugin that enforces them (Calico and Cilium do; Flannel alone does not). Cilium and Calico also offer their own policy kinds with deny rules, cluster-wide scope and layer 7 matching.</p>
+
+  <h3 id="mesh">Service meshes</h3>
+  <p>A <strong>service mesh</strong> puts a proxy in the path of every connection, either a sidecar in every Pod (Istio's classic mode, Linkerd) or a per-node proxy with optional per-namespace layer 7 proxies (Istio's ambient mode, Cilium). The proxies are configured centrally and give you, without changing applications:</p>
+  <ul>
+    <li><strong>Mutual TLS</strong> between all workloads, with identities derived from ServiceAccounts, and authorization policies on those identities.</li>
+    <li><strong>Request-level load balancing</strong> (fixing the gRPC problem above), retries, timeouts, circuit breaking and outlier detection.</li>
+    <li><strong>Traffic shifting</strong> for canaries and mirroring, and uniform <strong>telemetry</strong>: request rates, errors and latencies for every pair of services, plus trace propagation.</li>
+  </ul>
+  <p>The costs are real: an extra hop and some latency per request (typically around a millisecond at the median, more at the tail), CPU and memory for the proxies, another control plane to upgrade, and a new class of failures. Adopt one when you need mTLS everywhere or request-level traffic control across many services; for a handful of services, client libraries (Resilience4j, gRPC's balancing) and a Gateway usually suffice. Do not configure retries in both the mesh and the application: they multiply.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K3.4</span>
+    <ol>
+      <li>Write a NetworkPolicy for namespace <code>billing</code> that allows ingress to Pods labelled <code>app=payments</code> on port 8080 only from Pods labelled <code>app=checkout</code> in namespaces labelled <code>team=shop</code>.</li>
+      <li>After applying an egress default deny in <code>shop</code>, every outbound call fails, including calls to Services in the same namespace. Why, and what must be allowed first?</li>
+      <li>A team wants canary releases of checkout at 5%, mTLS between checkout and payments, and request-level balancing for gRPC. Which of these does the Gateway API give them, and which need a mesh?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b></p>
+      <pre data-lang="yaml" data-title="solution"><code>apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: payments-from-checkout, namespace: billing}
+spec:
+  podSelector: {matchLabels: {app: payments}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {team: shop}}
+          podSelector: {matchLabels: {app: checkout}}     # same entry: AND
+      ports: [{protocol: TCP, port: 8080}]</code></pre>
+      <p><b>2.</b> Name resolution happens first, and DNS traffic to <code>kube-dns</code> in <code>kube-system</code> is now blocked, so every name fails before any connection is attempted. Allow egress on UDP and TCP port 53 to the <code>kube-dns</code> Pods (namespace <code>kube-system</code>, label <code>k8s-app=kube-dns</code>), then add the specific destinations.</p>
+      <p><b>3.</b> The Gateway API gives the 5% canary for traffic entering through the Gateway (weighted <code>backendRefs</code>), and the GAMMA extension lets meshes apply HTTPRoutes to service-to-service traffic. mTLS between workloads and per-request balancing of in-cluster gRPC traffic need a mesh (or client-side balancing plus application-level TLS).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Ingress, policies and meshes">
+    <div class="q" data-answer="2">
+      <div class="q-text">A Pod is selected by no NetworkPolicy, while its namespace has policies for other Pods. Who can reach it?</div>
+      <div class="q-opts"><button class="q-opt">Nobody</button><button class="q-opt">Only Pods in its namespace</button><button class="q-opt">Everyone: a Pod is isolated only when some policy selects it</button><button class="q-opt">Only the API server</button></div>
+      <div class="q-explain"><b>Isolation is per Pod.</b> That is why a namespace-wide default deny is the usual first policy.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">In a <code>from</code> list, a <code>namespaceSelector</code> and a <code>podSelector</code> in the same entry mean:</div>
+      <div class="q-opts"><button class="q-opt">Either selector</button><button class="q-opt">Pods matching the pod selector in namespaces matching the namespace selector</button><button class="q-opt">All Pods in matching namespaces</button><button class="q-opt">An error</button></div>
+      <div class="q-explain"><b>AND within an entry, OR between entries.</b></div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does the Gateway API standardize that Ingress left to annotations?</div>
+      <div class="q-opts"><button class="q-opt">Header matching, weighted backends, timeouts, and role separation between platform and application teams</button><button class="q-opt">Pod IP assignment</button><button class="q-opt">DNS records for Services</button><button class="q-opt">NetworkPolicy enforcement</button></div>
+      <div class="q-explain"><b>A richer, portable routing API</b>, with Gateways owned by the platform and Routes by applications.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A client in <code>shop</code> opens a TCP connection to <code>checkout:8080</code>. List every component involved, from the name lookup to the packet arriving at a Pod.</li>
+      <li><span class="lvl e">warm-up</span>How many DNS queries does a Pod in <code>shop</code> send, with default settings, to resolve <code>orders.data</code>, a Service named <code>orders</code> in namespace <code>data</code>?</li>
+      <li><span class="lvl m">core</span>A Kafka producer in Kubernetes connects to a bootstrap Service with three brokers behind it. Explain why kube-proxy's connection balancing hardly matters for Kafka, and what the brokers' <code>advertised.listeners</code> must contain for clients inside the cluster.</li>
+      <li><span class="lvl m">core</span>Design the NetworkPolicies for a namespace with a public web front end (reached through a Gateway in namespace <code>infra</code>), an API, a database, and Prometheus scraping from <code>monitoring</code>, including egress with DNS.</li>
+      <li><span class="lvl m">core</span>p99 latency between two services rises from 4 ms to 9 ms after a mesh is introduced, while p50 rises by 0.6 ms. Give three causes to investigate.</li>
+      <li><span class="lvl h">challenge</span>A payments platform must keep traffic within a zone when possible, preserve client IPs for fraud checks at the edge, encrypt all internal traffic, and canary new versions at 1%. Propose a design and explain each choice.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> The resolver in the client Pod reads <code>resolv.conf</code> and asks CoreDNS (through the <code>kube-dns</code> ClusterIP, itself translated by kube-proxy) for <code>checkout.shop.svc.cluster.local</code>; CoreDNS answers from its watch of Services. The client connects to the ClusterIP; on the client's node, kube-proxy's rules (programmed from the Service and its EndpointSlices) DNAT the SYN to a ready Pod's IP, and conntrack records it. The CNI plugin's routes or tunnel carry the packet to the Pod's node, which delivers it through the Pod's veth pair.</p>
+      <p><b>2.</b> One dot, fewer than five: <code>orders.data.shop.svc.cluster.local</code> (NXDOMAIN), then <code>orders.data.svc.cluster.local</code> (found). Two lookups, 4 queries.</p>
+      <p><b>3.</b> A Kafka client uses the bootstrap address only to fetch metadata, then connects directly to the broker leading each partition, using the addresses the brokers advertise. So it must reach each broker individually: <code>advertised.listeners</code> must contain per-broker names resolvable inside the cluster, such as <code>kafka-0.kafka-headless.data.svc.cluster.local:9092</code>, through a headless Service. Balancing is decided by partition leadership, not by kube-proxy. (Clients outside the cluster need a separate listener with externally reachable per-broker addresses, which is what Strimzi's external listeners create, Chapter 4.)</p>
+      <p><b>4.</b> Default deny for ingress and egress. Egress: all Pods to <code>kube-dns</code> on 53/UDP and 53/TCP. Web: ingress on 8080 from the Gateway's proxy Pods (namespace <code>infra</code> AND its pod label); egress to the API on 8080. API: ingress from web on 8080, and from Prometheus (namespace <code>monitoring</code> AND <code>app=prometheus</code>) on its metrics port; egress to the database on 5432 and to any external APIs it calls (with <code>ipBlock</code> ranges, or a plugin's FQDN policies). Database: ingress from the API on 5432 only, plus the metrics port from Prometheus. Test with a few connection attempts after applying, since mistakes show up as timeouts.</p>
+      <p><b>5.</b> Proxy resources: sidecars with low CPU requests or CPU limits being throttled under bursts (Chapter 2). Connection handling: the proxy's connection pool or HTTP/2 settings, extra TLS handshakes if connections are not reused. Retries or timeouts configured in the mesh adding attempts. Also check uneven load from changed balancing, and the node's network CPU (softirq) load.</p>
+      <p><b>6.</b> Edge: a Gateway whose load balancer Service uses <code>externalTrafficPolicy: Local</code> (or a cloud load balancer passing PROXY protocol or <code>X-Forwarded-For</code>) to keep client IPs, with enough proxy replicas per zone. Canary: weighted <code>HTTPRoute</code> backends at 1% for external traffic, and mesh traffic shifting (or Gateway API routes applied to mesh traffic) for internal calls, automated by a progressive delivery controller watching error rates. Encryption: a mesh with strict mTLS and authorization policies by ServiceAccount identity. Zones: <code>trafficDistribution: PreferClose</code> or the mesh's locality-aware routing, with topology spread constraints so that every zone has enough replicas, and failover to other zones when a zone's endpoints are unhealthy.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Kubernetes documentation: Cluster Networking, Services, EndpointSlices, Virtual IPs and Service Proxies</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">The network model, the Service types and how kube-proxy's modes implement them.</span></li>
+    <li><span class="rl-title">DNS for Services and Pods; Customizing DNS Service; NodeLocal DNSCache</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">Record formats, <code>dnsConfig</code>, and the per-node cache.</span></li>
+    <li><span class="rl-title">Gateway API documentation</span><span class="rl-meta">gateway-api.sigs.k8s.io</span><span class="rl-why">The resource model, the roles, conformance and the list of implementations.</span></li>
+    <li><span class="rl-title">Network Policies, and the Network Policy recipes</span><span class="rl-meta">kubernetes.io · github.com/ahmetb/kubernetes-network-policy-recipes</span><span class="rl-why">The semantics and a collection of tested patterns with diagrams.</span></li>
+    <li><span class="rl-title">gRPC Load Balancing</span><span class="rl-meta">grpc.io blog</span><span class="rl-why">Proxy versus client-side balancing for HTTP/2, the problem the Load Balancing Lab shows.</span></li>
+    <li><span class="rl-title">Racy conntrack and DNS lookup timeouts</span><span class="rl-meta">Weave Works blog, 2018</span><span class="rl-why">The kernel race behind five-second DNS delays, explained by the engineers who found it.</span></li>
+    <li><span class="rl-title">Networking and Kubernetes: A Layered Approach</span><span class="rl-meta">Strong &amp; Lancey · O'Reilly, 2021</span><span class="rl-why">The Linux networking under CNI, kube-proxy and Services, in depth.</span></li>
+    <li><span class="rl-title">Istio and Linkerd documentation</span><span class="rl-meta">istio.io · linkerd.io</span><span class="rl-why">What a mesh does, in sidecar and sidecarless forms, and how to adopt it gradually.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Pod IPs, virtual IPs, names and allow-lists.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Network model">Every Pod has an IP; Pods reach each other without NAT; node agents reach local Pods.</div>
+    <div class="flash" data-front="CNI plugin">Gives each Pod sandbox an interface and IP, and connects nodes: overlay, routed or VPC-native.</div>
+    <div class="flash" data-front="ClusterIP">A virtual IP that exists only as rules on every node; DNAT to a ready Pod at connection time.</div>
+    <div class="flash" data-front="EndpointSlices">The ready (and terminating) Pods behind a Service, up to 100 per slice; kube-proxy and DNS follow them.</div>
+    <div class="flash" data-front="iptables chain">Rule i matches with probability 1/(n−i); the last unconditionally. Uniform per connection.</div>
+    <div class="flash" data-front="Long-lived connections">Balanced once, at connect time. gRPC, pools and WebSockets stay on their Pods; new Pods get nothing.</div>
+    <div class="flash" data-front="Fixes for gRPC balancing">Server max connection age; client-side round robin over a headless Service; a mesh.</div>
+    <div class="flash" data-front="Headless Service">clusterIP: None; DNS returns Pod IPs. For client-side balancing and StatefulSet Pod names.</div>
+    <div class="flash" data-front="externalTrafficPolicy: Local">Keeps the client IP and avoids a hop; nodes without local Pods drop out.</div>
+    <div class="flash" data-front="ndots:5">Names with fewer than 5 dots try the search list first: external names cost 8 queries. Lower ndots, use trailing dots, NodeLocal DNSCache.</div>
+    <div class="flash" data-front="JVM DNS cache">30 s for successes, 10 s for failures by default; matters for headless Services and external names.</div>
+    <div class="flash" data-front="Gateway API">GatewayClass and Gateway (platform) plus HTTPRoute and GRPCRoute (apps); weights, headers, timeouts standardized.</div>
+    <div class="flash" data-front="NetworkPolicy semantics">Unselected Pods accept all; selected Pods accept what any selecting policy allows; allow-lists only.</div>
+    <div class="flash" data-front="AND vs OR peers">Same entry: namespace AND pod. Separate dashes: OR. A bare podSelector means the policy's namespace.</div>
+    <div class="flash" data-front="Service mesh">Proxies for mTLS, request-level balancing, retries and telemetry; costs latency, resources and operations.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Find every gRPC or pooled HTTP client in your services and check how it balances across replicas after a scale-out.</li>
+      <li>Count the DNS queries your busiest service sends per minute (CoreDNS metrics by name), and how many end in NXDOMAIN.</li>
+      <li>Extend <code>netpol.py</code> with egress rules and the DNS exception, and test the policy set of problem 4 with it.</li>
+      <li>In the Load Balancing Lab, explain from the chart why the max-connection-age mode keeps changing after it has rebalanced.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-k8s-03.js"></script>
+</body>
+</html>

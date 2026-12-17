@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kubernetes 5 · The Production Platform — The One Guide</title>
+<meta name="description" content="The platform around your workloads: packaging with Helm and Kustomize, GitOps with Argo CD (sync, self-heal, prune, and fights with the HPA), RBAC evaluated step by step, Pod Security Standards and supply-chain security, observability and cost, and running ML and LLM workloads on GPUs with the device plugin, KServe and vLLM, with a KV-cache capacity model.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="36">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Kubernetes · Chapter 5 · The One Guide Library</span>
+      <h1>The Production <span class="accent">Platform</span></h1>
+      <p class="lede">The first four chapters were about how Kubernetes runs a workload. This one is about everything a team needs around the workloads to run them safely at scale: a way to <strong>package and deliver</strong> manifests so that git, not someone's laptop, decides what runs; <strong>access control</strong> that gives every person and program exactly the permissions it needs; <strong>Pod security</strong> and a trustworthy supply chain; <strong>observability and cost</strong> data you can act on; and, increasingly, <strong>GPU workloads</strong>: training jobs and LLM inference servers whose sizing follows different rules from a Spring Boot service. RBAC and GPU memory are verified with programs; Argo CD and LLM serving capacity are simulated; everything that needs a real cluster comes with configuration and setup steps.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Chapters 1–4, Phase 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">K5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Package services with Helm or Kustomize, deliver them with GitOps, and configure Argo CD so it neither fights autoscalers nor leaves orphans</li>
+      <li>Evaluate RBAC requests the way the API server does, spot privilege-escalation paths, and enforce the restricted Pod Security Standard</li>
+      <li>Build the metrics, logs, traces and alerts a Kubernetes service needs, and find where cluster money goes</li>
+      <li>Schedule GPU workloads, and size an LLM inference deployment from model memory, KV cache and traffic</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<!-- =============================================================== -->
+<section class="section" id="gitops">
+  <div class="section-head">
+    <span class="section-num">K5.1</span>
+    <div><h2>Packaging and GitOps</h2><p>Templating manifests, and letting git decide what runs.</p></div>
+  </div>
+
+  <p class="lead-p">A service in production is a dozen objects (Deployment, Service, HPA, PDB, ConfigMap, ServiceAccount, RBAC, NetworkPolicy, HTTPRoute, ServiceMonitor), each slightly different per environment. Two tools dominate packaging them, and one practice dominates delivering them.</p>
+
+  <h3 id="helm-kustomize">Helm and Kustomize</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Helm</th><th>Kustomize</th></tr></thead>
+    <tbody>
+      <tr><td>Model</td><td>A <em>chart</em>: Go templates plus a <code>values.yaml</code> of parameters; installed as a versioned <em>release</em></td><td>Plain YAML <em>bases</em> plus <em>overlays</em> that patch them; no templating language (built into kubectl as <code>kubectl apply -k</code>)</td></tr>
+      <tr><td>Good at</td><td>Distributing reusable software with many options (ingress controllers, Strimzi, Prometheus); hooks for ordered steps</td><td>Your own services across environments: the manifests stay readable and diffable</td></tr>
+      <tr><td>Watch out for</td><td>Templates that become a programming language; values nobody understands; secrets in values files</td><td>Deep overlay hierarchies; patches that silently stop matching after a base changes</td></tr>
+      <tr><td>Config changes trigger rollouts by</td><td>A <code>checksum/config</code> annotation computed in the template</td><td><code>configMapGenerator</code>, which appends a content hash to the ConfigMap's name</td></tr>
+    </tbody>
+  </table></div>
+  <p>The two combine well: install third-party software with Helm charts, write your own services as Kustomize bases with one overlay per environment, and let the GitOps tool render both.</p>
+  <pre data-lang="text" data-title="A Kustomize layout for one service (illustrative)"><code>checkout/
+  base/
+    kustomization.yaml      # resources: deployment.yaml, service.yaml, hpa.yaml, pdb.yaml ...
+    deployment.yaml         # no replicas field: the HPA owns it
+  overlays/
+    staging/kustomization.yaml   # images: checkout:1.5.0-rc1; patches: smaller requests
+    prod/kustomization.yaml      # images: checkout:1.4.2; patches: PDB, topology spread, larger requests</code></pre>
+
+  <h3 id="argocd">GitOps with Argo CD</h3>
+  <p><strong>GitOps</strong> means that the desired state of every cluster lives in git, and an agent <em>in</em> the cluster continuously compares it with the live state and reconciles the difference: Chapter 1's controller pattern, applied to whole applications. Deployments become commits (reviewed, auditable, revertable), nobody needs cluster credentials in CI, and drift is detected instead of accumulating. <strong>Argo CD</strong> and <strong>Flux</strong> are the two CNCF implementations. In Argo CD, an <code>Application</code> points at a path in a repository and a destination namespace, with a sync policy:</p>
+  <figure class="diagram" role="img" aria-label="The GitOps loop. Developers merge pull requests to a deployment repository. CI builds and pushes images and updates image tags in that repository by pull request. Argo CD, running in the cluster, pulls the repository, renders the manifests, compares them with the live objects through the API server, and applies differences. Nobody outside the cluster needs write access to it"><svg viewBox="0 0 640 190"><defs><marker id="ah-k5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="20" width="130" height="50" rx="8" class="d-box"/><text x="75" y="42" class="d-t d-c">developers</text><text x="75" y="58" class="d-s d-c">pull requests</text>
+    <rect x="10" y="110" width="130" height="50" rx="8" class="d-box"/><text x="75" y="132" class="d-t d-c">CI</text><text x="75" y="148" class="d-s d-c">build, test, push image</text>
+    <rect x="200" y="62" width="150" height="56" rx="8" class="d-acc"/><text x="275" y="84" class="d-t d-c">deploy repo (git)</text><text x="275" y="102" class="d-s d-c">desired state</text>
+    <path d="M140,48 L198,78" class="d-arrow" marker-end="url(#ah-k5a)"/><path d="M140,132 L198,104" class="d-arrow" marker-end="url(#ah-k5a)"/><text x="150" y="168" class="d-s">bumps the image tag</text>
+    <rect x="400" y="10" width="230" height="170" rx="10" class="d-box"/><text x="412" y="28" class="d-s">cluster</text>
+    <rect x="420" y="40" width="190" height="50" rx="8" class="d-ok"/><text x="515" y="62" class="d-t d-c">Argo CD</text><text x="515" y="78" class="d-s d-c">render, diff, sync, self-heal</text>
+    <rect x="420" y="116" width="190" height="50" rx="8" class="d-box"/><text x="515" y="138" class="d-t d-c">API server</text><text x="515" y="154" class="d-s d-c">live objects</text>
+    <path d="M398,78 L352,88" class="d-arrow" marker-end="url(#ah-k5a)"/><text x="375" y="72" class="d-s d-c">pull</text>
+    <path d="M500,90 V114" class="d-arrow" marker-end="url(#ah-k5a)"/><path d="M540,114 V92" class="d-arrow" marker-end="url(#ah-k5a)"/><text x="562" y="106" class="d-s">compare</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K5.1 · The GitOps loop. The agent pulls from git and pushes to the API server from inside the cluster; CI only writes to git.</p>
+  <pre data-lang="yaml" data-title="An Argo CD Application (illustrative; not applied here)"><code>apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: checkout-prod, namespace: argocd}
+spec:
+  project: shop
+  source:
+    repoURL: https://git.example.com/platform/deploy.git
+    path: checkout/overlays/prod
+    targetRevision: main
+  destination: {server: https://kubernetes.default.svc, namespace: shop}
+  syncPolicy:
+    automated:
+      prune: true        # delete live objects that were removed from git
+      selfHeal: true     # revert changes made outside git
+    syncOptions: [ServerSideApply=true]
+  ignoreDifferences:     # needed only if a manifest still sets replicas
+    - {group: apps, kind: Deployment, jsonPointers: [/spec/replicas]}</code></pre>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔄</span><h4>GitOps Lab: sync, self-heal, prune and the HPA</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-gitops"></div>
+  </div>
+  <p>With full automation and <code>replicas: 3</code> in git, everything ends in sync, but the log shows a fight: the HPA scales to 6 at minute 8, self-heal resets to 3 at the next comparison, the HPA scales back, and so on, <b>35 replica changes in an hour</b>, each killing or starting Pods. Leave <code>replicas</code> out and the fight disappears, the hot-fix is reverted at the next comparison, 1.5 rolls out on its commit and the legacy Service is pruned. Turn off self-heal: the hot-fix survives 15 minutes, then the sync of the unrelated commit at minute 30 silently reverts it, because a sync applies everything in git, not only what changed. Turn off prune: the legacy Service is orphaned and Argo CD reports it. Turn off automated sync: the cluster still runs 1.4 at the end, with the hot-fix and the legacy Service: git has become a proposal.</p>
+
+  <div class="worked"><div class="w-head">Steps to set up GitOps with Argo CD (on a real cluster; not run here)</div><div class="w-body">
+    <ol class="w-steps">
+      <li>Install Argo CD into its own namespace (the official manifests or Helm chart), with single sign-on to your identity provider and its own RBAC mapping groups to projects.</li>
+      <li>Create a deployment repository separate from application code, with one directory per service and environment (Kustomize overlays, or Helm values per environment).</li>
+      <li>Change CI: build and test the image, push it with an immutable tag (a version or the commit digest), then open a pull request (or push a commit) that changes the image in the environment's overlay. CI no longer runs <code>kubectl</code>.</li>
+      <li>Create an <code>AppProject</code> restricting which repositories, namespaces and resource kinds each team may deploy, then <code>Application</code>s (or an <code>ApplicationSet</code> that generates one per service and environment).</li>
+      <li>Enable <code>prune</code> and <code>selfHeal</code> once the live state matches git; remove <code>replicas</code> from autoscaled workloads; use sync waves (annotations) to order dependencies such as CRDs before resources.</li>
+      <li>Handle secrets outside git: External Secrets Operator reading from your secret manager, or Sealed Secrets or SOPS for encrypted values in git.</li>
+      <li>Promote between environments by pull requests that copy the image tag from staging to production, with automated checks (Argo Rollouts analysis, Chapter 4) gating the merge.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise K5.1</span>
+    <ol>
+      <li>A team uses Helm and changes a ConfigMap value, but the Pods keep the old configuration after the upgrade. Why, and how do the Helm and Kustomize patterns fix it?</li>
+      <li>In the GitOps Lab with replicas omitted and self-heal off, at what minute is the hot-fix reverted, by what, and why is that worse than self-heal?</li>
+      <li>An incident needs an urgent configuration change at 3 a.m. How do you make it with self-heal enabled?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The Pod template did not change, so no rollout happened, and Spring Boot reads configuration only at startup (Chapter 1). Helm: a <code>checksum/config</code> annotation on the Pod template, computed from the rendered ConfigMap, changes whenever the ConfigMap does and triggers a rolling update. Kustomize: <code>configMapGenerator</code> gives the ConfigMap a name with a content hash and rewrites the references, so the template changes too (and old ConfigMaps remain for rollbacks).</p>
+      <p><b>2.</b> At minute 30, by the automated sync of the unrelated commit B, 15 minutes after it was made. With self-heal it would have been reverted within 3 minutes, which is visible and immediate: the engineer sees the change undone and puts it in git. Without it, the revert happens later as a side effect of someone else's deployment, which looks like a mysterious regression.</p>
+      <p><b>3.</b> Commit the change to git (a small pull request with a fast-track approval, or a direct commit by on-call if policy allows) and let Argo CD sync it, or trigger a sync immediately. If git is unavailable, pause self-heal for that Application in Argo CD (disable automation), change the cluster, and restore git and automation afterwards. In both cases the change is recorded.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Packaging and GitOps">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why should an autoscaled Deployment's manifest omit <code>replicas</code>?</div>
+      <div class="q-opts"><button class="q-opt">Kubernetes rejects replicas with an HPA</button><button class="q-opt">It makes rollouts faster</button><button class="q-opt">Otherwise every sync or self-heal resets the count the HPA chose</button><button class="q-opt">The HPA reads it as its maximum</button></div>
+      <div class="q-explain"><b>One owner per field.</b> The lab showed 35 changes in an hour from the fight.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does Argo CD's <code>prune</code> do?</div>
+      <div class="q-opts"><button class="q-opt">Deletes live objects that are no longer in git</button><button class="q-opt">Removes old ReplicaSets</button><button class="q-opt">Deletes unused images</button><button class="q-opt">Reverts manual edits</button></div>
+      <div class="q-explain"><b>Without it, removing a manifest leaves an orphan.</b> Reverting edits is self-heal.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="security">
+  <div class="section-head">
+    <span class="section-num">K5.2</span>
+    <div><h2>Access Control and Pod Security</h2><p>Who may do what through the API, and what a container may do on its node.</p></div>
+  </div>
+
+  <p class="lead-p">Kubernetes security has two halves that are often confused. <strong>RBAC</strong> controls what an identity (a person, a CI system, a Pod's ServiceAccount) may do <em>through the API</em>. <strong>Pod security</strong> controls what a container may do <em>on the node</em> once it runs: whether it runs as root, sees the host, or gains capabilities. A gap in either can give an attacker the cluster.</p>
+
+  <h3 id="rbac">RBAC</h3>
+  <p>A <strong>Role</strong> (namespaced) or <strong>ClusterRole</strong> (cluster-wide, or reusable) lists rules: API groups, resources, optionally resource names, and verbs (<code>get</code>, <code>list</code>, <code>watch</code>, <code>create</code>, <code>update</code>, <code>patch</code>, <code>delete</code>, and special ones such as <code>escalate</code>, <code>bind</code>, <code>impersonate</code>). A <strong>RoleBinding</strong> grants a role to subjects (users, groups, ServiceAccounts) <em>in one namespace</em>; a <strong>ClusterRoleBinding</strong> grants it everywhere. A RoleBinding may reference a ClusterRole, which grants the ClusterRole's rules only within the binding's namespace: the standard way to reuse one role definition across namespaces. There are no deny rules: a request is allowed if any binding allows it. The program evaluates requests exactly that way:</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="rbac.py — evaluating RBAC requests (Python 3.9+)"><code>"""Kubernetes RBAC authorization, evaluated like the API server's authorizer: deny unless some bound rule allows."""
+ROLES = {  # (namespace or None for a ClusterRole, name) -&gt; rules
+    (None, "pod-reader"): [{"apiGroups": [""], "resources": ["pods", "pods/log"], "verbs": ["get", "list", "watch"]}],
+    ("shop", "deployer"): [{"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "list", "patch", "update"]},
+                           {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list"]}],
+    ("shop", "read-own-config"): [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get"],
+                                   "resourceNames": ["checkout-config"]}],
+}
+BINDINGS = [  # (namespace or None for a ClusterRoleBinding, role reference, subjects)
+    ("shop", (None, "pod-reader"), ["group:developers"]),       # a RoleBinding may grant a ClusterRole in one namespace
+    ("shop", ("shop", "deployer"), ["group:ci"]),
+    ("shop", ("shop", "read-own-config"), ["user:system:serviceaccount:shop:checkout"]),
+    (None, (None, "pod-reader"), ["user:oncall@example.com"]),  # a ClusterRoleBinding grants it everywhere
+]
+USERS = {"jane": ["developers"], "ci-bot": ["ci"], "system:serviceaccount:shop:checkout": ["system:serviceaccounts"],
+         "oncall@example.com": []}
+
+
+def rule_allows(rule, verb, group, resource, name):
+    return (("*" in rule["apiGroups"] or group in rule["apiGroups"])
+            and ("*" in rule["resources"] or resource in rule["resources"])
+            and ("*" in rule["verbs"] or verb in rule["verbs"])
+            and (not rule.get("resourceNames") or name in rule["resourceNames"]))
+
+
+def can_i(user, verb, resource, namespace, name=None):
+    res, group = resource.split(".", 1) if "." in resource else (resource, "")   # "deployments.apps" -&gt; group "apps"
+    subjects = {f"user:{user}"} | {f"group:{g}" for g in USERS[user]}
+    for binding_ns, role_ref, binding_subjects in BINDINGS:
+        if binding_ns not in (None, namespace) or not subjects &amp; set(binding_subjects):
+            continue
+        for rule in ROLES[role_ref]:
+            if rule_allows(rule, verb, group, res, name):
+                where = "ClusterRoleBinding" if binding_ns is None else f"RoleBinding in {binding_ns}"
+                return f"yes  ({where} -&gt; {'ClusterRole' if role_ref[0] is None else 'Role'} {role_ref[1]})"
+    return "no"
+
+
+checks = [("jane", "list", "pods", "shop"), ("jane", "list", "pods", "billing"), ("jane", "delete", "pods", "shop"),
+          ("ci-bot", "patch", "deployments.apps", "shop"), ("ci-bot", "get", "secrets", "shop"),
+          ("system:serviceaccount:shop:checkout", "get", "configmaps", "shop", "checkout-config"),
+          ("system:serviceaccount:shop:checkout", "get", "configmaps", "shop", "payments-config"),
+          ("oncall@example.com", "list", "pods", "kube-system")]
+for user, verb, resource, ns, *name in checks:
+    target = f"{resource}/{name[0]}" if name else resource
+    print(f"{user:&lt;36} {verb:&lt;6} {target:&lt;26} -n {ns:&lt;12} {can_i(user, verb, resource, ns, *name)}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>jane                                 list   pods                       -n shop         yes  (RoleBinding in shop -&gt; ClusterRole pod-reader)
+jane                                 list   pods                       -n billing      no
+jane                                 delete pods                       -n shop         no
+ci-bot                               patch  deployments.apps           -n shop         yes  (RoleBinding in shop -&gt; Role deployer)
+ci-bot                               get    secrets                    -n shop         no
+system:serviceaccount:shop:checkout  get    configmaps/checkout-config -n shop         yes  (RoleBinding in shop -&gt; Role read-own-config)
+system:serviceaccount:shop:checkout  get    configmaps/payments-config -n shop         no
+oncall@example.com                   list   pods                       -n kube-system  yes  (ClusterRoleBinding -&gt; ClusterRole pod-reader)</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="Rbac.java — evaluating RBAC requests (Java 17)"><code>import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Kubernetes RBAC authorization, evaluated like the API server's authorizer: deny unless some bound rule allows. */
+public class Rbac {
+    record Rule(List&lt;String&gt; apiGroups, List&lt;String&gt; resources, List&lt;String&gt; verbs, List&lt;String&gt; resourceNames) { }
+    record RoleRef(String ns, String name) { }                       // ns == null: a ClusterRole
+    record Binding(String ns, RoleRef role, List&lt;String&gt; subjects) { }  // ns == null: a ClusterRoleBinding
+
+    static final Map&lt;RoleRef, List&lt;Rule&gt;&gt; ROLES = Map.of(
+            new RoleRef(null, "pod-reader"), List.of(new Rule(List.of(""), List.of("pods", "pods/log"), List.of("get", "list", "watch"), List.of())),
+            new RoleRef("shop", "deployer"), List.of(
+                    new Rule(List.of("apps"), List.of("deployments"), List.of("get", "list", "patch", "update"), List.of()),
+                    new Rule(List.of(""), List.of("configmaps"), List.of("get", "list"), List.of())),
+            new RoleRef("shop", "read-own-config"), List.of(new Rule(List.of(""), List.of("configmaps"), List.of("get"), List.of("checkout-config"))));
+    static final List&lt;Binding&gt; BINDINGS = List.of(
+            new Binding("shop", new RoleRef(null, "pod-reader"), List.of("group:developers")),   // a ClusterRole, granted in one namespace
+            new Binding("shop", new RoleRef("shop", "deployer"), List.of("group:ci")),
+            new Binding("shop", new RoleRef("shop", "read-own-config"), List.of("user:system:serviceaccount:shop:checkout")),
+            new Binding(null, new RoleRef(null, "pod-reader"), List.of("user:oncall@example.com")));  // granted everywhere
+    static final Map&lt;String, List&lt;String&gt;&gt; USERS = Map.of("jane", List.of("developers"), "ci-bot", List.of("ci"),
+            "system:serviceaccount:shop:checkout", List.of("system:serviceaccounts"), "oncall@example.com", List.of());
+
+    static boolean ruleAllows(Rule r, String verb, String group, String resource, String name) {
+        return (r.apiGroups().contains("*") || r.apiGroups().contains(group))
+                &amp;&amp; (r.resources().contains("*") || r.resources().contains(resource))
+                &amp;&amp; (r.verbs().contains("*") || r.verbs().contains(verb))
+                &amp;&amp; (r.resourceNames().isEmpty() || r.resourceNames().contains(name));
+    }
+
+    static String canI(String user, String verb, String resource, String namespace, String name) {
+        String[] parts = resource.split("\\.", 2);                    // "deployments.apps" -&gt; group "apps"
+        String res = parts[0], group = parts.length &gt; 1 ? parts[1] : "";
+        Set&lt;String&gt; subjects = new HashSet&lt;&gt;();
+        subjects.add("user:" + user);
+        USERS.get(user).forEach(g -&gt; subjects.add("group:" + g));
+        for (Binding b : BINDINGS) {
+            if ((b.ns() != null &amp;&amp; !b.ns().equals(namespace)) || b.subjects().stream().noneMatch(subjects::contains)) continue;
+            for (Rule r : ROLES.get(b.role()))
+                if (ruleAllows(r, verb, group, res, name))
+                    return "yes  (" + (b.ns() == null ? "ClusterRoleBinding" : "RoleBinding in " + b.ns()) + " -&gt; "
+                            + (b.role().ns() == null ? "ClusterRole " : "Role ") + b.role().name() + ")";
+        }
+        return "no";
+    }
+
+    public static void main(String[] args) {
+        String[][] checks = {{"jane", "list", "pods", "shop", null}, {"jane", "list", "pods", "billing", null},
+                {"jane", "delete", "pods", "shop", null}, {"ci-bot", "patch", "deployments.apps", "shop", null},
+                {"ci-bot", "get", "secrets", "shop", null},
+                {"system:serviceaccount:shop:checkout", "get", "configmaps", "shop", "checkout-config"},
+                {"system:serviceaccount:shop:checkout", "get", "configmaps", "shop", "payments-config"},
+                {"oncall@example.com", "list", "pods", "kube-system", null}};
+        for (String[] c : checks) {
+            String target = c[4] == null ? c[2] : c[2] + "/" + c[4];
+            System.out.printf("%-36s %-6s %-26s -n %-12s %s%n", c[0], c[1], target, c[3], canI(c[0], c[1], c[2], c[3], c[4]));
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>jane                                 list   pods                       -n shop         yes  (RoleBinding in shop -&gt; ClusterRole pod-reader)
+jane                                 list   pods                       -n billing      no
+jane                                 delete pods                       -n shop         no
+ci-bot                               patch  deployments.apps           -n shop         yes  (RoleBinding in shop -&gt; Role deployer)
+ci-bot                               get    secrets                    -n shop         no
+system:serviceaccount:shop:checkout  get    configmaps/checkout-config -n shop         yes  (RoleBinding in shop -&gt; Role read-own-config)
+system:serviceaccount:shop:checkout  get    configmaps/payments-config -n shop         no
+oncall@example.com                   list   pods                       -n kube-system  yes  (ClusterRoleBinding -&gt; ClusterRole pod-reader)</code></pre>
+    </div>
+  </div>
+  <p>Jane may list Pods in <code>shop</code> through a RoleBinding to the <code>pod-reader</code> ClusterRole, but not in <code>billing</code>, because the binding is namespaced, and she may not delete them, because the role has no such verb. The CI bot may patch Deployments (with the group: <code>deployments.apps</code>) but not read Secrets. The checkout ServiceAccount may read exactly its own ConfigMap, through <code>resourceNames</code>, and not another one in the same namespace. And the on-call user may list Pods in <code>kube-system</code> because a ClusterRoleBinding grants the same ClusterRole everywhere. On a real cluster, <code>kubectl auth can-i list pods -n shop --as jane</code> asks the API server the same question, and <code>kubectl auth can-i --list --as system:serviceaccount:shop:checkout</code> prints everything an identity may do.</p>
+  <div class="callout warn"><span class="callout-title">Permissions that are more than they seem</span><code>create pods</code> in a namespace lets you start a Pod that mounts any Secret and runs as any ServiceAccount there, so it implies reading all of them. <code>get</code> or <code>list secrets</code> exposes every credential. <code>pods/exec</code> is a shell in someone's container. <code>escalate</code>, <code>bind</code> and <code>impersonate</code> let you grant yourself more. Writing to <code>MutatingWebhookConfiguration</code>s or to <code>nodes/proxy</code> is effectively cluster admin. Review these grants first, and give ServiceAccounts that do not call the API <code>automountServiceAccountToken: false</code>.</div>
+
+  <h3 id="pod-security">Pod Security Standards</h3>
+  <p>Kubernetes defines three <strong>Pod Security Standards</strong>: <em>privileged</em> (no restrictions), <em>baseline</em> (blocks known privilege escalations: host namespaces, privileged containers, host paths, added capabilities beyond a safe set) and <em>restricted</em> (baseline plus hardening: run as non-root, drop all capabilities, no privilege escalation, a seccomp profile). The built-in <strong>Pod Security Admission</strong> enforces them per namespace through labels; use <code>warn</code> and <code>audit</code> first to find violations, then <code>enforce</code>. A Spring Boot service runs fine under <em>restricted</em> with a security context like this:</p>
+  <pre data-lang="yaml" data-title="Enforcing the restricted standard, and a compliant container (illustrative; not applied here)"><code>apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# in the Deployment's Pod template
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001                   # a UID baked into the image
+  seccompProfile: {type: RuntimeDefault}
+containers:
+  - name: checkout
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true   # write only to mounted volumes
+      capabilities: {drop: [ALL]}
+    volumeMounts:
+      - {name: tmp, mountPath: /tmp} # Tomcat and the JVM need a writable /tmp
+volumes:
+  - name: tmp
+    emptyDir: {}</code></pre>
+  <p>Beyond the standards, harden the <strong>supply chain</strong>: build images from minimal bases (distroless or a slim JRE), scan them in CI, sign them (Sigstore's cosign) and verify signatures at admission (Kyverno or a <code>ValidatingAdmissionPolicy</code> with an image-verification webhook), pin images by digest in production, and give workloads cloud access through <strong>workload identity</strong> (EKS Pod Identity or IRSA, GKE Workload Identity, Azure Workload Identity), which maps a ServiceAccount to a cloud role with short-lived tokens, instead of static keys in Secrets.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K5.2</span>
+    <ol>
+      <li>Write a Role and RoleBinding that let the ServiceAccount <code>shop:checkout</code> read (get, watch) only the ConfigMap <code>checkout-config</code>. Why can it not use <code>list</code> with <code>resourceNames</code>?</li>
+      <li>A developer has a RoleBinding to the built-in <code>edit</code> ClusterRole in namespace <code>shop</code>. Can they read the database password Secret there? Can they read Secrets in <code>billing</code>?</li>
+      <li>A Spring Boot Pod fails under the restricted standard with <code>container has runAsNonRoot and image will run as root</code>. Give two fixes.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b></p>
+      <pre data-lang="yaml" data-title="solution"><code>apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: read-own-config, namespace: shop}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [checkout-config]
+    verbs: [get, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: checkout-reads-config, namespace: shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: read-own-config}
+subjects: [{kind: ServiceAccount, name: checkout, namespace: shop}]</code></pre>
+      <p>A <code>list</code> request is for the whole collection, not a named object, so a rule restricted by <code>resourceNames</code> matches it only when the request carries a <code>metadata.name</code> field selector for that name.</p>
+      <p><b>2.</b> Yes: <code>edit</code> includes reading and writing Secrets in the namespace (and creating Pods, which implies it anyway). Not in <code>billing</code>: the RoleBinding applies only in <code>shop</code>.</p>
+      <p><b>3.</b> Build the image to run as a non-root user (for example a <code>USER 10001</code> line, or a base image whose default user is non-root, as distroless <code>nonroot</code> images and Paketo buildpack images are); or set <code>runAsUser: 10001</code> in the security context, as long as the application can run as that UID (file permissions in the image).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Access control and Pod security">
+    <div class="q" data-answer="1">
+      <div class="q-text">A RoleBinding in namespace <code>shop</code> references the ClusterRole <code>pod-reader</code>. Where may its subject read Pods?</div>
+      <div class="q-opts"><button class="q-opt">Everywhere</button><button class="q-opt">Only in shop</button><button class="q-opt">Nowhere: RoleBindings cannot reference ClusterRoles</button><button class="q-opt">In shop and kube-system</button></div>
+      <div class="q-explain"><b>The binding's scope wins.</b> As in the program's first two requests.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which permission effectively includes reading every Secret in a namespace?</div>
+      <div class="q-opts"><button class="q-opt">get configmaps</button><button class="q-opt">list services</button><button class="q-opt">watch events</button><button class="q-opt">create pods</button></div>
+      <div class="q-explain"><b>A new Pod can mount any Secret</b> in its namespace.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">How is a Pod Security Standard enforced on a namespace?</div>
+      <div class="q-opts"><button class="q-opt">With the label pod-security.kubernetes.io/enforce on the namespace</button><button class="q-opt">With a PodSecurityPolicy object</button><button class="q-opt">With an RBAC ClusterRole</button><button class="q-opt">With a NetworkPolicy</button></div>
+      <div class="q-explain"><b>Pod Security Admission</b> replaced PodSecurityPolicy, which was removed in 1.25.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="observability">
+  <div class="section-head">
+    <span class="section-num">K5.3</span>
+    <div><h2>Observability and Cost</h2><p>The signals that tell you a service is healthy, and where the money goes.</p></div>
+  </div>
+
+  <p class="lead-p">Kubernetes generates a great deal of telemetry and explains very little of it. A platform must collect three kinds of signal (metrics, logs, traces) at two levels (the cluster and the application), and turn a handful of them into alerts that mean something. The tools have converged on Prometheus-compatible metrics and OpenTelemetry.</p>
+
+  <h3 id="signals">Signals and where they come from</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Signal</th><th>Source</th><th>Examples</th></tr></thead>
+    <tbody>
+      <tr><td>Container resources</td><td>The kubelet's cAdvisor</td><td><code>container_cpu_usage_seconds_total</code>, <code>container_memory_working_set_bytes</code>, CFS throttling (Chapter 2)</td></tr>
+      <tr><td>Object state</td><td>kube-state-metrics</td><td>Desired vs available replicas, Pod phases and restarts, <code>OOMKilled</code> reasons, HPA current vs max, PVC capacity</td></tr>
+      <tr><td>Nodes</td><td>node-exporter</td><td>CPU, memory, disk and network of the machines</td></tr>
+      <tr><td>Application</td><td>Micrometer in Spring Boot (<code>/actuator/prometheus</code>), scraped through a <code>ServiceMonitor</code></td><td>HTTP request rate, errors and latency histograms; JVM heap, GC pauses, threads; Kafka consumer lag</td></tr>
+      <tr><td>Logs</td><td>Containers' stdout and stderr, collected per node (Fluent Bit, the OpenTelemetry Collector) into Loki, Elasticsearch or a cloud service</td><td>Structured JSON logs with trace ids; Kubernetes events</td></tr>
+      <tr><td>Traces</td><td>The OpenTelemetry Java agent or Micrometer Tracing, exported to a Collector</td><td>Spans across services, Kafka hops included</td></tr>
+    </tbody>
+  </table></div>
+  <p>Alert on symptoms users feel and on causes that predict them, a short list: the error-budget burn rate of each service's SLO (request errors and latency); Pods in <code>CrashLoopBackOff</code> or repeatedly <code>OOMKilled</code>; Deployments whose available replicas stay below desired; Pods pending for more than a few minutes; HPAs at their maximum; throttled-period ratios above a threshold for latency-sensitive services; PVCs above 80% full; certificate expiry. Most other metrics belong on dashboards, not pagers. <a href="phase-13-llmops.html#observe">Phase 13</a> covers observability for LLM applications on top of this.</p>
+
+  <h3 id="cost">Where the money goes</h3>
+  <p>On Kubernetes you pay for nodes, and nodes are sized by <em>requests</em> (Chapter 2), so the central cost metric is how much of what is requested is actually used:</p>
+  <div class="eq"><span class="eq-label">Request efficiency</span>
+    $$\text{efficiency} = \frac{\text{CPU (or memory) actually used}}{\text{CPU (or memory) requested}}, \qquad \text{idle cost} \approx (1 - \text{efficiency}) \times \text{cost of the requested capacity}$$
+    <p class="eq-plain">Many clusters run at 20–40% CPU efficiency. Raising it is mostly a matter of right-sizing requests (VPA recommendations, the 95th percentile of real use), then letting bin-packing and the cluster autoscaler remove the freed nodes.</p>
+  </div>
+  <ul>
+    <li><strong>Allocate costs</strong> by namespace and labels (team, service) with OpenCost or a commercial tool, so teams see what they spend.</li>
+    <li><strong>Spot or preemptible nodes</strong> cost 60–90% less and can be reclaimed at short notice: use them for stateless services with enough replicas, PDBs and graceful shutdown (Chapter 4), and for batch jobs that checkpoint.</li>
+    <li><strong>Scale down outside working hours</strong> in non-production environments, and look at cross-zone traffic charges (topology-aware routing, Chapter 3) and over-provisioned persistent volumes.</li>
+  </ul>
+
+  <div class="exercise"><span class="ex-title">Exercise K5.3</span>
+    <ol>
+      <li>A namespace requests 200 CPUs and uses 50 on average, on nodes costing $0.04 per CPU-hour. Estimate the monthly idle cost, and say what you would change first.</li>
+      <li>List five alerts for a Spring Boot checkout service on Kubernetes, and say which are symptoms and which causes.</li>
+      <li>Why should a service's logs go to stdout rather than to files in the container?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Efficiency 25%; idle 150 CPUs × $0.04 × 730 hours ≈ $4,380 a month. First right-size requests from measured use (with headroom), service by service, watching throttling and latency; then check that the autoscaler actually removes the freed nodes (PDBs and safe-to-evict annotations can block it).</p>
+      <p><b>2.</b> Symptoms: error-budget burn rate (5xx ratio) over 1 h and 6 h windows; p99 latency above the SLO. Causes: available replicas below desired for 10 minutes; containers restarting (CrashLoopBackOff, OOMKilled); HPA at its maximum for 15 minutes; throttled periods above 25%; Kafka consumer lag growing.</p>
+      <p><b>3.</b> The kubelet and the container runtime capture stdout and stderr, rotate them, and the node's collector ships them with Pod metadata; files in the container's writable layer are lost with the container, are not rotated, consume node disk, and break a read-only root filesystem.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Observability and cost">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which component reports a Deployment's desired and available replicas as metrics?</div>
+      <div class="q-opts"><button class="q-opt">cAdvisor</button><button class="q-opt">node-exporter</button><button class="q-opt">kube-state-metrics</button><button class="q-opt">Micrometer</button></div>
+      <div class="q-explain"><b>Object state comes from kube-state-metrics</b>; resource use from cAdvisor.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What drives the number of nodes a cluster needs?</div>
+      <div class="q-opts"><button class="q-opt">Average CPU use</button><button class="q-opt">The sum of requests</button><button class="q-opt">The number of namespaces</button><button class="q-opt">Memory limits</button></div>
+      <div class="q-explain"><b>Requests</b>, through the scheduler and the cluster autoscaler.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="gpu">
+  <div class="section-head">
+    <span class="section-num">K5.4</span>
+    <div><h2>ML and LLM Workloads on GPUs</h2><p>Scheduling accelerators, serving models with KServe and vLLM, and sizing by memory.</p></div>
+  </div>
+
+  <p class="lead-p">GPU workloads use every mechanism in this guide, with different numbers. A GPU is an extended resource that cannot be shared by default; nodes cost ten to a hundred times more than general ones; images and model files are tens of gigabytes; and an LLM server's capacity is set less by compute than by <strong>GPU memory</strong>: what is left for the KV cache after the weights are loaded. <a href="phase-13-llmops.html#batching">Phase 13</a> explains continuous batching and PagedAttention; this section is about running them on Kubernetes.</p>
+
+  <h3 id="gpu-scheduling">GPUs in the cluster</h3>
+  <ul>
+    <li>The <strong>NVIDIA device plugin</strong> (installed with the GPU drivers, container toolkit and the DCGM metrics exporter by the <strong>NVIDIA GPU Operator</strong>, or provided by managed node pools) advertises <code>nvidia.com/gpu</code> on each node. Pods request whole GPUs in <code>limits</code> (requests default to the same; GPUs cannot be overcommitted or fractional).</li>
+    <li>Taint GPU node pools (Chapter 2) so that only GPU workloads land there, and let the cluster autoscaler or Karpenter scale them from zero, accepting several minutes of start-up.</li>
+    <li>To share GPUs: <strong>MIG</strong> (Multi-Instance GPU) splits an A100 or H100 into isolated slices with their own memory, exposed as separate resources; <strong>time-slicing</strong> lets several Pods take turns on one GPU, without memory isolation; <strong>MPS</strong> runs processes concurrently. Use them for small inference models and notebooks, not for large models.</li>
+    <li>Distributed training needs all its workers at once: <strong>Kueue</strong> (quotas and queueing for batch jobs) or Volcano provide gang admission, so a job starts only when all its Pods fit, instead of holding half the GPUs while waiting for the rest.</li>
+  </ul>
+
+  <h3 id="llm-memory">How many requests fit on a GPU</h3>
+  <p>During generation, every token of every active sequence keeps its attention keys and values for every layer: the <strong>KV cache</strong>. Its size per token is fixed by the model's architecture:</p>
+  <div class="eq"><span class="eq-label">KV cache per token</span>
+    $$\text{bytes per token} = 2 \times \text{layers} \times \text{KV heads} \times \text{head dimension} \times \text{bytes per value}$$
+    <p class="eq-plain">The 2 is for keys and values. Llama 3.1 uses grouped-query attention with 8 KV heads of dimension 128: in 16-bit values, 8B (32 layers) needs 128 KiB per token and 70B (80 layers) 320 KiB, so one 8,192-token sequence of the 70B model holds 2.5 GiB of cache.</p>
+  </div>
+  <p>The program applies vLLM's memory model: vLLM takes 90% of each GPU's memory by default (<code>--gpu-memory-utilization</code>), loads the weights split evenly across the GPUs of a replica (tensor parallelism), keeps some memory for activations and CUDA graphs (an assumed 4 GiB per GPU here; the real figure depends on the model and settings and is printed in vLLM's start-up log), and gives the rest to the KV cache.</p>
+  <div class="tabs" data-sync="lang">
+    <div class="tab-panel" data-tab="Python">
+    <pre data-lang="python" data-title="gpu_sizing.py — weights, KV cache and concurrent requests per replica (Python 3.9+)"><code>"""How many concurrent requests fit on GPUs when serving an LLM with vLLM: weights first, then the KV cache."""
+GIB = 1024 ** 3
+GPU_MEMORY = 80 * GIB          # an 80 GB-class data-centre GPU
+UTILIZATION = 0.90             # vLLM's --gpu-memory-utilization default
+RESERVED = 4 * GIB             # assumption: activations, CUDA context and graphs, per GPU
+CONTEXT = 8192                 # tokens per request (prompt + output)
+
+MODELS = {  # parameters, layers, KV heads, head dimension (from the published model configs)
+    "Llama-3.1-8B": (8.03e9, 32, 8, 128),
+    "Llama-3.1-70B": (70.6e9, 80, 8, 128),
+}
+
+
+def size(model, weight_bytes, gpus):
+    params, layers, kv_heads, head_dim = MODELS[model]
+    kv_per_token = 2 * layers * kv_heads * head_dim * 2          # K and V, every layer, 16-bit values
+    weights_per_gpu = params * weight_bytes / gpus               # tensor parallelism splits the weights evenly
+    free_per_gpu = GPU_MEMORY * UTILIZATION - RESERVED - weights_per_gpu
+    if free_per_gpu &lt;= 0:
+        return kv_per_token, weights_per_gpu, 0, 0
+    tokens = int(free_per_gpu * gpus / kv_per_token)
+    return kv_per_token, weights_per_gpu, tokens, tokens // CONTEXT
+
+
+print(f"{'model':&lt;14}{'weights':&lt;8}{'GPUs':&gt;4}  {'KV/token':&gt;9}  {'weights/GPU':&gt;11}  {'KV cache tokens':&gt;15}  {'8k requests':&gt;11}")
+for model, label, wb, gpus in [("Llama-3.1-8B", "BF16", 2, 1), ("Llama-3.1-70B", "BF16", 2, 1), ("Llama-3.1-70B", "BF16", 2, 2),
+                               ("Llama-3.1-70B", "BF16", 2, 4), ("Llama-3.1-70B", "FP8", 1, 2)]:
+    kv, w, tokens, reqs = size(model, wb, gpus)
+    fits = f"{tokens:&gt;15,}  {reqs:&gt;11}" if tokens else f"{'does not fit':&gt;15}  {'-':&gt;11}"
+    print(f"{model:&lt;14}{label:&lt;8}{gpus:&gt;4}  {kv // 1024:&gt;5} KiB  {w / GIB:&gt;7.1f} GiB  {fits}")</code></pre>
+    <pre data-lang="text" data-title="output"><code>model         weights GPUs   KV/token  weights/GPU  KV cache tokens  8k requests
+Llama-3.1-8B  BF16       1    128 KiB     15.0 GiB          434,527           53
+Llama-3.1-70B BF16       1    320 KiB    131.5 GiB     does not fit            -
+Llama-3.1-70B BF16       2    320 KiB     65.8 GiB           14,736            1
+Llama-3.1-70B BF16       4    320 KiB     32.9 GiB          460,381           56
+Llama-3.1-70B FP8        2    320 KiB     32.9 GiB          230,190           28</code></pre>
+    </div>
+    <div class="tab-panel" data-tab="Java">
+    <pre data-lang="java" data-title="GpuSizing.java — weights, KV cache and concurrent requests per replica (Java 17)"><code>import java.util.Map;
+
+/** How many concurrent requests fit on GPUs when serving an LLM with vLLM: weights first, then the KV cache. */
+public class GpuSizing {
+    static final double GIB = 1024.0 * 1024 * 1024;
+    static final double GPU_MEMORY = 80 * GIB;      // an 80 GB-class data-centre GPU
+    static final double UTILIZATION = 0.90;         // vLLM's --gpu-memory-utilization default
+    static final double RESERVED = 4 * GIB;         // assumption: activations, CUDA context and graphs, per GPU
+    static final int CONTEXT = 8192;                // tokens per request (prompt + output)
+
+    record Model(double params, int layers, int kvHeads, int headDim) { }   // from the published model configs
+    static final Map&lt;String, Model&gt; MODELS = Map.of(
+            "Llama-3.1-8B", new Model(8.03e9, 32, 8, 128),
+            "Llama-3.1-70B", new Model(70.6e9, 80, 8, 128));
+
+    public static void main(String[] args) {
+        System.out.printf("%-14s%-8s%4s  %9s  %11s  %15s  %11s%n", "model", "weights", "GPUs", "KV/token", "weights/GPU", "KV cache tokens", "8k requests");
+        Object[][] runs = {{"Llama-3.1-8B", "BF16", 2, 1}, {"Llama-3.1-70B", "BF16", 2, 1}, {"Llama-3.1-70B", "BF16", 2, 2},
+                {"Llama-3.1-70B", "BF16", 2, 4}, {"Llama-3.1-70B", "FP8", 1, 2}};
+        for (Object[] r : runs) {
+            Model m = MODELS.get((String) r[0]);
+            int weightBytes = (Integer) r[2], gpus = (Integer) r[3];
+            long kvPerToken = 2L * m.layers() * m.kvHeads() * m.headDim() * 2;   // K and V, every layer, 16-bit values
+            double weightsPerGpu = m.params() * weightBytes / gpus;               // tensor parallelism splits the weights
+            double freePerGpu = GPU_MEMORY * UTILIZATION - RESERVED - weightsPerGpu;
+            String fits;
+            if (freePerGpu &lt;= 0) fits = String.format("%15s  %11s", "does not fit", "-");
+            else {
+                long tokens = (long) (freePerGpu * gpus / kvPerToken);
+                fits = String.format("%,15d  %11d", tokens, tokens / CONTEXT);
+            }
+            System.out.printf("%-14s%-8s%4d  %5d KiB  %7.1f GiB  %s%n", r[0], r[1], gpus, kvPerToken / 1024, weightsPerGpu / GIB, fits);
+        }
+    }
+}</code></pre>
+    <pre data-lang="text" data-title="output"><code>model         weights GPUs   KV/token  weights/GPU  KV cache tokens  8k requests
+Llama-3.1-8B  BF16       1    128 KiB     15.0 GiB          434,527           53
+Llama-3.1-70B BF16       1    320 KiB    131.5 GiB     does not fit            -
+Llama-3.1-70B BF16       2    320 KiB     65.8 GiB           14,736            1
+Llama-3.1-70B BF16       4    320 KiB     32.9 GiB          460,381           56
+Llama-3.1-70B FP8        2    320 KiB     32.9 GiB          230,190           28</code></pre>
+    </div>
+  </div>
+  <p>The 8B model in BF16 fits on one GPU with room for 434,527 tokens of cache, 53 sequences of 8k tokens at once. The 70B model's weights (131.5 GiB in BF16) do not fit on one 80 GB GPU at all. On two, the weights take 65.8 GiB of each GPU and leave almost nothing: 14,736 tokens, a <b>single</b> 8k sequence for a pair of expensive GPUs. On four, each GPU holds 32.9 GiB of weights, and the cache grows to 460,381 tokens: 56 sequences, 56 times the concurrency for twice the GPUs. FP8 weights halve the weight memory, so two GPUs hold the 70B model with room for 28 sequences. The general lesson: once the weights fit, every additional gigabyte goes to the KV cache, and concurrency grows much faster than cost.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🧮</span><h4>LLM Capacity Lab: from GPU memory to replicas and cost</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-llm"></div>
+  </div>
+  <p>The lab adds traffic to the program's memory model. With the 70B model in BF16 on 4 GPUs, requests of 2,000 prompt and 400 output tokens, and an assumed 30 tokens per second per request, each request lasts about 13.3 s, so 5 requests a second keep <b>66.7</b> in flight (Little's law). One replica's cache holds <b>191</b> such requests (shorter than the program's 8k sequences, since vLLM allocates cache pages as tokens are generated), so one 4-GPU replica is enough, at $16 an hour at the assumed $4 per GPU-hour. Switch to 2 GPUs per replica: only 6 requests fit per replica, so 12 replicas and 24 GPUs, $96 an hour, six times the cost for the same traffic. FP8 weights on 2 GPUs: 95 per replica, one replica, $8. The 8B model on one GPU holds 181 short requests but only 26 with 16,000-token prompts. Throughput per request falls as batches grow, so measure the decode speed at the concurrency you plan for before trusting any of these numbers.</p>
+
+  <h3 id="serving-stack">Serving with vLLM and KServe</h3>
+  <pre data-lang="yaml" data-title="A vLLM server as a Deployment (illustrative; not applied here)"><code>apiVersion: apps/v1
+kind: Deployment
+metadata: {name: llama-70b, namespace: inference}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: llama-70b}}
+  template:
+    metadata: {labels: {app: llama-70b}}
+    spec:
+      nodeSelector: {nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.x.y            # pin an exact version
+          args: ["--model", "/models/llama-3.1-70b-instruct",
+                 "--tensor-parallel-size", "4",
+                 "--gpu-memory-utilization", "0.90",
+                 "--max-model-len", "8192"]
+          ports: [{name: http, containerPort: 8000}]  # OpenAI-compatible API
+          resources:
+            limits: {nvidia.com/gpu: 4, memory: 200Gi}
+            requests: {cpu: "16", memory: 200Gi}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}          # tensor-parallel workers communicate through shared memory
+          startupProbe:                                # loading 140 GB of weights takes minutes
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+      volumes:
+        - name: models
+          persistentVolumeClaim: {claimName: model-weights}   # pre-populated, ReadOnlyMany
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 16Gi}</code></pre>
+  <p><strong>KServe</strong> wraps this pattern in an <code>InferenceService</code> resource: you name the model's storage location and runtime (vLLM, Hugging Face, Triton and others), and KServe creates the Deployment, the Service, the routing, autoscaling (including scale to zero in serverless mode) and canary rollouts between model versions. On either path, the Kubernetes-specific work is the same:</p>
+  <div class="worked"><div class="w-head">Steps to serve an LLM on Kubernetes (on a real cluster; not run here)</div><div class="w-body">
+    <ol class="w-steps">
+      <li>Create a GPU node pool with the GPU type the sizing calls for, tainted, with the GPU Operator or the provider's drivers, and the DCGM exporter for GPU metrics.</li>
+      <li>Put the model weights where Pods can load them fast: a ReadOnlyMany volume pre-populated by a Job, a local NVMe cache filled by an init container, or object storage with a fast loader. Pulling 140 GB from the internet at every start is the most common cause of slow scale-up.</li>
+      <li>Deploy vLLM (or a KServe <code>InferenceService</code>) with tensor parallelism matching the GPUs per replica, a startup probe long enough for weight loading, and a <code>/dev/shm</code> volume.</li>
+      <li>Autoscale on serving signals, not CPU: vLLM exports the number of running and waiting requests and KV-cache usage; KEDA or an HPA on those custom metrics adds replicas when requests start to queue. Keep a minimum of warm replicas, since a new one takes minutes.</li>
+      <li>Expose it through the Gateway with timeouts suited to streaming responses, and put rate limits, authentication and model routing in an LLM gateway in front (<a href="phase-13-llmops.html#k8s-gpu">Phase 13</a>).</li>
+      <li>Load-test with your real prompt and output lengths, measuring time to first token, tokens per second per request and total throughput at increasing concurrency, then revisit the sizing.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise K5.4</span>
+    <ol>
+      <li>Compute the KV cache per token for a model with 40 layers, 8 KV heads of dimension 128, in 16-bit values. How many 4,096-token sequences fit in 60 GiB of cache?</li>
+      <li>Why does Kubernetes not allow <code>nvidia.com/gpu: 0.5</code>, and what are the options for small models?</li>
+      <li>A team serves the 70B model on 2 GPUs per replica and complains that it cannot handle more than a few users. Using the program's output, explain and recommend.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \( 2 \times 40 \times 8 \times 128 \times 2 = 163{,}840 \) bytes = 160 KiB per token; a 4,096-token sequence takes 640 MiB; 60 GiB / 640 MiB = 96 sequences.</p>
+      <p><b>2.</b> Extended resources are counted in integers by the scheduler and the device plugin hands out whole devices. For small models: MIG slices (isolated memory and compute, exposed as their own resources), time-slicing (several Pods per GPU, no memory isolation), or several models in one server process.</p>
+      <p><b>3.</b> With 2 GPUs the BF16 weights take 65.8 GiB of each GPU, leaving 14,736 tokens of KV cache: one 8k sequence, or a handful of short ones. Use 4 GPUs per replica (460,381 tokens, 56 sequences of 8k: far more capacity for twice the GPUs), or FP8 weights on 2 GPUs (230,190 tokens, 28 sequences), after checking quality on the FP8 model.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · GPU workloads">
+    <div class="q" data-answer="0">
+      <div class="q-text">What mostly limits how many concurrent requests an LLM replica can serve?</div>
+      <div class="q-opts"><button class="q-opt">GPU memory left for the KV cache after the weights</button><button class="q-opt">The number of CPU cores</button><button class="q-opt">The Pod's memory limit</button><button class="q-opt">The number of Services</button></div>
+      <div class="q-explain"><b>Memory first.</b> Compute then sets the speed per request at that concurrency.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What should an LLM server's autoscaler watch?</div>
+      <div class="q-opts"><button class="q-opt">CPU utilization</button><button class="q-opt">Pod memory</button><button class="q-opt">Waiting requests and KV-cache usage reported by the server</button><button class="q-opt">Network throughput</button></div>
+      <div class="q-explain"><b>Serving signals.</b> CPU stays low while the GPU is saturated.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why does going from 2 to 4 GPUs per replica of the 70B model multiply capacity far more than twice?</div>
+      <div class="q-opts"><button class="q-opt">Four GPUs compute four times faster</button><button class="q-opt">vLLM disables the KV cache on two GPUs</button><button class="q-opt">Tensor parallelism compresses the weights</button><button class="q-opt">The weights' share per GPU halves, and all the freed memory goes to the KV cache</button></div>
+      <div class="q-explain"><b>14,736 → 460,381 tokens</b> in the program's output.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections, and the guide, together.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>For each request, say whether RBAC allows it: a ClusterRoleBinding grants <code>view</code> to group <code>devs</code>; a RoleBinding in <code>shop</code> grants <code>edit</code> to user <code>sam</code>, a member of <code>devs</code>. (a) sam lists Pods in <code>billing</code>; (b) sam deletes a Pod in <code>billing</code>; (c) sam deletes a Pod in <code>shop</code>; (d) sam reads Secrets in <code>billing</code> (<code>view</code> excludes Secrets).</li>
+      <li><span class="lvl e">warm-up</span>How much KV cache does one 32,000-token conversation with the 8B model need, and what fraction of the cache the program computed for one GPU is that?</li>
+      <li><span class="lvl m">core</span>Design the repository layout, Argo CD setup and promotion process for 30 services across dev, staging and prod clusters.</li>
+      <li><span class="lvl m">core</span>A security review finds: CI uses a kubeconfig with cluster-admin; workloads run as root; images use <code>:latest</code>; Secrets are committed base64-encoded to git. Prioritize and plan the fixes.</li>
+      <li><span class="lvl m">core</span>A cluster's monthly bill doubled after an AI feature launched on two 8-GPU nodes that are 15% utilized. List what to measure and five ways to cut the cost.</li>
+      <li><span class="lvl h">challenge</span>Write the platform blueprint for a company moving 50 Spring Boot services and a Kafka platform onto Kubernetes, using every chapter of this guide: cluster layout, resource and JVM policies, networking, stateful services, delivery, security, observability, cost and GPU workloads.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> (a) Yes, <code>view</code> everywhere through the group. (b) No: <code>view</code> is read-only and <code>edit</code> applies only in <code>shop</code>. (c) Yes, through <code>edit</code> in <code>shop</code>. (d) No: <code>view</code> excludes Secrets and <code>edit</code> does not reach <code>billing</code>.</p>
+      <p><b>2.</b> 32,000 × 128 KiB = 4,096,000 KiB ≈ 3.9 GiB; out of 434,527 tokens of cache, 32,000 tokens is 7.4%: about thirteen such conversations fill the GPU.</p>
+      <p><b>3.</b> One deployment repository with <code>apps/&lt;service&gt;/base</code> and <code>apps/&lt;service&gt;/overlays/{dev,staging,prod}</code>, plus <code>platform/</code> for shared components (ingress, operators, policies) as Helm releases. Argo CD with one instance per environment, or one central instance managing all clusters; an <code>ApplicationSet</code> with a git directory generator creates an Application per service and environment; <code>AppProject</code>s per team limit namespaces and kinds; automated sync with prune and self-heal. Promotion: CI updates the dev overlay's image on merge; a promotion job opens pull requests to staging and then prod after checks (tests, Argo Rollouts analysis); production merges require approval. Secrets through External Secrets Operator.</p>
+      <p><b>4.</b> First, Secrets in git: rotate every exposed credential now, purge history, move to a secret manager with External Secrets. Second, cluster-admin in CI: move to GitOps (CI loses cluster access) or a ServiceAccount with a narrow Role per namespace and short-lived credentials (OIDC federation). Third, root containers: set the restricted standard to <code>warn</code>, fix images (non-root user, read-only root filesystem), then <code>enforce</code>. Fourth, <code>:latest</code>: immutable tags or digests from CI, enforced by an admission policy, then image signing and verification.</p>
+      <p><b>5.</b> Measure GPU utilization and memory use from DCGM, requests per second and concurrency per model, KV-cache usage, and time-of-day patterns. Cuts: right-size (fewer GPUs per replica only if the KV cache allows, or more per replica if that removes replicas); FP8 or smaller models where quality allows; share GPUs for small models (MIG); autoscale on queue depth with a low minimum, and scale to zero outside working hours if latency allows; use spot GPU nodes for interruptible work; batch offline jobs; route simple requests to a smaller model (Phase 13).</p>
+      <p><b>6.</b> One possible outline. Clusters: one per environment (plus a separate one for GPU work if large), three zones, managed control plane, node pools for general, memory-heavy, Kafka (tainted) and GPU (tainted) workloads, Karpenter or the cluster autoscaler. Workload policy: requests for every container, memory limit = request, no CPU limits (or 2–4× requests), JVM flags in a shared base image (<code>MaxRAMPercentage</code>, G1, <code>ExitOnOutOfMemoryError</code>), startup, readiness and liveness probes from Actuator, graceful shutdown with a preStop sleep, PDBs and topology spread for everything with more than one replica, HPAs on CPU or request rate without replicas in git. Networking: Gateway API for ingress, default-deny NetworkPolicies per namespace, client-side balancing or a mesh for gRPC, <code>ndots</code> tuned and NodeLocal DNSCache. State: Strimzi for Kafka with rack awareness, managed or operator-run PostgreSQL, tested backups and restores. Delivery: Kustomize per service, Helm for platform components, Argo CD with prune and self-heal, Argo Rollouts canaries for critical services. Security: SSO with group-based RBAC, restricted Pod Security, signed images verified at admission, workload identity for cloud access, External Secrets. Observability: Prometheus and Grafana (or a managed equivalent), OpenTelemetry traces, structured logs, SLO-based alerts. Cost: OpenCost by namespace, request right-sizing from VPA recommendations, spot for stateless and batch. GPU: GPU Operator, vLLM or KServe with model caches, autoscaling on queue depth, Kueue for training jobs.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Argo CD documentation: Automated Sync Policy, Diffing Customization, ApplicationSet</span><span class="rl-meta">argo-cd.readthedocs.io</span><span class="rl-why">Sync, prune, self-heal and ignoring fields owned by other controllers.</span></li>
+    <li><span class="rl-title">Helm and Kustomize documentation</span><span class="rl-meta">helm.sh · kubectl.docs.kubernetes.io</span><span class="rl-why">Charts, values and hooks; bases, overlays and generators.</span></li>
+    <li><span class="rl-title">Kubernetes documentation: Using RBAC Authorization, RBAC Good Practices, Pod Security Standards</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">The rules the RBAC program implements, the escalation paths to avoid, and the exact contents of each standard.</span></li>
+    <li><span class="rl-title">Kubernetes Security Hardening Guidance</span><span class="rl-meta">NSA &amp; CISA, updated 2022</span><span class="rl-why">A checklist covering Pods, networks, authentication, logging and upgrades.</span></li>
+    <li><span class="rl-title">Site Reliability Engineering, chapter 6, and The Site Reliability Workbook, chapter 5</span><span class="rl-meta">Beyer et al. · O'Reilly, 2016 and 2018</span><span class="rl-why">Monitoring distributed systems and alerting on SLO burn rates.</span></li>
+    <li><span class="rl-title">OpenCost documentation, and the FinOps Foundation's Kubernetes guidance</span><span class="rl-meta">opencost.io · finops.org</span><span class="rl-why">Cost allocation and efficiency metrics for clusters.</span></li>
+    <li><span class="rl-title">Efficient Memory Management for Large Language Model Serving with PagedAttention</span><span class="rl-meta">Kwon et al. · SOSP, 2023</span><span class="rl-why">The vLLM paper: why KV-cache memory sets serving capacity.</span></li>
+    <li><span class="rl-title">vLLM, KServe and NVIDIA GPU Operator documentation</span><span class="rl-meta">docs.vllm.ai · kserve.github.io · docs.nvidia.com</span><span class="rl-why">Engine arguments and metrics, InferenceService resources, and GPU nodes on Kubernetes.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Git decides, least privilege, measure, and size GPUs by memory.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Helm vs Kustomize">Helm: templated charts and releases, best for distributing software. Kustomize: plain YAML bases and overlays, best for your own services.</div>
+    <div class="flash" data-front="GitOps">Desired state in git; an in-cluster agent reconciles continuously. Deployments are commits; CI needs no cluster access.</div>
+    <div class="flash" data-front="Argo CD sync policy">automated (sync on change), prune (delete what left git), selfHeal (revert live edits).</div>
+    <div class="flash" data-front="HPA vs GitOps">Omit replicas from manifests (or ignoreDifferences), or they fight: 35 changes an hour in the lab.</div>
+    <div class="flash" data-front="RBAC model">Roles list rules; bindings grant roles to subjects; RoleBinding scope = its namespace. Allow-only.</div>
+    <div class="flash" data-front="Dangerous permissions">create pods, get/list secrets, pods/exec, escalate, bind, impersonate, webhook configuration.</div>
+    <div class="flash" data-front="Pod Security Standards">privileged, baseline, restricted; enforced per namespace by labels (enforce, warn, audit).</div>
+    <div class="flash" data-front="Restricted container">runAsNonRoot, drop ALL capabilities, no privilege escalation, seccomp RuntimeDefault, read-only root filesystem.</div>
+    <div class="flash" data-front="Supply chain">Minimal images, scanning, signing with cosign, verification at admission, digests, workload identity instead of keys.</div>
+    <div class="flash" data-front="Metric sources">cAdvisor (container use), kube-state-metrics (object state), node-exporter (nodes), Micrometer (application).</div>
+    <div class="flash" data-front="Cost efficiency">Used / requested. Right-size requests, then let bin-packing and the autoscaler remove nodes.</div>
+    <div class="flash" data-front="GPUs in Kubernetes">nvidia.com/gpu in whole units via the device plugin; taint GPU pools; MIG or time-slicing to share.</div>
+    <div class="flash" data-front="KV cache per token">2 × layers × KV heads × head dim × bytes. Llama 3.1: 128 KiB (8B), 320 KiB (70B) in 16-bit.</div>
+    <div class="flash" data-front="70B on 80 GB GPUs">BF16: no fit on 1; 1 × 8k sequence on 2; 56 on 4. FP8 on 2: 28.</div>
+    <div class="flash" data-front="LLM autoscaling">On waiting requests and KV-cache usage, with warm minimums; model loading takes minutes.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice, and where to go next</span>
+    <ol>
+      <li>Run <code>kubectl auth can-i --list</code> for your CI identity and for one workload's ServiceAccount, and remove what they do not need.</li>
+      <li>Label one non-production namespace with <code>pod-security.kubernetes.io/warn: restricted</code> and fix the warnings.</li>
+      <li>Extend <code>gpu_sizing.py</code> with an FP8 KV cache (1 byte per value) and compare the 70B model on 2 GPUs.</li>
+      <li>This completes the Kubernetes guide. With the System Design and Distributed Systems guides, you now have the whole path from a design on a whiteboard to services running, scaling and being delivered safely on a cluster. Revisit Phase 13 for the LLM-specific layer on top.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-k8s-05.js"></script>
+</body>
+</html>

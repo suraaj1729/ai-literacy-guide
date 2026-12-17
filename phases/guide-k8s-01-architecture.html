@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kubernetes 1 · Architecture and Core Objects — The One Guide</title>
+<meta name="description" content="How Kubernetes works inside: the control plane and nodes, the API server's contract (resource versions, optimistic concurrency, watches, labels and selectors), controllers and the level-triggered reconcile loop with informers and work queues, and the core objects: Pods, ReplicaSets, Deployments, namespaces, ConfigMaps and Secrets, with Spring Boot config trees.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<script src="../assets/js/core.js"></script>
+</head>
+<body data-root=".." data-phase="32">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Kubernetes · Chapter 1 · The One Guide Library</span>
+      <h1>Architecture <span class="accent">and Core Objects</span></h1>
+      <p class="lede">You have written Deployments and run <code>kubectl apply</code> many times. This chapter opens the box. Kubernetes is <strong>a database of desired state with an HTTP API in front of it</strong>, plus <strong>dozens of independent control loops</strong> that each watch part of that database and push the real world towards it. Nothing in Kubernetes "runs a command": the scheduler, the kubelet on every node and the controllers all read and write objects through the same API, with the same optimistic concurrency and the same watches you can use from Java. Once you see it that way, rollouts, self-healing, operators and most failure modes follow.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~3 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>Distributed Systems guide</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">K1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Name every control-plane and node component, say what it reads and writes, and trace a <code>kubectl apply</code> from the API server to running containers</li>
+      <li>Explain an API request's path through authentication, authorization, admission and validation, and read the errors each stage returns</li>
+      <li>Use resource versions for optimistic concurrency, watches for change notification, and labels and selectors to connect objects</li>
+      <li>Explain why controllers are level-triggered, and build one with informers, a work queue and expectations</li>
+      <li>Choose between Pods, Deployments, DaemonSets and Jobs, and deliver configuration and secrets to a Spring Boot service correctly</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this guide verifies things without a cluster</span>Nothing here asks you to install a cluster. API behaviour is shown against <strong>fabric8's mock Kubernetes API server</strong>, which runs inside the JVM of the example program and implements the real REST API in memory; Spring Boot behaviour runs in real Spring Boot 4.2 applications; the algorithms of the scheduler, kube-proxy, DNS, NetworkPolicy and RBAC are reproduced as small Java and Python programs whose two versions print identical output. Where only a real cluster would do (installing an ingress controller, Argo CD, a GPU node), the guide gives the configuration and the steps, and says plainly that they were not run here. No output on these pages was invented: every block labelled "output" was produced by the code above it.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="control-plane">
+  <div class="section-head">
+    <span class="section-num">K1.1</span>
+    <div><h2>The Control Plane and the Nodes</h2><p>Who does what, who talks to whom, and the path of every request.</p></div>
+  </div>
+
+  <p class="lead-p">Kubernetes grew out of Google's experience with Borg and Omega, and kept one idea from Omega above all: <strong>all state lives in one shared store, and every component is a client of it</strong>. There is no central orchestrator that sends commands to machines. Instead, you write the state you want (three replicas of <code>checkout:1.4</code>) as an object; one component notices there is no ReplicaSet for it and writes one; another notices the ReplicaSet has too few Pods and writes Pods; another notices Pods with no node and writes a node name into each; the agent on that node notices a Pod assigned to it and starts containers. Each step is a component watching objects and writing objects.</p>
+
+  <figure class="diagram" role="img" aria-label="Kubernetes architecture. The control plane has the API server in the middle, connected to etcd. The scheduler, the controller manager and the cloud controller manager connect only to the API server. Each worker node runs a kubelet, a container runtime and kube-proxy; the kubelet and kube-proxy also connect only to the API server. Users, CI and operators also talk only to the API server"><svg viewBox="0 0 640 300"><defs><marker id="ah-k1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="8" y="10" width="404" height="160" rx="10" class="d-box"/><text x="20" y="30" class="d-s">control plane (managed for you on EKS, GKE, AKS)</text>
+    <rect x="150" y="70" width="120" height="44" rx="8" class="d-acc"/><text x="210" y="90" class="d-t d-c">kube-apiserver</text><text x="210" y="106" class="d-s d-c">REST + watch</text>
+    <rect x="20" y="118" width="100" height="40" rx="8" class="d-ok"/><text x="70" y="142" class="d-t d-c">etcd (Raft)</text>
+    <path d="M150,104 L122,124" class="d-arrow" marker-end="url(#ah-k1a)"/>
+    <rect x="20" y="44" width="110" height="36" rx="8" class="d-box"/><text x="75" y="66" class="d-t d-c">scheduler</text>
+    <rect x="290" y="44" width="112" height="36" rx="8" class="d-box"/><text x="346" y="60" class="d-t d-c">controller-</text><text x="346" y="74" class="d-t d-c">manager</text>
+    <rect x="290" y="118" width="112" height="40" rx="8" class="d-box"/><text x="346" y="135" class="d-t d-c">cloud-controller</text><text x="346" y="150" class="d-s d-c">cloud LBs, nodes</text>
+    <path d="M130,64 L150,80" class="d-arrow" marker-end="url(#ah-k1a)"/><path d="M290,64 L270,80" class="d-arrow" marker-end="url(#ah-k1a)"/><path d="M290,134 L270,110" class="d-arrow" marker-end="url(#ah-k1a)"/>
+    <rect x="440" y="44" width="190" height="80" rx="10" class="d-box"/><text x="535" y="66" class="d-t d-c">kubectl, CI, Argo CD,</text><text x="535" y="84" class="d-t d-c">operators, your code</text><text x="535" y="106" class="d-s d-c">clients like everyone else</text>
+    <path d="M440,84 L272,92" class="d-arrow" marker-end="url(#ah-k1a)"/>
+    <rect x="8" y="196" width="300" height="96" rx="10" class="d-box"/><text x="20" y="214" class="d-s">worker node 1</text>
+    <rect x="20" y="222" width="80" height="36" rx="8" class="d-acc"/><text x="60" y="244" class="d-t d-c">kubelet</text>
+    <rect x="110" y="222" width="90" height="36" rx="8" class="d-box"/><text x="155" y="238" class="d-t d-c">containerd</text><text x="155" y="252" class="d-s d-c">via CRI</text>
+    <rect x="210" y="222" width="88" height="36" rx="8" class="d-box"/><text x="254" y="244" class="d-t d-c">kube-proxy</text>
+    <text x="20" y="280" class="d-s">pods: checkout-7d9f…, cart-5c4b…</text>
+    <rect x="330" y="196" width="300" height="96" rx="10" class="d-box"/><text x="342" y="214" class="d-s">worker node 2 … N</text>
+    <rect x="342" y="222" width="80" height="36" rx="8" class="d-acc"/><text x="382" y="244" class="d-t d-c">kubelet</text>
+    <rect x="432" y="222" width="90" height="36" rx="8" class="d-box"/><text x="477" y="244" class="d-t d-c">containerd</text>
+    <rect x="532" y="222" width="88" height="36" rx="8" class="d-box"/><text x="576" y="244" class="d-t d-c">kube-proxy</text>
+    <path d="M60,222 L190,116" class="d-arrow" marker-end="url(#ah-k1a)"/><path d="M382,222 L240,116" class="d-arrow" marker-end="url(#ah-k1a)"/>
+  </svg></figure>
+  <p class="fig-cap">Figure K1.1 · Only the API server talks to etcd. Every other component, on the control plane or on the nodes, is an API client that watches objects and writes objects; arrows show who opens the connection.</p>
+
+  <h3 id="components">The components</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Component</th><th>Where</th><th>What it does</th><th>Reads / writes</th></tr></thead>
+    <tbody>
+      <tr><td><b>etcd</b></td><td>control plane, usually 3 or 5 members</td><td>A strongly consistent key-value store replicated with Raft (<a href="guide-ds-02-consensus.html">Distributed Systems, Chapter 2</a>). The only durable state of the cluster.</td><td>only the API server uses it</td></tr>
+      <tr><td><b>kube-apiserver</b></td><td>control plane, stateless, several replicas behind a load balancer</td><td>Serves the REST API: authenticates, authorizes, runs admission, validates, stores in etcd, and fans out watch events from its cache.</td><td>everything</td></tr>
+      <tr><td><b>kube-scheduler</b></td><td>control plane, one active leader</td><td>Watches Pods with no <code>spec.nodeName</code>, picks a node (Chapter 2), and writes a <em>binding</em>.</td><td>reads Pods, Nodes; writes bindings</td></tr>
+      <tr><td><b>kube-controller-manager</b></td><td>control plane, one active leader</td><td>Runs the built-in controllers in one process: Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob, EndpointSlice, node lifecycle, namespace, garbage collector, ServiceAccount and more.</td><td>reads and writes most objects</td></tr>
+      <tr><td><b>cloud-controller-manager</b></td><td>control plane, cloud clusters</td><td>Cloud-specific loops: creates load balancers for <code>type: LoadBalancer</code> Services, labels nodes with zones, removes nodes whose VM is gone.</td><td>Services, Nodes; the cloud API</td></tr>
+      <tr><td><b>kubelet</b></td><td>every node</td><td>Watches Pods bound to its node, asks the container runtime to start and stop containers, runs probes, mounts volumes, and reports Pod and Node status.</td><td>reads Pods, ConfigMaps, Secrets; writes Pod and Node status, leases</td></tr>
+      <tr><td><b>container runtime</b></td><td>every node</td><td>containerd or CRI-O, spoken to over the Container Runtime Interface (CRI); pulls images and runs containers with Linux namespaces and cgroups.</td><td>no API access</td></tr>
+      <tr><td><b>kube-proxy</b></td><td>every node (optional with some network plugins)</td><td>Programs iptables, IPVS or nftables rules so a Service's virtual IP reaches its Pods (Chapter 3).</td><td>reads Services, EndpointSlices</td></tr>
+    </tbody>
+  </table></div>
+  <p>The scheduler and the controller manager run on several control-plane machines for availability, but only one copy of each is active: they elect a leader with a <strong>Lease</strong> object in the <code>kube-system</code> namespace, renewing it every few seconds. This is the lease-based leader election of the Distributed Systems guide, with the API server's optimistic concurrency as the compare-and-set. The API server itself needs no leader, because all of its state is in etcd.</p>
+
+  <h3 id="declarative">Declarative, not imperative</h3>
+  <p>When you run <code>kubectl scale deployment checkout --replicas=5</code>, no command reaches any node. kubectl changes one field, <code>spec.replicas</code>, of the Deployment object, and returns as soon as the API server has stored it. Every object has the same shape: <code>metadata</code> (name, namespace, labels, identity, version), <code>spec</code> (what you want, written by you) and <code>status</code> (what is, written by controllers and the kubelet). The system is "done" when status matches spec, and it keeps working towards that whenever they differ, for any reason: your edit, a crashed container, a lost node. That is why the same mechanism handles deployments, scaling and self-healing.</p>
+
+  <div class="worked"><div class="w-head">What happens after <code>kubectl apply -f checkout.yaml</code></div><div class="w-body">
+    <p>The file holds a Deployment with 3 replicas of <code>shop/checkout:1.4</code>. Follow the objects:</p>
+    <ol class="w-steps">
+      <li>kubectl sends the object to the API server (a server-side apply PATCH, or a create). The request passes authentication, authorization, admission and validation, and is stored in etcd. kubectl prints <code>deployment.apps/checkout created</code> and exits. Nothing is running yet.</li>
+      <li>The <b>Deployment controller</b>, watching Deployments, sees a Deployment with no ReplicaSet for its current Pod template. It creates ReplicaSet <code>checkout-7d9f8c6b5</code> (the suffix is a hash of the template) with 3 replicas and an owner reference to the Deployment.</li>
+      <li>The <b>ReplicaSet controller</b> sees a ReplicaSet that wants 3 Pods and owns none. It creates three Pods from the template, named <code>checkout-7d9f8c6b5-</code> plus a random suffix, with no node.</li>
+      <li>The <b>scheduler</b> sees three unscheduled Pods, filters and scores the nodes for each (Chapter 2), and writes a binding: Pod → node.</li>
+      <li>The <b>kubelet</b> on each chosen node sees a Pod bound to it. It asks containerd to pull the image and create the Pod sandbox, whose network the runtime sets up through the CNI plugin (which gives the Pod its IP), mounts volumes, starts the containers, and begins running probes. It reports progress in the Pod's status: <code>Pending</code>, then <code>Running</code>, with a <code>Ready</code> condition once the readiness probe passes.</li>
+      <li>The <b>EndpointSlice controller</b> sees ready Pods matching the <code>checkout</code> Service's selector and adds their IPs to its EndpointSlice; <b>kube-proxy</b> on every node sees the slice change and updates its rules. Traffic to the Service now reaches the new Pods.</li>
+    </ol>
+    <div class="answer">Six independent components, none of which called another: each reacted to an object the previous one wrote. If any of them crashes halfway, it restarts, lists the current state, and carries on from there, because the state is in the objects, not in anyone's memory.</div>
+  </div></div>
+
+  <h3 id="request-path">The path of an API request</h3>
+  <p>Every request, from kubectl, a controller or a kubelet, passes the same stages:</p>
+  <ol>
+    <li><strong>Authentication</strong>: who is this? Client certificates (kubelets, admins), bearer tokens (ServiceAccount tokens, mounted into Pods and verified by signature), or OIDC tokens from your identity provider (people, through EKS, GKE or AKS integrations). Failure: <code>401 Unauthorized</code>.</li>
+    <li><strong>Authorization</strong>: may this user do this verb on this resource in this namespace? Almost always <strong>RBAC</strong> (Chapter 5), plus the Node authorizer that limits each kubelet to its own Pods. Failure: <code>403 Forbidden</code>.</li>
+    <li><strong>Defaulting and mutating admission</strong>: defaults are filled in as the body is decoded (a Deployment without a strategy gets RollingUpdate with 25% max surge and 25% max unavailable), then mutating admission plugins and webhooks may change the object (add a sidecar, set a default resource request).</li>
+    <li><strong>Validation</strong>: the schema and field rules. Failure: <code>422 Unprocessable Entity</code> with the offending field path.</li>
+    <li><strong>Validating admission</strong>: policies that accept or reject but cannot change: built-in plugins such as ResourceQuota, <code>ValidatingAdmissionPolicy</code> objects written in CEL, or webhooks such as Kyverno and OPA Gatekeeper.</li>
+    <li><strong>Storage</strong>: written to etcd with a check that the object has not changed since the client read it. Failure: <code>409 Conflict</code>.</li>
+    <li><strong>Watch fan-out</strong>: the change is sent to every client watching that kind of object.</li>
+  </ol>
+
+  <div class="demo">
+    <div class="demo-head"><span>🛂</span><h4>API Request Path: where does each request stop?</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-apipath"></div>
+  </div>
+  <p>Step through the six requests. The CI pipeline's create passes every stage and the last box shows the chain of controllers it starts. Jane's create is authenticated (the API server knows who she is) but stops at authorization with <code>403</code>: RBAC has no binding granting her <code>create</code> on Deployments in <code>shop</code>. The container without an image passes authorization and admission but fails validation with <code>422</code> and the exact field path, <code>spec.template.spec.containers[0].image</code>. The <code>:latest</code> image is a valid object that a cluster policy forbids: a <code>ValidatingAdmissionPolicy</code> rejects it, and the message names the policy and its binding. The stale update is rejected only at the very end, at the storage step, with <code>409 Conflict</code>: the subject of the next section.</p>
+
+  <div class="callout warn"><span class="callout-title">Webhooks are in the request path</span>A mutating or validating webhook is an HTTPS call from the API server to a service you run, on every matching request. If the webhook's Pods are down and its <code>failurePolicy</code> is <code>Fail</code>, every matching create is rejected, and if the webhook matches Pods in <code>kube-system</code> you can block the cluster from repairing itself. Scope webhooks with <code>namespaceSelector</code> and <code>objectSelector</code>, give them short timeouts, run several replicas, and prefer in-process <code>ValidatingAdmissionPolicy</code> (CEL) where it can express the rule.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K1.1</span>
+    <ol>
+      <li>The control plane of a managed cluster becomes unreachable for ten minutes, but every node is fine. What keeps working, and what does not? Consider running Pods, Service traffic, a crashing container, a Pod on a node that dies, and <code>kubectl rollout</code>.</li>
+      <li>A Deployment's Pods stay <code>Pending</code>. Which components have already done their work, and which one is stuck? Where do you look for its reason?</li>
+      <li>Your CI token can create Deployments but a deploy fails with <code>422</code>. Can RBAC be the cause?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Running Pods keep running: the kubelet and the container runtime do not need the API server to keep containers alive, and the kubelet restarts crashed containers on its own according to the Pod's <code>restartPolicy</code>. Service traffic keeps flowing through the rules kube-proxy already programmed, but they no longer change, so if a Pod dies its IP stays in the rules and some requests fail. Nothing is rescheduled from a dead node, no scaling happens, and <code>kubectl</code> and every deployment fail. The control plane holds the desired state and the loops that move towards it; without it the cluster is frozen at its last state.</p>
+      <p><b>2.</b> The Deployment and ReplicaSet controllers have worked (the Pods exist). <code>Pending</code> with no node means the scheduler could not place them: <code>kubectl describe pod</code> shows its <code>FailedScheduling</code> event with the reason (Chapter 2). If the Pod has a node but is still <code>Pending</code>, the kubelet is stuck instead: an image pull, a volume mount or a missing Secret, also shown in the events.</p>
+      <p><b>3.</b> No. RBAC failures are <code>403</code>. <code>422</code> is validation: the object itself is invalid (a missing field, a bad value, an immutable field changed, such as a Deployment's <code>spec.selector</code>).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Components">
+    <div class="q" data-answer="1">
+      <div class="q-text">Which component writes to etcd?</div>
+      <div class="q-opts"><button class="q-opt">Every control-plane component</button><button class="q-opt">Only the API server</button><button class="q-opt">The controller manager and the scheduler</button><button class="q-opt">The kubelet, for Pod status</button></div>
+      <div class="q-explain"><b>Everything else is an API client.</b> That is what lets every component use the same authentication, authorization, admission and watches.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text"><code>kubectl scale deployment checkout --replicas=5</code> returns. What has happened?</div>
+      <div class="q-opts"><button class="q-opt">Five Pods are running</button><button class="q-opt">Two new Pods have been scheduled</button><button class="q-opt">The kubelets have been told to start two containers</button><button class="q-opt">The Deployment's spec.replicas is stored as 5; controllers will act on it</button></div>
+      <div class="q-explain"><b>Declarative API.</b> The command changes desired state and returns; use <code>kubectl rollout status</code> or watch the Pods to see the result.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A request that RBAC allows is rejected because the image uses the <code>:latest</code> tag. Which stage rejected it?</div>
+      <div class="q-opts"><button class="q-opt">Validating admission (a policy or webhook)</button><button class="q-opt">Authentication</button><button class="q-opt">Schema validation</button><button class="q-opt">etcd</button></div>
+      <div class="q-explain"><b>Policy, not schema.</b> <code>:latest</code> is a valid image reference; forbidding it is a cluster policy.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="api">
+  <div class="section-head">
+    <span class="section-num">K1.2</span>
+    <div><h2>The API: Objects, Versions, Watches and Labels</h2><p>The contract every client relies on, verified against an in-memory API server.</p></div>
+  </div>
+
+  <p class="lead-p">The Kubernetes API is a REST API with two unusual features that make the whole control-loop design possible: every object carries a <strong>version</strong> that makes concurrent writers safe without locks, and any collection can be <strong>watched</strong>, so clients learn about changes as they happen instead of polling. This section examines both, and the labels that let objects find each other.</p>
+
+  <h3 id="resources">Resources and objects</h3>
+  <p>Every kind of object is a <em>resource</em> in an API group and version: Pods and ConfigMaps in the core group (<code>/api/v1/namespaces/shop/pods</code>), Deployments in <code>apps/v1</code> (<code>/apis/apps/v1/namespaces/shop/deployments/checkout</code>), Ingresses in <code>networking.k8s.io/v1</code>, and your own kinds through CustomResourceDefinitions (Chapter 4). The <code>metadata</code> section is common to all of them:</p>
+  <ul>
+    <li><code>name</code> and <code>namespace</code>: the address. Namespaces scope names, RBAC, quotas and policies; Nodes, PersistentVolumes and ClusterRoles are cluster-scoped.</li>
+    <li><code>uid</code>: a unique identity, different for a deleted object and a new one with the same name. Owner references use it.</li>
+    <li><code>resourceVersion</code>: changes on every write; used for concurrency control and watches.</li>
+    <li><code>generation</code>: incremented by the server when <code>spec</code> changes. Controllers copy the generation they acted on into <code>status.observedGeneration</code>, so you can tell whether the status describes the current spec: this is how <code>kubectl rollout status</code> knows a rollout has really started.</li>
+    <li><code>labels</code> (for selection), <code>annotations</code> (for arbitrary data such as tool configuration), <code>ownerReferences</code> (for garbage collection) and <code>finalizers</code> (for cleanup before deletion).</li>
+  </ul>
+
+  <h3 id="concurrency">Optimistic concurrency</h3>
+  <p>Many writers change the same objects: you, the HPA scaling a Deployment, the Deployment controller updating its status, a GitOps tool. The API server never locks. Instead, an update (<code>PUT</code>) carries the <code>resourceVersion</code> the client read, and the server stores it only if the object still has that version, an atomic compare-and-set in etcd. Otherwise the client gets <code>409 Conflict</code> and must re-read, re-apply its change and retry. A controller simply requeues the key and reconciles again from fresh state.</p>
+  <p>The program below runs against <strong>fabric8's mock API server</strong> in CRUD mode, which keeps objects in memory and implements the REST API, versions, conflicts, label selectors and watches; it runs inside the program's JVM and needs nothing installed. Two writers, Alice and Bob, read the same ConfigMap and both try to change it. Then the program creates Pods with labels, selects them, and records what a watch sees.</p>
+  <pre data-lang="java" data-title="ApiBasics.java — versions, conflicts, selectors and watches (Java 17, fabric8 kubernetes-client and kubernetes-server-mock 8.0.0)"><code>import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.LogManager;
+import io.fabric8.kubernetes.api.model.ConfigMap;
+import io.fabric8.kubernetes.api.model.ConfigMapBuilder;
+import io.fabric8.kubernetes.api.model.Pod;
+import io.fabric8.kubernetes.api.model.PodBuilder;
+import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.KubernetesClientException;
+import io.fabric8.kubernetes.client.Watcher;
+import io.fabric8.kubernetes.client.WatcherException;
+import io.fabric8.kubernetes.client.server.mock.KubernetesCrudDispatcher;
+import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
+import io.fabric8.mockwebserver.Context;
+import io.fabric8.mockwebserver.MockWebServer;
+
+/** The API server's contract, against fabric8's in-memory mock API server (CRUD mode). */
+public class ApiBasics {
+    public static void main(String[] args) throws Exception {
+        LogManager.getLogManager().reset();                         // silence the mock server's request log
+        var server = new KubernetesMockServer(new Context(), new MockWebServer(), new HashMap&lt;&gt;(),
+                new KubernetesCrudDispatcher(), false);
+        server.init();
+        try (KubernetesClient client = server.createClient()) {
+            var cms = client.configMaps().inNamespace("shop");
+
+            // 1. Every object gets an identity and a version from the server
+            ConfigMap created = cms.resource(new ConfigMapBuilder()
+                    .withNewMetadata().withName("checkout-config").endMetadata()
+                    .addToData("payment.timeout", "2s").build()).create();
+            System.out.printf("created %s: uid=%s resourceVersion=%s%n", created.getMetadata().getName(),
+                    created.getMetadata().getUid(), created.getMetadata().getResourceVersion());
+
+            // 2. Optimistic concurrency: two writers read version 1, both try to write
+            ConfigMap alice = cms.withName("checkout-config").get();
+            ConfigMap bob = cms.withName("checkout-config").get();
+            alice.getData().put("payment.timeout", "3s");
+            System.out.println("alice writes 3s -&gt; resourceVersion " + client.resource(alice).update().getMetadata().getResourceVersion());
+            bob.getData().put("payment.timeout", "5s");
+            try {
+                client.resource(bob).update();
+            } catch (KubernetesClientException e) {
+                System.out.println("bob writes 5s from version " + bob.getMetadata().getResourceVersion()
+                        + " -&gt; HTTP " + e.getCode() + ": " + e.getStatus().getMessage());
+            }
+            ConfigMap fresh = cms.withName("checkout-config").get();   // the fix: re-read, re-apply, retry
+            fresh.getData().put("payment.timeout", "5s");
+            System.out.println("bob re-reads version " + fresh.getMetadata().getResourceVersion() + " and retries -&gt; resourceVersion "
+                    + client.resource(fresh).update().getMetadata().getResourceVersion());
+
+            // 3. A watch delivers every change to the pods of a namespace as an event
+            List&lt;String&gt; events = new ArrayList&lt;&gt;();
+            CountDownLatch seen = new CountDownLatch(5);
+            var watch = client.pods().inNamespace("shop").watch(new Watcher&lt;Pod&gt;() {
+                public void eventReceived(Action action, Pod pod) {
+                    synchronized (events) { events.add(action + " " + pod.getMetadata().getName()); }
+                    seen.countDown();
+                }
+                public void onClose(WatcherException e) { }
+            });
+
+            // 4. Labels are how objects find each other: selectors, not names
+            for (String[] p : new String[][] {{"checkout-1", "checkout", "v1"}, {"checkout-2", "checkout", "v2"}, {"cart-1", "cart", "v1"}})
+                client.pods().inNamespace("shop").resource(new PodBuilder()
+                        .withNewMetadata().withName(p[0]).addToLabels(Map.of("app", p[1], "version", p[2])).endMetadata()
+                        .withNewSpec().addNewContainer().withName("app").withImage("shop/" + p[1] + ":" + p[2]).endContainer().endSpec()
+                        .build()).create();
+            System.out.println("app=checkout            -&gt; " + names(client.pods().inNamespace("shop").withLabel("app", "checkout").list().getItems()));
+            System.out.println("app=checkout,version=v2 -&gt; " + names(client.pods().inNamespace("shop").withLabels(Map.of("app", "checkout", "version", "v2")).list().getItems()));
+            client.pods().inNamespace("shop").withName("cart-1").edit(p -&gt; new PodBuilder(p).editMetadata().addToLabels("tier", "web").endMetadata().build());
+            client.pods().inNamespace("shop").withName("checkout-1").delete();
+            seen.await(5, TimeUnit.SECONDS);
+            watch.close();
+            System.out.println("watch saw: " + events);
+        } finally {
+            server.destroy();
+        }
+    }
+
+    static List&lt;String&gt; names(List&lt;Pod&gt; pods) {
+        return pods.stream().map(p -&gt; p.getMetadata().getName()).sorted().toList();
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output (fabric8 mock API server, in-process)"><code>created checkout-config: uid=00000000-0000-0000-0000-000000000005 resourceVersion=1
+alice writes 3s -&gt; resourceVersion 2
+bob writes 5s from version 1 -&gt; HTTP 409: Operation cannot be fulfilled on ConfigMap "checkout-config": the object has been modified; please apply your changes to the latest version and try again
+bob re-reads version 2 and retries -&gt; resourceVersion 3
+app=checkout            -&gt; [checkout-1, checkout-2]
+app=checkout,version=v2 -&gt; [checkout-2]
+watch saw: [ADDED checkout-1, ADDED checkout-2, ADDED cart-1, MODIFIED cart-1, DELETED checkout-1]</code></pre>
+  <p>Bob's update failed with the API server's exact message, <code>the object has been modified; please apply your changes to the latest version and try again</code>, the error you have probably seen from kubectl and from operators. His retry from version 2 succeeds and Alice's change is not lost: Bob's 5 s replaces her 3 s knowingly, because he re-read it first. Two details of the mock differ from a real cluster. It numbers each object's versions 1, 2, 3; a real API server uses the etcd revision of the write, a large cluster-wide number, and the API documentation insists that clients treat it as <em>opaque</em>: compare versions for equality, never by size. And the mock's uids are deterministic; real ones are random UUIDs.</p>
+
+  <div class="callout tip"><span class="callout-title">Updates, patches and server-side apply</span><code>PUT</code> replaces the whole object and is checked against <code>resourceVersion</code>. A <strong>JSON merge patch</strong> or <strong>strategic merge patch</strong> sends only the fields to change and, unless it includes a <code>resourceVersion</code>, does not conflict: the last patch to a field wins. <strong>Server-side apply</strong> (<code>kubectl apply --server-side</code>, the default for many tools) records which <em>field manager</em> owns each field. If you apply a value for <code>spec.replicas</code> while the HPA's field manager owns it, you get a conflict naming the other manager, and you choose to leave the field out of your manifest or to <code>--force-conflicts</code>. Leaving <code>replicas</code> out of manifests for autoscaled Deployments is the standard fix for GitOps tools and HPAs fighting (Chapter 5).</div>
+
+  <h3 id="watch">List, then watch</h3>
+  <p>A client that needs to track objects does a <strong>list</strong>, which returns all current objects and the collection's resourceVersion, then a <strong>watch</strong> from that version: a long-lived HTTP response streaming <code>ADDED</code>, <code>MODIFIED</code> and <code>DELETED</code> events, each carrying the whole new object. The output shows the five events for three creates, a label edit and a delete. If the connection drops, the client resumes the watch from the last version it saw. If that version is too old (etcd compacts its history, every five minutes by default in the API server), the server answers <code>410 Gone</code> and the client must list again. This list-then-watch pattern, with a local cache of the results, is the <strong>informer</strong> of the next section, and every controller is built on it.</p>
+
+  <h3 id="labels">Labels and selectors</h3>
+  <p>Objects never refer to their members by name. A Service, a ReplicaSet, a NetworkPolicy or a PodDisruptionBudget holds a <strong>label selector</strong>, and its members are whatever objects currently match. <code>app=checkout</code> matched both checkout Pods; adding <code>version=v2</code> (selectors are ANDs) matched one. Selectors can also be set-based (<code>version in (v1,v2)</code>, <code>!canary</code>), which the real API server supports; the mock server ignores them, so they are not in the program. This indirection is what makes rollouts and scaling work: a new Pod with the right labels joins the Service the moment it is ready, with no list of members to update.</p>
+  <p>Recommended labels follow the <code>app.kubernetes.io/</code> convention (<code>name</code>, <code>instance</code>, <code>version</code>, <code>component</code>, <code>part-of</code>, <code>managed-by</code>). Keep <em>selectors</em> to labels that never change for the life of the workload, such as <code>app.kubernetes.io/name</code>: a Deployment's selector is immutable, and putting <code>version</code> in a Service's selector would drop every old Pod from the Service the moment you deploy.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise K1.2</span>
+    <ol>
+      <li>Two controllers update the status of the same Deployment, each with a read-modify-write. Without resource versions, what can happen? With them, what does the losing controller do?</li>
+      <li>A controller's watch connection drops for ten minutes during a network incident. When it reconnects with its last resourceVersion, what does the server answer, and what must the controller do? Which events has it missed, and does that matter?</li>
+      <li>A Service selects <code>app=checkout</code>. Someone runs a debugging Pod labelled <code>app=checkout</code> with a shell image. What happens to production traffic?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Lost updates: both read the same status, each changes a different field and writes the whole object back, and the second write silently erases the first controller's change. With resource versions, the second write fails with <code>409</code>; that controller re-reads the object, which now contains the first change, applies its own, and writes again.</p>
+      <p><b>2.</b> Very likely <code>410 Gone</code>, because the version has been compacted away. It must list again, receiving the full current state, and then watch from the new version. It never sees the individual events it missed, and that does not matter if the controller is level-triggered: it compares the full current state with the desired state (next section).</p>
+      <p><b>3.</b> If the Pod becomes ready (a shell image with no readiness probe is ready as soon as it starts), the EndpointSlice controller adds it to the Service and a share of production requests go to a Pod with nothing listening on the port: those connections fail. Selectors match anything with the labels, so debugging Pods must use different labels from the workloads they imitate.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The API">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does <code>409 Conflict</code> on an update mean?</div>
+      <div class="q-opts"><button class="q-opt">An object with that name already exists in another namespace</button><button class="q-opt">RBAC denied the request</button><button class="q-opt">The object changed since the client read it; re-read and retry</button><button class="q-opt">etcd has lost quorum</button></div>
+      <div class="q-explain"><b>Optimistic concurrency.</b> The update carried a stale resourceVersion. (Creating an object whose name is taken also returns 409, "AlreadyExists".)</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">How should a client compare two resourceVersions from a real cluster?</div>
+      <div class="q-opts"><button class="q-opt">Numerically, to find the newer one</button><button class="q-opt">Only for equality: they are opaque strings</button><button class="q-opt">As timestamps</button><button class="q-opt">By their length</button></div>
+      <div class="q-explain"><b>Opaque by contract.</b> They happen to be etcd revisions today, but the API does not promise it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why does a Service select Pods by label instead of listing them?</div>
+      <div class="q-opts"><button class="q-opt">Pods come and go with rollouts and scaling; any ready Pod with the labels is a member, with nothing to update</button><button class="q-opt">Pod names are too long</button><button class="q-opt">Labels are faster to look up than names</button><button class="q-opt">Services cannot store lists</button></div>
+      <div class="q-explain"><b>Loose coupling.</b> The same mechanism connects ReplicaSets, Services, NetworkPolicies and disruption budgets to Pods.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="controllers">
+  <div class="section-head">
+    <span class="section-num">K1.3</span>
+    <div><h2>Controllers and the Reconcile Loop</h2><p>Why every controller compares whole states, and how to build one.</p></div>
+  </div>
+
+  <p class="lead-p">A controller is a loop: observe the current state, compare it with the desired state, act to reduce the difference, repeat. The crucial design decision, made deliberately by Kubernetes' authors, is what the controller reacts to. An <strong>edge-triggered</strong> controller reacts to changes ("a Pod was deleted, so create one"). A <strong>level-triggered</strong> controller treats every notification as a hint that something may have changed, then looks at the whole current state ("this ReplicaSet wants 3 Pods and owns 2, so create one"). Kubernetes controllers are level-triggered, and the reason is the subject of the Distributed Systems guide: messages get lost.</p>
+
+  <div class="demo">
+    <div class="demo-head"><span>🔁</span><h4>Reconcile Lab: edge-triggered versus level-triggered</h4><span class="badge">Interactive</span></div>
+    <div class="demo-body" id="demo-reconcile"></div>
+  </div>
+  <p>Both controllers face the same three minutes: the desired count goes 3 → 6 → 2, Pods crash about twice a minute, and a share of the changes never reach the controller. With nothing lost, both keep up (85% and 86% of the time at the desired count, the rest being Pods starting). At the default 15% miss rate, the edge-triggered controller misses 2 changes, one of them the scale-up to 6. It never learns of it, and when the scale-down arrives as "remove 4" it removes 4 of the 3 Pods it actually has: it ends with <b>0 Pods</b> instead of 2, wrong for the last 120 s and at the desired count only 32% of the time. The level-triggered controller with a 30 s resync faces the same world, misses 4 changes, and the longest it is ever wrong is <b>19 s</b>, at the desired count 77% of the time. Set the resync to 0: it then looks only when it hears of something, so after a missed change nothing wakes it, and it too ends with 0 Pods, wrong for the last 49 s. Real controllers get the periodic look from their informers' resync and from the relist after a broken watch.</p>
+
+  <h3 id="informers">Informers, work queues and reconcile</h3>
+  <p>Every real controller, whether built into Kubernetes, written in Go with controller-runtime, or in Java with fabric8 or the Java Operator SDK, has the same parts:</p>
+  <figure class="diagram" role="img" aria-label="The controller pattern. Informers list and watch the API server and keep a local cache. Event handlers put object keys into a work queue, which removes duplicates. Worker threads take a key, read the current state from the cache, compare it with the desired state, and write changes to the API server. On failure the key is requeued with backoff"><svg viewBox="0 0 640 200"><defs><marker id="ah-k1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker></defs>
+    <rect x="10" y="70" width="110" height="56" rx="8" class="d-acc"/><text x="65" y="94" class="d-t d-c">API server</text><text x="65" y="112" class="d-s d-c">list + watch</text>
+    <rect x="160" y="62" width="120" height="72" rx="8" class="d-box"/><text x="220" y="86" class="d-t d-c">informer</text><text x="220" y="104" class="d-s d-c">local cache (indexer)</text><text x="220" y="120" class="d-s d-c">resync every N min</text>
+    <rect x="320" y="70" width="120" height="56" rx="8" class="d-box"/><text x="380" y="92" class="d-t d-c">work queue</text><text x="380" y="110" class="d-s d-c">keys, deduplicated</text>
+    <rect x="480" y="62" width="150" height="72" rx="8" class="d-ok"/><text x="555" y="86" class="d-t d-c">reconcile(key)</text><text x="555" y="104" class="d-s d-c">desired vs actual,</text><text x="555" y="120" class="d-s d-c">from the cache</text>
+    <path d="M120,98 H158" class="d-arrow" marker-end="url(#ah-k1b)"/><path d="M280,98 H318" class="d-arrow" marker-end="url(#ah-k1b)"/><path d="M440,98 H478" class="d-arrow" marker-end="url(#ah-k1b)"/>
+    <text x="300" y="60" class="d-s d-c">"shop/web"</text>
+    <path d="M555,62 C555,20 65,20 65,68" class="d-arrow" marker-end="url(#ah-k1b)"/><text x="310" y="18" class="d-s d-c">create / update / delete (409 or error: requeue with backoff)</text>
+    <path d="M555,134 C555,180 380,180 380,128" class="d-arrow" marker-end="url(#ah-k1b)"/><text x="470" y="192" class="d-s d-c">requeue after N s</text>
+  </svg></figure>
+  <p class="fig-cap">Figure K1.2 · The controller pattern. Events only put a key in the queue; reconcile always works from the whole current state in the cache, so it does not matter which events arrived, or how many.</p>
+  <ul>
+    <li><strong>Informers</strong> list and watch one kind of object, keep a local cache, and call event handlers. Reads come from the cache, so a controller managing thousands of objects does not load the API server. Several controllers in one process share one informer per kind.</li>
+    <li><strong>Event handlers</strong> do almost nothing: they compute the key of the object to reconcile (for a Pod event, its owner's <code>namespace/name</code>) and add it to the queue.</li>
+    <li>The <strong>work queue</strong> deduplicates: ten events for <code>shop/web</code> while a worker is busy become one reconcile. It guarantees that one key is never processed by two workers at once, and requeues failed keys with exponential backoff.</li>
+    <li><strong>Reconcile</strong> reads the desired state and the current state from the cache, acts, and is <em>idempotent</em>: running it twice in a row does nothing the second time.</li>
+    <li><strong>Expectations</strong> handle the one trap of reading from a cache: right after creating two Pods, the cache does not show them yet, and a naive reconcile would create them again. The ReplicaSet controller remembers how many creates and deletes it is waiting to see, and skips reconciling until its cache has caught up.</li>
+  </ul>
+  <p>The program below is a ReplicaSet controller in 140 lines, running against the same mock API server, with all five parts. The <code>main</code> method plays the cluster: it applies a ReplicaSet, deletes a Pod as a node failure would, and scales up and down.</p>
+  <pre data-lang="java" data-title="MiniController.java — a ReplicaSet controller with informers, a work queue and expectations (Java 17, fabric8 8.0.0)"><code>import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.LogManager;
+import io.fabric8.kubernetes.api.model.OwnerReference;
+import io.fabric8.kubernetes.api.model.OwnerReferenceBuilder;
+import io.fabric8.kubernetes.api.model.Pod;
+import io.fabric8.kubernetes.api.model.PodBuilder;
+import io.fabric8.kubernetes.api.model.apps.ReplicaSet;
+import io.fabric8.kubernetes.api.model.apps.ReplicaSetBuilder;
+import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.informers.ResourceEventHandler;
+import io.fabric8.kubernetes.client.informers.SharedIndexInformer;
+import io.fabric8.kubernetes.client.informers.cache.Cache;
+import io.fabric8.kubernetes.client.server.mock.KubernetesCrudDispatcher;
+import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
+import io.fabric8.mockwebserver.Context;
+import io.fabric8.mockwebserver.MockWebServer;
+
+/** A ReplicaSet controller in miniature: informers, a work queue, a level-triggered reconcile, expectations. */
+public class MiniController {
+    static final String NS = "shop";
+    static KubernetesClient client;
+    static SharedIndexInformer&lt;ReplicaSet&gt; rsInformer;
+    static SharedIndexInformer&lt;Pod&gt; podInformer;
+    static final LinkedBlockingQueue&lt;String&gt; queue = new LinkedBlockingQueue&lt;&gt;();
+    static final Set&lt;String&gt; queued = ConcurrentHashMap.newKeySet();
+    static final Map&lt;String, AtomicInteger&gt; expectations = new ConcurrentHashMap&lt;&gt;();   // writes not yet seen in the cache
+    static final AtomicInteger seq = new AtomicInteger();
+
+    static void enqueue(String key) { if (queued.add(key)) queue.add(key); }
+
+    /** Level-triggered: look at the whole current state, never at what the event said. */
+    static void reconcile(String key) {
+        ReplicaSet rs = rsInformer.getStore().getByKey(key);
+        if (rs == null) return;                                             // deleted: owned pods go to garbage collection
+        AtomicInteger pending = expectations.computeIfAbsent(key, k -&gt; new AtomicInteger());
+        if (pending.get() &gt; 0) return;                                      // the cache is behind our own writes: wait
+        String uid = rs.getMetadata().getUid(), name = rs.getMetadata().getName();
+        List&lt;Pod&gt; owned = podInformer.getStore().list().stream()
+                .filter(p -&gt; p.getMetadata().getOwnerReferences().stream().anyMatch(o -&gt; uid.equals(o.getUid())))
+                .sorted(Comparator.comparing(p -&gt; p.getMetadata().getCreationTimestamp() + p.getMetadata().getName()))
+                .toList();
+        int want = rs.getSpec().getReplicas(), have = owned.size();
+        if (want &gt; have) {
+            pending.addAndGet(want - have);
+            StringBuilder made = new StringBuilder();
+            for (int i = 0; i &lt; want - have; i++) made.append(' ').append(createPod(rs).getMetadata().getName());
+            System.out.printf("reconcile %s: want %d, have %d -&gt; create%s%n", name, want, have, made);
+        } else if (want &lt; have) {
+            pending.addAndGet(have - want);
+            List&lt;Pod&gt; victims = owned.subList(want, have);                  // newest first, like the real controller's tie-break
+            victims.forEach(p -&gt; client.pods().inNamespace(NS).withName(p.getMetadata().getName()).delete());
+            System.out.printf("reconcile %s: want %d, have %d -&gt; delete %s%n", name, want, have,
+                    String.join(" ", victims.stream().map(p -&gt; p.getMetadata().getName()).toList()));
+        }
+    }
+
+    static Pod createPod(ReplicaSet rs) {
+        OwnerReference owner = new OwnerReferenceBuilder().withApiVersion("apps/v1").withKind("ReplicaSet")
+                .withName(rs.getMetadata().getName()).withUid(rs.getMetadata().getUid()).withController(true).build();
+        return client.pods().inNamespace(NS).resource(new PodBuilder()
+                .withNewMetadata().withName(rs.getMetadata().getName() + "-" + seq.incrementAndGet())
+                .withLabels(rs.getSpec().getSelector().getMatchLabels()).withOwnerReferences(owner).endMetadata()
+                .withSpec(rs.getSpec().getTemplate().getSpec()).build()).create();
+    }
+
+    static String ownerKey(Pod p) {
+        return p.getMetadata().getOwnerReferences().stream().findFirst().map(o -&gt; NS + "/" + o.getName()).orElse(null);
+    }
+
+    static void observed(Pod p) {                                           // a write of ours has reached the cache
+        String key = ownerKey(p);
+        if (key == null) return;
+        AtomicInteger pending = expectations.get(key);
+        if (pending != null &amp;&amp; pending.get() &gt; 0) pending.decrementAndGet();
+        enqueue(key);
+    }
+
+    public static void main(String[] args) throws Exception {
+        LogManager.getLogManager().reset();
+        var server = new KubernetesMockServer(new Context(), new MockWebServer(), new HashMap&lt;&gt;(), new KubernetesCrudDispatcher(), false);
+        server.init();
+        client = server.createClient();
+        rsInformer = client.apps().replicaSets().inNamespace(NS).inform(new ResourceEventHandler&lt;&gt;() {
+            public void onAdd(ReplicaSet rs) { enqueue(Cache.metaNamespaceKeyFunc(rs)); }
+            public void onUpdate(ReplicaSet o, ReplicaSet n) { enqueue(Cache.metaNamespaceKeyFunc(n)); }
+            public void onDelete(ReplicaSet rs, boolean unknown) { enqueue(Cache.metaNamespaceKeyFunc(rs)); }
+        });
+        podInformer = client.pods().inNamespace(NS).inform(new ResourceEventHandler&lt;&gt;() {
+            public void onAdd(Pod p) { observed(p); }
+            public void onUpdate(Pod o, Pod n) { String k = ownerKey(n); if (k != null) enqueue(k); }
+            public void onDelete(Pod p, boolean unknown) { observed(p); }
+        });
+        Thread worker = new Thread(() -&gt; {
+            try {
+                while (true) { String key = queue.take(); queued.remove(key); reconcile(key); }
+            } catch (InterruptedException e) { /* shutting down */ }
+        });
+        worker.start();
+
+        var rsClient = client.apps().replicaSets().inNamespace(NS);
+        System.out.println("# apply a ReplicaSet with 3 replicas");
+        rsClient.resource(new ReplicaSetBuilder().withNewMetadata().withName("web").endMetadata()
+                .withNewSpec().withReplicas(3).withNewSelector().addToMatchLabels("app", "web").endSelector()
+                .withNewTemplate().withNewMetadata().addToLabels("app", "web").endMetadata()
+                .withNewSpec().addNewContainer().withName("web").withImage("shop/web:1.0").endContainer().endSpec()
+                .endTemplate().endSpec().build()).create();
+        settle(3);
+        System.out.println("# a node fails and takes web-2 with it");
+        client.pods().inNamespace(NS).withName("web-2").delete();
+        settle(3);
+        System.out.println("# scale to 5");
+        rsClient.withName("web").edit(rs -&gt; new ReplicaSetBuilder(rs).editSpec().withReplicas(5).endSpec().build());
+        settle(5);
+        System.out.println("# scale to 2");
+        rsClient.withName("web").edit(rs -&gt; new ReplicaSetBuilder(rs).editSpec().withReplicas(2).endSpec().build());
+        settle(2);
+        worker.interrupt();
+        rsInformer.close();
+        podInformer.close();
+        client.close();                                                     // the JVM exits next, taking the mock server with it
+        System.exit(0);
+    }
+
+    /** Wait until the cache holds `n` pods and the queue is idle, then print them. */
+    static void settle(int n) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        do { Thread.sleep(300); } while ((podInformer.getStore().list().size() != n || !queue.isEmpty()) &amp;&amp; System.nanoTime() &lt; end);
+        System.out.println("  pods now: " + podInformer.getStore().list().stream().map(p -&gt; p.getMetadata().getName()).sorted(
+                Comparator.comparingInt(s -&gt; Integer.parseInt(s.substring(s.indexOf('-') + 1)))).toList());
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output (fabric8 mock API server, in-process; identical over six runs)"><code># apply a ReplicaSet with 3 replicas
+reconcile web: want 3, have 0 -&gt; create web-1 web-2 web-3
+  pods now: [web-1, web-2, web-3]
+# a node fails and takes web-2 with it
+reconcile web: want 3, have 2 -&gt; create web-4
+  pods now: [web-1, web-3, web-4]
+# scale to 5
+reconcile web: want 5, have 3 -&gt; create web-5 web-6
+  pods now: [web-1, web-3, web-4, web-5, web-6]
+# scale to 2
+reconcile web: want 2, have 5 -&gt; delete web-4 web-5 web-6
+  pods now: [web-1, web-3]</code></pre>
+  <p>The controller never handles "a Pod was deleted" as such: the deletion of <code>web-2</code> merely queued <code>shop/web</code>, and reconcile counted 2 owned Pods against 3 wanted. Scaling went through exactly the same code. When scaling down, it deleted the newest Pods; the real ReplicaSet controller ranks candidates more carefully (unscheduled before scheduled, pending before running, not ready before ready, more restarts first, and only then newer first) so that it removes the least useful Pods. Each created Pod carries an <strong>owner reference</strong> to the ReplicaSet with <code>controller: true</code>; that is how the controller finds its Pods even if labels overlap, and how deleting the ReplicaSet deletes its Pods.</p>
+
+  <h3 id="gc">Owner references, garbage collection and finalizers</h3>
+  <p>Deleting an object with dependents triggers the <strong>garbage collector</strong> controller. With the default <em>background</em> propagation, the owner disappears immediately and its dependents are deleted afterwards; with <em>foreground</em>, the owner stays (with <code>deletionTimestamp</code> set) until its dependents are gone; with <em>orphan</em>, the dependents stay and lose their owner reference (<code>kubectl delete --cascade=orphan</code>, useful for replacing a Deployment without restarting its Pods). A <strong>finalizer</strong> is a string in <code>metadata.finalizers</code> that blocks deletion: the API server only sets <code>deletionTimestamp</code>, and the controller that added the finalizer does its cleanup (release a cloud load balancer, delete a database) and then removes it. An object stuck in <code>Terminating</code> almost always has a finalizer whose controller is gone; removing the finalizer by hand skips the cleanup, so find out what it was for first.</p>
+
+  <div class="callout tip"><span class="callout-title">Writing your own controller in Java</span>Use the <strong>Java Operator SDK</strong> (built on fabric8) for production controllers: it provides the informers, the queue with per-key serialization and retries, leader election, event filtering and status updates, and you write only <code>reconcile</code>. The steps: define a custom resource class (spec and status), generate its CRD with the fabric8 CRD generator, implement <code>Reconciler&lt;YourResource&gt;</code>, register it with an <code>Operator</code>, and deploy it with a ServiceAccount whose RBAC allows exactly the resources it manages. For tests, run it against the mock server used here, or against a real API server with the fabric8 or Testcontainers integrations. Chapter 4 looks at operators that manage Kafka and databases.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K1.3</span>
+    <ol>
+      <li>Rewrite the edge-triggered rule "on Pod deleted, create a Pod" so that it is correct even when events are lost or duplicated. What did you have to read?</li>
+      <li>Remove the expectations check from <code>MiniController.reconcile</code>. Describe what can go wrong right after the ReplicaSet is created, and why it may not show up in every run.</li>
+      <li>In the Reconcile Lab, with the level-triggered controller and a 30 s resync, raise the miss rate to 50%. Why does the longest wrong period hardly change?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> "On any event for this ReplicaSet or its Pods: count the Pods it owns; if fewer than <code>spec.replicas</code>, create the difference; if more, delete the difference." It reads the desired count and the full list of owned Pods. Lost events are repaired by the next event or resync; duplicates do nothing, because the second reconcile finds nothing to do.</p>
+      <p><b>2.</b> The first reconcile creates three Pods. The Pod informer delivers their <code>ADDED</code> events one at a time, and each queues the ReplicaSet. If a reconcile runs after the first Pod reaches the cache but before the others, it counts 1 owned Pod against 3 wanted and creates 2 more: 5 Pods. The next reconcile sees 5 and deletes 2, so the system converges, but only after creating and killing Pods needlessly. Whether it happens depends on thread timing, so it appears in some runs and not others: a classic race.</p>
+      <p><b>3.</b> The resync looks at the whole state every 30 s whatever was lost, so the worst case is bounded by the resync period plus a Pod's start time; missing more events only means relying on the resync more often. Edge-triggered controllers have no such bound.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Controllers">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why are Kubernetes controllers level-triggered?</div>
+      <div class="q-opts"><button class="q-opt">It uses less CPU</button><button class="q-opt">Events can be lost, duplicated or merged; comparing whole states converges anyway</button><button class="q-opt">etcd does not support events</button><button class="q-opt">It makes controllers faster</button></div>
+      <div class="q-explain"><b>Robustness.</b> Watches break, controllers restart, events are coalesced in the queue; reconcile does not care.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does a work queue do with ten events for the same key that arrive while a worker is busy?</div>
+      <div class="q-opts"><button class="q-opt">Processes all ten in order</button><button class="q-opt">Drops all but the first</button><button class="q-opt">Runs ten workers in parallel</button><button class="q-opt">Keeps one entry, so the key is reconciled once, from the latest state</button></div>
+      <div class="q-explain"><b>Deduplication.</b> Possible only because reconcile ignores the content of events.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A namespace has been <code>Terminating</code> for an hour. What is the most likely cause?</div>
+      <div class="q-opts"><button class="q-opt">etcd is slow</button><button class="q-opt">The API server is overloaded</button><button class="q-opt">An object in it has a finalizer whose controller is not running</button><button class="q-opt">The garbage collector is disabled by default</button></div>
+      <div class="q-explain"><b>Finalizers block deletion</b> until the controller that added them removes them. (A namespace can also wait on an unavailable aggregated API.)</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="workloads">
+  <div class="section-head">
+    <span class="section-num">K1.4</span>
+    <div><h2>Workloads and Configuration</h2><p>Pods and the controllers that manage them, and getting configuration and secrets into a Spring Boot service.</p></div>
+  </div>
+
+  <p class="lead-p">You rarely create Pods yourself. You create a workload object that describes a Pod template and a policy, and its controller creates and replaces Pods. Choosing the right workload kind, and the right way to deliver configuration, removes a whole class of production surprises.</p>
+
+  <h3 id="pods">Pods</h3>
+  <p>A <strong>Pod</strong> is one or more containers that are always scheduled together on one node and share a network namespace (one IP address; they reach each other on <code>localhost</code>) and volumes. It is the unit of scheduling and of scaling. Containers in a Pod come in three roles:</p>
+  <ul>
+    <li><strong>App containers</strong>: your service.</li>
+    <li><strong>Init containers</strong>: run to completion, in order, before the app containers start. Use them for one-off preparation (wait for a dependency's schema migration, fetch a file).</li>
+    <li><strong>Sidecar containers</strong>: helpers that run alongside the app for the Pod's whole life (a log shipper, a proxy). Since Kubernetes 1.29 (stable in 1.33) a sidecar is declared as an init container with <code>restartPolicy: Always</code>: it starts before the app containers, keeps running, and is stopped after them, which fixes the old problems of sidecars starting too late or keeping Jobs from finishing.</li>
+  </ul>
+  <p>Pods are disposable. A Pod is bound to one node for life: if the node dies, the Pod is not moved but replaced by a new Pod, with a new name and IP, by its controller. That is why nothing should depend on a Pod's name or IP (use a Service), and why a bare Pod created with no controller is lost for good with its node.</p>
+
+  <h3 id="workload-kinds">Workload kinds</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Kind</th><th>Manages</th><th>Use for</th></tr></thead>
+    <tbody>
+      <tr><td><b>Deployment</b></td><td>ReplicaSets, one per Pod template version, which manage interchangeable Pods</td><td>Stateless services: your Spring Boot APIs, consumers that keep their state in Kafka or a database. Rolling updates and rollbacks (Chapter 4).</td></tr>
+      <tr><td><b>StatefulSet</b></td><td>Pods with stable names (<code>kafka-0</code>, <code>kafka-1</code>), stable DNS and one persistent volume each, created and updated in order</td><td>Databases, Kafka brokers, ZooKeeper, anything whose replicas are not interchangeable (Chapter 4).</td></tr>
+      <tr><td><b>DaemonSet</b></td><td>One Pod per node (or per matching node)</td><td>Node agents: log collectors, metrics exporters, CNI and storage plugins.</td></tr>
+      <tr><td><b>Job</b></td><td>Pods that run to completion, with retries (<code>backoffLimit</code>) and optional parallelism</td><td>Batch work: a migration, a nightly report, an ML training run.</td></tr>
+      <tr><td><b>CronJob</b></td><td>Jobs on a schedule</td><td>Periodic tasks. Set <code>concurrencyPolicy: Forbid</code> unless overlapping runs are safe, and make the job idempotent: a schedule can be missed, or run twice.</td></tr>
+    </tbody>
+  </table></div>
+  <p>A Deployment does not manage Pods directly. Each version of its Pod template gets its own ReplicaSet, named with a hash of the template and labelling its Pods with <code>pod-template-hash</code>. A rolling update scales the new ReplicaSet up and the old one down; a rollback scales an old ReplicaSet back up. That is why <code>kubectl get rs</code> shows old ReplicaSets with 0 replicas (<code>revisionHistoryLimit</code>, default 10, keeps them for rollbacks), and why changing only a Deployment's <code>replicas</code> does not create a new ReplicaSet: the template did not change.</p>
+  <p>A <strong>Service</strong> gives a set of Pods, chosen by selector, one stable virtual IP and a DNS name (<code>checkout.shop.svc.cluster.local</code>). Chapter 3 is about how that works.</p>
+
+  <h3 id="config">ConfigMaps and Secrets</h3>
+  <p>A <strong>ConfigMap</strong> holds non-secret configuration as key-value pairs; a <strong>Secret</strong> holds sensitive values, base64-encoded in the API. Each is limited to 1 MiB. A Pod consumes them in two ways, which behave very differently:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>As environment variables (<code>env</code>, <code>envFrom</code>)</th><th>As a mounted volume (one file per key)</th></tr></thead>
+    <tbody>
+      <tr><td>When the ConfigMap changes</td><td>Never updated: the value is fixed when the container starts</td><td>Files updated by the kubelet, eventually (typically within a minute or two: its sync period plus its cache delay), atomically through a symlink swap; <b>never</b> for a <code>subPath</code> mount</td></tr>
+      <tr><td>Does the app see the change?</td><td>Only after a restart</td><td>Only if it re-reads the file</td></tr>
+      <tr><td>Exposure</td><td>Visible in <code>/proc/&lt;pid&gt;/environ</code>, crash dumps and child processes, and often logged by accident</td><td>Files on a tmpfs (for Secrets), readable only inside the container</td></tr>
+    </tbody>
+  </table></div>
+  <p>Spring Boot reads mounted volumes directly with a <strong>config tree</strong>: <code>spring.config.import=configtree:/etc/config/</code> turns each file into a property whose name is the file name. The program below creates the files the kubelet would create for a ConfigMap and a Secret, starts a real Spring Boot application with config-tree imports and a command-line argument, then changes a file and restarts.</p>
+  <pre data-lang="java" data-title="shop/ConfigTree.java — a mounted ConfigMap and Secret seen by Spring Boot (Java 17, Spring Boot 4.2.0)"><code>package shop;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.Environment;
+
+/** How a Spring Boot app sees a ConfigMap and a Secret mounted as volumes (one file per key). */
+@SpringBootApplication
+public class ConfigTree {
+    static String dir(Path p) { return p.toString().replace('\\', '/') + "/"; }   // configtree wants a directory path
+
+    public static void main(String[] args) throws Exception {
+        // What the kubelet puts in the container for `volumeMounts: /etc/config` and `/etc/secrets`
+        Path root = Files.createTempDirectory("pod");
+        Path config = Files.createDirectories(root.resolve("etc/config"));
+        Path secrets = Files.createDirectories(root.resolve("etc/secrets"));
+        Files.writeString(config.resolve("payment.timeout"), "2s\n");
+        Files.writeString(config.resolve("checkout.new-flow"), "true\n");
+        Files.writeString(secrets.resolve("db.password"), "s3cr3t\n");
+
+        SpringApplication app = new SpringApplication(ConfigTree.class);
+        app.setWebApplicationType(WebApplicationType.NONE);
+        app.setLogStartupInfo(false);
+        ConfigurableApplicationContext ctx = app.run(
+                "--spring.main.banner-mode=off", "--logging.level.root=warn",
+                "--spring.config.import=configtree:" + dir(config) + ",configtree:" + dir(secrets),
+                "--checkout.new-flow=false");                // a command-line argument outranks the mounted file
+        Environment env = ctx.getEnvironment();
+        System.out.println("payment.timeout   = " + env.getProperty("payment.timeout"));
+        System.out.println("checkout.new-flow = " + env.getProperty("checkout.new-flow") + "   (the argument wins over the file)");
+        System.out.println("db.password       = " + env.getProperty("db.password") + "   (trailing newline trimmed)");
+
+        // The ConfigMap is edited; the kubelet updates the mounted file a little later
+        Files.writeString(config.resolve("payment.timeout"), "5s\n");
+        System.out.println("file now says 5s; running app sees payment.timeout = " + env.getProperty("payment.timeout"));
+        ctx.close();
+        ConfigurableApplicationContext restarted = app.run(
+                "--spring.main.banner-mode=off", "--logging.level.root=warn",
+                "--spring.config.import=configtree:" + dir(config) + ",configtree:" + dir(secrets));
+        System.out.println("after a restart:            payment.timeout = " + restarted.getEnvironment().getProperty("payment.timeout"));
+        restarted.close();
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="output"><code>payment.timeout   = 2s
+checkout.new-flow = false   (the argument wins over the file)
+db.password       = s3cr3t   (trailing newline trimmed)
+file now says 5s; running app sees payment.timeout = 2s
+after a restart:            payment.timeout = 5s</code></pre>
+  <p>Four facts to take away. Config-tree values have their trailing newline trimmed (most files written by tools end with one). They have low precedence: command-line arguments, which is how many Helm charts pass settings, and environment variables override them. The values are read <strong>once, at startup</strong>: the application kept <code>2s</code> after the file changed. And a restart picks up the new value. So for a Spring Boot service, a ConfigMap change takes effect when Pods restart, whether you mount it or inject it as environment variables. The common way to make that automatic is to put a hash of the configuration in a Pod template annotation (Helm's <code>checksum/config</code> pattern, or Kustomize's <code>configMapGenerator</code>, which adds a content hash to the ConfigMap's name): a changed ConfigMap changes the template, which triggers a normal rolling update. Spring Cloud Kubernetes can instead watch ConfigMaps through the API and refresh beans at runtime, at the cost of an extra moving part and RBAC to read ConfigMaps.</p>
+
+  <pre data-lang="yaml" data-title="checkout.yaml — a Deployment using a ConfigMap volume and a Secret (illustrative; not applied here)"><code>apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-config
+  namespace: shop
+data:
+  payment.timeout: "2s"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: shop
+  labels: {app.kubernetes.io/name: checkout}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app.kubernetes.io/name: checkout}      # immutable: only stable labels
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: checkout, app.kubernetes.io/version: "1.4.0"}
+      annotations:
+        checksum/config: "3f1c…"                          # set by Helm from the ConfigMap's content
+    spec:
+      containers:
+        - name: checkout
+          image: registry.example.com/shop/checkout:1.4.0   # pinned, never :latest
+          args: ["--spring.config.import=configtree:/etc/config/,configtree:/etc/secrets/"]
+          ports: [{name: http, containerPort: 8080}]
+          volumeMounts:
+            - {name: config,  mountPath: /etc/config,  readOnly: true}
+            - {name: secrets, mountPath: /etc/secrets, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: checkout-config}
+        - name: secrets
+          secret: {secretName: checkout-db}               # created by External Secrets, not committed to git</code></pre>
+
+  <div class="callout warn"><span class="callout-title">Secrets are not encrypted by default</span>Base64 is an encoding, not encryption: anyone who can <code>get</code> a Secret, or read etcd or its backups, has the value. To protect them: enable <strong>encryption at rest</strong> for Secrets in the API server (an <code>EncryptionConfiguration</code> with a KMS provider; managed clusters offer this as a setting, sometimes on by default), restrict <code>get</code>, <code>list</code> and <code>watch</code> on Secrets with RBAC (Chapter 5; <code>list</code> returns the values too), never commit Secret manifests to git, and keep the source of truth in a secret manager (AWS Secrets Manager, Google Secret Manager, Azure Key Vault, HashiCorp Vault), synchronized into Secrets by the <strong>External Secrets Operator</strong> or mounted directly by the <strong>Secrets Store CSI driver</strong>. Mark ConfigMaps and Secrets that never change <code>immutable: true</code>: the kubelet stops watching them, which reduces API server load in large clusters and prevents accidental edits.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise K1.4</span>
+    <ol>
+      <li>Choose a workload kind for each: (a) a Kafka Streams application with local RocksDB state that can be rebuilt from changelog topics; (b) a Fluent Bit log collector; (c) a database schema migration before a release; (d) a three-node ZooKeeper ensemble; (e) a REST API.</li>
+      <li>A team changes <code>payment.timeout</code> in a ConfigMap mounted with <code>subPath</code> and injected nowhere else. Two hours later the running Pods still use the old value. Explain, and list two fixes.</li>
+      <li>Why does a Deployment create a new ReplicaSet when you change its image, but not when you change <code>replicas</code>?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> (a) A Deployment works, since the state is rebuilt from Kafka, but restoring can take long; a StatefulSet with persistent volumes keeps the RocksDB state across restarts and makes restarts fast, which is the usual production choice for large state. (b) DaemonSet. (c) A Job (run by your deployment pipeline or a Helm pre-upgrade hook), or Flyway or Liquibase at application startup if only one instance can run it (they take a database lock). (d) StatefulSet. (e) Deployment.</p>
+      <p><b>2.</b> A <code>subPath</code> mount copies a single file into the container when it starts and is never updated; and even a normal volume mount would only help if the application re-read the file, which Spring Boot's config tree does not. Fixes: roll the Deployment (<code>kubectl rollout restart</code>), and make it automatic with a configuration hash annotation in the Pod template or a hashed ConfigMap name from Kustomize; or adopt Spring Cloud Kubernetes reloading if runtime changes are really needed.</p>
+      <p><b>3.</b> A ReplicaSet represents one version of the Pod template. The image is part of the template, so a new image is a new version and gets a new ReplicaSet (and the rolling update moves Pods between them). <code>replicas</code> is not part of the template, so the current ReplicaSet is simply scaled.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Workloads and configuration">
+    <div class="q" data-answer="0">
+      <div class="q-text">A Pod's node is lost. What happens to the Pod?</div>
+      <div class="q-opts"><button class="q-opt">Its controller creates a replacement Pod, with a new name and IP, on another node</button><button class="q-opt">The Pod moves to another node with the same IP</button><button class="q-opt">The kubelet restarts it on the same node</button><button class="q-opt">Nothing, until the node comes back</button></div>
+      <div class="q-explain"><b>Pods are never moved.</b> (The replacement is created once the node is marked unreachable and its Pods are evicted, by default about five minutes later.)</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A Spring Boot app reads a ConfigMap through <code>configtree:</code>. The ConfigMap is edited. When does the app use the new value?</div>
+      <div class="q-opts"><button class="q-opt">Immediately</button><button class="q-opt">Within a minute, when the kubelet updates the file</button><button class="q-opt">When the Pod restarts</button><button class="q-opt">Never</button></div>
+      <div class="q-explain"><b>Read once at startup.</b> The output showed the running app keeping 2s after the file said 5s, and 5s after a restart.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What protects a Secret's value in a default, self-managed cluster?</div>
+      <div class="q-opts"><button class="q-opt">Base64 encryption</button><button class="q-opt">etcd encrypts everything</button><button class="q-opt">Only the Pod that mounts it can read it</button><button class="q-opt">RBAC on the API; it is stored unencrypted in etcd unless encryption at rest is configured</button></div>
+      <div class="q-explain"><b>Base64 is not encryption.</b> Turn on encryption at rest, restrict access, and keep the source in a secret manager.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Put the four sections together, then know where to go deeper.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>For each, name the component that acts first: (a) a Pod has no node; (b) a Deployment's image changes; (c) a container's liveness probe fails; (d) a Pod becomes ready behind a Service; (e) a <code>type: LoadBalancer</code> Service is created on a cloud cluster.</li>
+      <li><span class="lvl e">warm-up</span>An update returns <code>409 Conflict</code>, another <code>403 Forbidden</code>, another <code>422 Unprocessable Entity</code>, another <code>401 Unauthorized</code>. Which stage produced each, and what is the usual fix?</li>
+      <li><span class="lvl m">core</span>Two CI pipelines deploy the same Deployment at the same moment with <code>kubectl apply</code>: one changes the image, the other a ConfigMap hash annotation. Which concurrency mechanism applies, and what is the final state with client-side apply, and with server-side apply from two different field managers?</li>
+      <li><span class="lvl m">core</span>A node stops responding. Using the components of this chapter, describe the timeline until its Pods run elsewhere, and what Service traffic sees meanwhile. (The node lifecycle controller marks a node unready after about 40 to 50 seconds without heartbeats, depending on the version, and Pods tolerate the resulting taint for 300 seconds by default.)</li>
+      <li><span class="lvl m">core</span>Extend <code>MiniController</code> to write <code>status.replicas</code> and <code>status.observedGeneration</code> on the ReplicaSet after each reconcile. Which conflicts can occur, and how should the controller handle them?</li>
+      <li><span class="lvl h">challenge</span>Design a controller for a custom resource <code>KafkaTopicRequest</code> (name, partitions, retention) that creates the topic in Kafka. Cover: what reconcile compares, how it handles a topic that exists with fewer partitions (allowed to grow) or more (cannot shrink), deletion with a finalizer, status reporting, and what happens if Kafka is unreachable for an hour.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> (a) the scheduler; (b) the Deployment controller (new ReplicaSet); (c) the kubelet (it restarts the container; no control-plane component is involved); (d) the EndpointSlice controller, then kube-proxy; (e) the cloud controller manager's service controller.</p>
+      <p><b>2.</b> 409: storage, a stale resourceVersion; re-read and retry (controllers requeue). 403: authorization; grant the missing RBAC permission or use the right identity. 422: validation; fix the field named in the message. 401: authentication; a missing, expired or invalid credential; refresh the token or kubeconfig.</p>
+      <p><b>3.</b> Client-side apply computes a patch from the last-applied annotation and sends it without a resourceVersion, so neither fails; each patch changes only its own fields, and both changes survive, but the last-applied annotation records only the second pipeline's view, which confuses later applies. With server-side apply and two field managers, each owns the fields it set; since they set different fields, both succeed and both changes survive with clear ownership. If both had set the same field (the image), the second would get a conflict naming the first manager. Either way the merged template differs from both previous versions, so one new ReplicaSet (or two in succession) rolls out.</p>
+      <p><b>4.</b> The kubelet stops renewing its node Lease. After the grace period (about 40 to 50 s) the node lifecycle controller marks the node <code>NotReady</code>/<code>Unknown</code> and taints it <code>node.kubernetes.io/unreachable:NoExecute</code>. The node lifecycle controller also marks the node's Pods not ready, so the EndpointSlice controller drops them from the ready endpoints and kube-proxies stop sending new connections to them; until then (roughly the first 40 to 50 s) a share of requests to the Service fail or time out: clients need timeouts and retries. Pods tolerate the taint for 300 s, then are evicted (marked for deletion); their controllers create replacements, which the scheduler places on healthy nodes, and the kubelets start them. Total: about 5.5 to 6 minutes before replacement capacity is back, which is why you run enough replicas to absorb the loss of a node, and lower <code>tolerationSeconds</code> for latency-critical stateless services if needed. StatefulSet Pods are not replaced until the old Pod is confirmed gone (Chapter 4).</p>
+      <p><b>5.</b> Status writes go through the <code>status</code> subresource with the object's resourceVersion. They conflict when anything else wrote the ReplicaSet in between: a scale by the user or an HPA, or another status write. On <code>409</code> the controller must not retry blindly with the old object: it requeues the key, and the next reconcile reads the fresh object from the cache and computes the status again. Since status is derived entirely from observed state, recomputing it is always correct.</p>
+      <p><b>6.</b> Reconcile reads the resource (desired) and describes the topic through the Kafka Admin API (actual). If absent, create it. If it has fewer partitions, call <code>createPartitions</code> (noting that this remaps keys, so perhaps require an explicit flag). If more, it cannot shrink: set a status condition <code>Ready=False, reason=CannotShrink</code> and do nothing. Compare retention and alter the config if different. On creation, add a finalizer; when <code>deletionTimestamp</code> is set, delete the topic (or not, if a deletion policy says retain), then remove the finalizer. Status: <code>observedGeneration</code>, conditions, actual partitions. If Kafka is unreachable, reconcile fails and the key is requeued with exponential backoff; the status says so; nothing is lost, because the desired state stays in the resource and the next successful reconcile converges. Deletions during the outage stay <code>Terminating</code> until Kafka is back. This is what Strimzi's Topic Operator does (Chapter 4).</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Borg, Omega, and Kubernetes</span><span class="rl-meta">Burns, Grant, Oppenheimer, Brewer &amp; Wilkes · ACM Queue, 2016</span><span class="rl-why">Why Kubernetes has a shared state store, labels, controllers and Pods: the lessons of a decade of cluster management at Google.</span></li>
+    <li><span class="rl-title">Large-scale cluster management at Google with Borg</span><span class="rl-meta">Verma et al. · EuroSys, 2015</span><span class="rl-why">The system Kubernetes descends from: cells, priorities, quotas and bin-packing at scale.</span></li>
+    <li><span class="rl-title">Kubernetes documentation: Cluster Architecture, Kubernetes API Concepts, Controllers</span><span class="rl-meta">kubernetes.io</span><span class="rl-why">The authoritative description of components, resource versions, watches, bookmarks and the controller pattern.</span></li>
+    <li><span class="rl-title">Writing Controllers</span><span class="rl-meta">Kubernetes community, sig-api-machinery developer guide</span><span class="rl-why">The rules built-in controllers follow: level-triggered logic, shared informers, work queues, expectations.</span></li>
+    <li><span class="rl-title">Programming Kubernetes</span><span class="rl-meta">Hausenblas &amp; Schimanski · O'Reilly, 2019</span><span class="rl-why">The API machinery, informers and controllers in depth, from the client side.</span></li>
+    <li><span class="rl-title">Kubernetes in Action</span><span class="rl-meta">Lukša · Manning</span><span class="rl-why">The most thorough book on how the objects and components behave, with many experiments.</span></li>
+    <li><span class="rl-title">Kubernetes: Up and Running, 3rd edition</span><span class="rl-meta">Burns, Beda, Hightower &amp; Villalba · O'Reilly, 2022</span><span class="rl-why">A concise tour by Kubernetes' creators, good for the workload kinds.</span></li>
+    <li><span class="rl-title">fabric8 Kubernetes Client and Java Operator SDK documentation</span><span class="rl-meta">github.com/fabric8io/kubernetes-client · javaoperatorsdk.io</span><span class="rl-why">The Java client used in this chapter, its mock server and informers, and the framework for production operators.</span></li>
+    <li><span class="rl-title">Spring Boot reference: Externalized Configuration, Configuration Trees</span><span class="rl-meta">docs.spring.io</span><span class="rl-why">Property precedence and config trees, as used in the ConfigTree program.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Desired state in a store, control loops that converge on it.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="The architecture in one line">etcd behind the API server; every other component is a client that watches objects and writes objects.</div>
+    <div class="flash" data-front="spec and status">spec: what you want, written by you. status: what is, written by controllers and kubelets. Done when they match.</div>
+    <div class="flash" data-front="Request path">Authentication (401) → authorization (403) → defaulting and mutating admission → validation (422) → validating admission → etcd (409 on a stale version) → watchers.</div>
+    <div class="flash" data-front="resourceVersion">Changes on every write. Updates carry it; a stale one gets 409. Opaque: compare only for equality.</div>
+    <div class="flash" data-front="generation / observedGeneration">generation increments on spec changes; observedGeneration in status says which spec the status describes.</div>
+    <div class="flash" data-front="List-then-watch">List for the current state and version, then watch from that version. 410 Gone: list again.</div>
+    <div class="flash" data-front="Labels and selectors">Membership by label, not name: Services, ReplicaSets, policies and PDBs all select. Keep selectors to stable labels.</div>
+    <div class="flash" data-front="Level-triggered">Events are hints; reconcile compares whole desired and actual state. Lost or duplicate events do not matter.</div>
+    <div class="flash" data-front="Controller parts">Informer (list + watch + cache), handlers (enqueue keys), work queue (dedup, backoff), idempotent reconcile, expectations.</div>
+    <div class="flash" data-front="Owner references">Link dependents to owners; the garbage collector deletes dependents (background, foreground or orphan).</div>
+    <div class="flash" data-front="Finalizers">Block deletion until their controller cleans up. Stuck Terminating: a finalizer with no controller.</div>
+    <div class="flash" data-front="Native sidecars">Init containers with restartPolicy: Always. Start before the app, stop after it.</div>
+    <div class="flash" data-front="Deployment → ReplicaSet">One ReplicaSet per Pod template version; rollouts move Pods between them; replicas changes do not create one.</div>
+    <div class="flash" data-front="ConfigMap as env vs volume">Env: fixed at container start. Volume: files update eventually (never with subPath). Spring Boot config tree reads at startup.</div>
+    <div class="flash" data-front="Secrets">Base64, not encrypted. Encryption at rest, tight RBAC, a secret manager as the source of truth.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>Run <code>kubectl get events -n &lt;namespace&gt; --sort-by=.lastTimestamp</code> during a deployment in a cluster you use, and map each event to the component of the worked example that produced it.</li>
+      <li>Add a <code>Deployment</code> layer to <code>MiniController</code>: a second reconcile that owns ReplicaSets and creates a new one when the template changes.</li>
+      <li>Find every ConfigMap your services use, and check whether a change to each actually reaches the running application, and how.</li>
+      <li>In the Reconcile Lab, at a 30% miss rate, move the level-triggered controller's resync period from 5 s to 60 s and note the longest wrong stretch at each setting. Explain the pattern.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-k8s-01.js"></script>
+</body>
+</html>
