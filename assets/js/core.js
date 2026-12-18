@@ -349,6 +349,20 @@
     searchUI.input.focus(); searchUI.input.select();
     searchUI.run();
   }
+  // Back up and restore progress: the dialog lives in backup.js, loaded the first time it is needed.
+  function openBackup() {
+    if (window.OG && OG.backup) return OG.backup.open();
+    var s = document.createElement("script");
+    s.src = (ROOT === "." ? "" : "../") + "assets/js/backup.js";
+    s.onload = function () { OG.backup.open(); };
+    s.onerror = function () { toast("The backup tool is missing from this copy of the guide."); };
+    document.head.appendChild(s);
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-og-backup]");
+    if (t) { e.preventDefault(); openBackup(); }
+  });
+
   function closeSearch() {
     if (!searchUI) return;
     searchUI.ov.classList.remove("is-open");
@@ -426,7 +440,7 @@
     });
     toc.innerHTML = '<div class="toc-title">On this page</div>';
     toc.appendChild(ol);
-    if (PHASE) tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>' + (PHASE.guide ? "Chapter" : PHASE.elective ? "Elective" : "Phase") + ' progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small>');
+    if (PHASE) tocProgressEl = el("div", { class: "toc-progress" }, '<div class="ctrl-row"><span>' + (PHASE.guide ? "Chapter" : PHASE.elective ? "Elective" : "Phase") + ' progress</span><b class="mono"></b></div><div class="bar"><i></i></div><small></small><button class="toc-backup" type="button" data-og-backup>Back up or restore progress</button>');
     if (tocProgressEl) toc.appendChild(tocProgressEl);
     paintTocProgress();
 
@@ -777,7 +791,7 @@
   }
 
   window.OG = {
-    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, GUIDES: GUIDES, guideOf: guideOf, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); },
+    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, GUIDES: GUIDES, guideOf: guideOf, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); }, openBackup: openBackup,
     keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ, reading: K_READING },
     applyReading: applyReading, ROOT: function () { return ROOT; }, PHASE: function () { return PHASE; },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
