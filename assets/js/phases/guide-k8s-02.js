@@ -7,8 +7,8 @@
     ".k2-msg{font-size:13.5px;color:var(--text-2);margin:10px 0 0}",
     ".k2-msg.bad{color:var(--red)}",
     ".k2-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}",
-    ".k2-row .lbl{font-size:12.5px;color:var(--text-3);min-width:8em}",
-    ".k2-log{font-family:var(--font-mono);font-size:12px;line-height:1.55;padding:10px 12px;border-radius:10px;background:var(--bg-2);border:1px solid var(--line);white-space:pre-wrap;word-break:break-word;margin-top:10px}",
+    ".k2-row .lbl{font-size:12.5px;color:var(--muted);min-width:8em}",
+    ".k2-log{font-family:var(--font-mono);font-size:12px;line-height:1.55;padding:10px 12px;border-radius:10px;background:var(--bg-2);border:1px solid var(--border);white-space:pre-wrap;word-break:break-word;margin-top:10px}",
     ".k2-log .pend{color:var(--red)}"
   ]);
 

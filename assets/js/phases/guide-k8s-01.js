@@ -7,14 +7,14 @@
     ".ds-msg{font-size:13.5px;color:var(--text-2);margin:10px 0 0}",
     ".ds-msg.bad{color:var(--red)}",
     ".ds-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}",
-    ".ds-row .lbl{font-size:12.5px;color:var(--text-3);min-width:9.5em}",
+    ".ds-row .lbl{font-size:12.5px;color:var(--muted);min-width:9.5em}",
     ".ap-flow{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}",
-    ".ap-step{flex:1 1 120px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;line-height:1.35;background:var(--bg-2)}",
+    ".ap-step{flex:1 1 120px;border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12.5px;line-height:1.35;background:var(--bg-2)}",
     ".ap-step b{display:block;font-size:12px;letter-spacing:.02em;margin-bottom:3px}",
     ".ap-step.ok{border-color:rgba(52,211,153,.6)}.ap-step.ok b{color:var(--green)}",
     ".ap-step.fail{border-color:var(--red);background:rgba(248,113,113,.10)}.ap-step.fail b{color:var(--red)}",
     ".ap-step.skip{opacity:.38}",
-    ".ap-result{font-family:var(--font-mono);font-size:12.5px;padding:10px 12px;border-radius:10px;background:var(--bg-2);border:1px solid var(--line);white-space:pre-wrap;word-break:break-word}"
+    ".ap-result{font-family:var(--font-mono);font-size:12.5px;padding:10px 12px;border-radius:10px;background:var(--bg-2);border:1px solid var(--border);white-space:pre-wrap;word-break:break-word}"
   ]);
 
   OG.onReady(function () { reconcileLab(); apiPathLab(); });

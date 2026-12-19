@@ -7,7 +7,7 @@
     ".k4-msg{font-size:13.5px;color:var(--text-2);margin:10px 0 0}",
     ".k4-msg.bad{color:var(--red)}",
     ".k4-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}",
-    ".k4-row .lbl{font-size:12.5px;color:var(--text-3);min-width:8em}"
+    ".k4-row .lbl{font-size:12.5px;color:var(--muted);min-width:8em}"
   ]);
 
   OG.onReady(function () { rolloutLab(); shutdownLab(); });

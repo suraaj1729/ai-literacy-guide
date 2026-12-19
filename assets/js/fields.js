@@ -205,11 +205,13 @@
   // Which motif each chapter gets, by phase id (see PHASES in core.js).
   //   Book I (0-2) learns from data: a loss landscape.     Book II (3-4) builds networks: signal flow.
   //   Book III (5-6) is the transformer: attention.        Books IV-V (7-13, capstones 17): systems, so a graph.
-  //   Electives (14-16, 18-21): flow.                      Library guides (22-36): distributed systems, so a graph.
+  //   Electives (14-16, 18-21): flow.                      Library guides (22-36): distributed systems, so a graph;
+  //   the Spring AI guide (37-41) is about LLM applications, so attention.
   function motifFor(id) {
     if (id <= 2) return "lattice";
     if (id <= 4) return "flow";
     if (id <= 6) return "attention";
+    if (id >= 37 && id <= 41) return "attention";               // Spring AI guide: LLM applications
     if (id <= 13 || id === 17 || id >= 22) return "graph";
     return "flow";
   }

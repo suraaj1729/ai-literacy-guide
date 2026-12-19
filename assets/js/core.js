@@ -86,7 +86,17 @@
     { id: 35, label: "K4", guide: "k8s", chapter: 4, file: "guide-k8s-04-stateful-rollouts.html", title: "Stateful Workloads and Safe Rollouts", short: "Stateful & rollouts", rgb: "167,139,250", icon: "🛟", ready: true, sections: 4,
       blurb: "Volumes and persistent volume claims, StatefulSets, operators such as Strimzi, probes, rolling updates, disruption budgets, and graceful shutdown with Spring Boot." },
     { id: 36, label: "K5", guide: "k8s", chapter: 5, file: "guide-k8s-05-platform.html", title: "The Production Platform", short: "Platform", rgb: "167,139,250", icon: "🏗️", ready: true, sections: 4,
-      blurb: "Helm and Kustomize, GitOps with Argo CD, RBAC and pod security, observability and cost, and serving ML and LLM workloads on GPUs." }
+      blurb: "Helm and Kustomize, GitOps with Argo CD, RBAC and pod security, observability and cost, and serving ML and LLM workloads on GPUs." },
+    { id: 37, label: "SA1", guide: "sai", chapter: 1, file: "guide-sai-01-chatclient.html", title: "ChatClient and the Model Layer", short: "ChatClient", rgb: "109,179,63", icon: "🍃", ready: true, sections: 4,
+      blurb: "ChatModel and ChatClient, auto-configuration and defaults, prompt templates, Claude's options, streaming, and structured output, with the exact HTTP request each call sends." },
+    { id: 38, label: "SA2", guide: "sai", chapter: 2, file: "guide-sai-02-advisors-tools.html", title: "Advisors, Tools and MCP", short: "Advisors & tools", rgb: "109,179,63", icon: "🧰", ready: true, sections: 4,
+      blurb: "The advisor chain, @Tool methods and the tool-calling loop, tool context, errors, direct returns and human approval, and tools served and consumed over MCP." },
+    { id: 39, label: "SA3", guide: "sai", chapter: 3, file: "guide-sai-03-rag.html", title: "RAG with Spring AI", short: "RAG", rgb: "109,179,63", icon: "📑", ready: false, sections: 4,
+      blurb: "Embedding models, the VectorStore abstraction, the document ETL pipeline, retrieval advisors, metadata filters and query rewriting." },
+    { id: 40, label: "SA4", guide: "sai", chapter: 4, file: "guide-sai-04-memory-agents.html", title: "Memory, Workflows and Agents", short: "Memory & agents", rgb: "109,179,63", icon: "🧠", ready: false, sections: 4,
+      blurb: "Conversation memory and token budgets, and the agent patterns (chain, routing, parallel, orchestrator-workers, evaluator-optimizer) in Spring AI." },
+    { id: 41, label: "SA5", guide: "sai", chapter: 5, file: "guide-sai-05-production.html", title: "Spring AI in Production", short: "Production", rgb: "109,179,63", icon: "🏭", ready: false, sections: 4,
+      blurb: "Testing without the API, evaluators, retries and rate limits, prompt caching and cost, virtual threads, security, and Spring AI's metrics and traces." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -94,7 +104,9 @@
     { key: "ds", name: "Distributed Systems & Kafka", icon: "🌐", rgb: "251,146,60", chapters: [27, 28, 29, 30, 31],
       line: "Why distributed systems are hard and how real ones cope: failure and time, consensus, and Kafka from the log up, verified against a running cluster." },
     { key: "k8s", name: "Kubernetes", icon: "☸️", rgb: "167,139,250", chapters: [32, 33, 34, 35, 36],
-      line: "How Kubernetes really runs your services: the control loop, resources and the JVM, networking, safe rollouts, and the platform around it." }
+      line: "How Kubernetes really runs your services: the control loop, resources and the JVM, networking, safe rollouts, and the platform around it." },
+    { key: "sai", name: "Spring AI in Depth", icon: "🍃", rgb: "109,179,63", chapters: [37, 38, 39, 40, 41],
+      line: "Building LLM applications the Spring way: ChatClient and Claude, advisors, tools and MCP, RAG, memory and agents, and running them in production." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

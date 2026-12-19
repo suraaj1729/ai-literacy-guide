@@ -45,6 +45,7 @@ Companion guides on the engineering around AI systems, written the same way (tex
 | System Design | SD1 Requirements and estimation · SD2 Scaling and caching · SD3 Storing data at scale · SD4 Asynchronous and resilient systems · SD5 Case studies and method (URL shortener, news feed, chat, LLM serving platform) |
 | Distributed Systems & Kafka | DS1 Failure, time and consistency · DS2 Replication and consensus (Raft) · DS3 Kafka internals · DS4 Delivery guarantees and transactions · DS5 Event-driven architecture in production |
 | Kubernetes | K1 Architecture and core objects · K2 Scheduling and resources (and the JVM in containers) · K3 Networking · K4 Stateful workloads and safe rollouts · K5 The production platform (GitOps, security, observability, GPUs and LLM serving) |
+| Spring AI in Depth | SA1 ChatClient and the model layer · SA2 Advisors, tools and MCP · SA3 RAG · SA4 Memory, workflows and agents · SA5 Spring AI in production (SA3 to SA5 in progress) |
 
 ## Structure
 
