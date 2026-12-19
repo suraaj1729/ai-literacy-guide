@@ -91,7 +91,7 @@
       blurb: "ChatModel and ChatClient, auto-configuration and defaults, prompt templates, Claude's options, streaming, and structured output, with the exact HTTP request each call sends." },
     { id: 38, label: "SA2", guide: "sai", chapter: 2, file: "guide-sai-02-advisors-tools.html", title: "Advisors, Tools and MCP", short: "Advisors & tools", rgb: "109,179,63", icon: "🧰", ready: true, sections: 4,
       blurb: "The advisor chain, @Tool methods and the tool-calling loop, tool context, errors, direct returns and human approval, and tools served and consumed over MCP." },
-    { id: 39, label: "SA3", guide: "sai", chapter: 3, file: "guide-sai-03-rag.html", title: "RAG with Spring AI", short: "RAG", rgb: "109,179,63", icon: "📑", ready: false, sections: 4,
+    { id: 39, label: "SA3", guide: "sai", chapter: 3, file: "guide-sai-03-rag.html", title: "RAG with Spring AI", short: "RAG", rgb: "109,179,63", icon: "📑", ready: true, sections: 4,
       blurb: "Embedding models, the VectorStore abstraction, the document ETL pipeline, retrieval advisors, metadata filters and query rewriting." },
     { id: 40, label: "SA4", guide: "sai", chapter: 4, file: "guide-sai-04-memory-agents.html", title: "Memory, Workflows and Agents", short: "Memory & agents", rgb: "109,179,63", icon: "🧠", ready: false, sections: 4,
       blurb: "Conversation memory and token budgets, and the agent patterns (chain, routing, parallel, orchestrator-workers, evaluator-optimizer) in Spring AI." },
