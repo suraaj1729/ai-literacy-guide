@@ -707,6 +707,7 @@
       new ResizeObserver(function () { var w = cv.clientWidth; if (w && w !== lastW) { lastW = w; size(); api.redraw(); } }).observe(cv);
     }
     window.addEventListener("og:theme", function () { setTimeout(api.redraw, 30); });
+    window.addEventListener("og:fonts", function () { api.redraw(); });
     return api;
   }
   function pointer(cv, e) {
@@ -740,15 +741,50 @@
   /* ------------------------------------------------------------------
      17. Boot
      ------------------------------------------------------------------ */
+  // Light-mode "ink" for a phase colour: same hue, as much chroma as sRGB allows, and the lightest
+  // OKLCH lightness at which text in that colour still passes 4.5:1 on the paper background. Mixing with black
+  // (the old approach) also drained the chroma, which made the brighter hues look muddy.
+  function inkRgb(rgb, target) {
+    target = target || 4.6;
+    var p = String(rgb).split(",").map(function (v) { v = +v / 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+    var l = Math.cbrt(.4122214708 * p[0] + .5363325363 * p[1] + .0514459929 * p[2]),
+        m = Math.cbrt(.2119034982 * p[0] + .6806995451 * p[1] + .1073969566 * p[2]),
+        s = Math.cbrt(.0883024619 * p[0] + .2817188376 * p[1] + .6299787005 * p[2]);
+    var a = 1.9779984951 * l - 2.4285922050 * m + .4505937099 * s, b = .0259040371 * l + .7827717662 * m - .8086757660 * s;
+    var C = Math.hypot(a, b), H = Math.atan2(b, a), deg = H * 180 / Math.PI;
+    if (deg > 75 && deg < 115) H -= .3;                 // pure yellows turn olive when darkened: lean them toward amber
+    function toRgb(L, c) {
+      var A = c * Math.cos(H), B = c * Math.sin(H);
+      var l_ = Math.pow(L + .3963377774 * A + .2158037573 * B, 3), m_ = Math.pow(L - .1055613458 * A - .0638541728 * B, 3), s_ = Math.pow(L - .0894841775 * A - 1.2914855480 * B, 3);
+      return [4.0767416621 * l_ - 3.3077115913 * m_ + .2309699292 * s_, -1.2684380046 * l_ + 2.6097574011 * m_ - .3413193965 * s_, -.0041960863 * l_ - .7034186147 * m_ + 1.7076147010 * s_];
+    }
+    var ok = function (v) { return v.every(function (x) { return x >= -1e-4 && x <= 1.0001; }); };
+    function at(L) {                                     // most chroma that stays inside sRGB at lightness L
+      var lo = 0, hi = Math.min(.4, C * 1.25);
+      for (var i = 0; i < 18; i++) { var mid = (lo + hi) / 2; if (ok(toRgb(L, mid))) lo = mid; else hi = mid; }
+      return toRgb(L, lo).map(function (v) { return Math.max(0, Math.min(1, v)); });
+    }
+    function contrast(v) { var Y = .2126 * v[0] + .7152 * v[1] + .0722 * v[2]; return (.8853 + .05) / (Y + .05); }   // .8853 = luminance of the paper #f5f2ea
+    var lo = .3, hi = .75, j;                            // the lightest shade that still reads at 4.6:1
+    for (j = 0; j < 18; j++) { var midL = (lo + hi) / 2; if (contrast(at(midL)) >= target) lo = midL; else hi = midL; }
+    return at(lo).map(function (v) { v = v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055; return Math.round(v * 255); }).join(",");
+  }
+
   function boot() {
     body = document.body;
     ROOT = body.getAttribute("data-root") || ".";
+    if (!body.getAttribute("data-phase")) {
+      var baseRgb = getComputedStyle(body).getPropertyValue("--phase-rgb").trim() || "233,187,82";
+      body.style.setProperty("--phase-ink-rgb", inkRgb(baseRgb)); body.style.setProperty("--phase-vivid-rgb", inkRgb(baseRgb, 3.1));
+    }
     var pid = body.getAttribute("data-phase");
     if (pid != null && pid !== "") {
       PHASE_ID = parseInt(pid, 10);
       PHASE = PHASES[PHASE_ID];
       body.style.setProperty("--phase-rgb", PHASE.rgb);
       body.style.setProperty("--phase", "rgb(" + PHASE.rgb + ")");
+      body.style.setProperty("--phase-ink-rgb", inkRgb(PHASE.rgb));
+      body.style.setProperty("--phase-vivid-rgb", inkRgb(PHASE.rgb, 3.1));     // large type and decoration only (3:1 rule)
     }
     buildHeader();
     var asof = body.getAttribute("data-asof"), meta = $(".phase-meta");
@@ -791,7 +827,7 @@
   }
 
   window.OG = {
-    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, GUIDES: GUIDES, guideOf: guideOf, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); }, openBackup: openBackup,
+    PHASES: PHASES, ORDER: ORDER, BOOKS: BOOKS, GUIDES: GUIDES, guideOf: guideOf, store: store, phaseLabel: phaseLabel, phaseName: phaseName, openSearch: function () { openSearch(); }, openBackup: openBackup, inkRgb: inkRgb,
     keys: { progress: K_PROGRESS, totals: K_TOTALS, last: K_LAST, quiz: K_QUIZ, reading: K_READING },
     applyReading: applyReading, ROOT: function () { return ROOT; }, PHASE: function () { return PHASE; },
     phasePercent: phasePercent, phaseHref: function (p) { return "phases/" + p.file; },
@@ -801,6 +837,9 @@
     onReady: function (fn) { if (window.__ogReady) fn(); else window.addEventListener("og:ready", fn); }
   };
   window.addEventListener("og:ready", function () { window.__ogReady = true; });
+
+  // Web fonts load after first paint: repaint canvases once they are ready so labels use the final faces.
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { window.dispatchEvent(new CustomEvent("og:fonts")); });
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

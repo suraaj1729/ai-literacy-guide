@@ -147,7 +147,13 @@
     ctx.restore();
   };
   MK.text = function (ctx, txt, x, y, color, pal, align, weight, size, base) {
-    ctx.font = (weight || 600) + " " + (size || 12.5) + "px " + pal.mono; ctx.fillStyle = color; ctx.textAlign = align || "left"; ctx.textBaseline = base || "middle"; ctx.fillText(txt, x, y);
+    size = size || 12.5; align = align || "left";
+    ctx.font = (weight || 600) + " " + size + "px " + pal.mono;
+    // Shrink a label that would run off the canvas (long hints on narrow labs, wider fonts on some systems).
+    var W = ctx.canvas.width / (ctx.getTransform ? ctx.getTransform().a || 1 : 1), m = ctx.measureText(txt).width;
+    var room = align === "center" ? 2 * Math.min(x, W - x) - 8 : align === "right" || align === "end" ? x - 4 : W - x - 4;
+    if (m > room && room > 40) ctx.font = (weight || 600) + " " + Math.max(8, size * room / m).toFixed(2) + "px " + pal.mono;
+    ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = base || "middle"; ctx.fillText(txt, x, y);
   };
   MK.line = function (ctx, x1, y1, x2, y2, color, width, dash) {
     ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = width || 1.5; ctx.setLineDash(dash || []); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);

@@ -57,8 +57,9 @@ cheatsheet.html     decisions, metrics, formulas, defaults
 review.html         spaced-repetition review of all flashcards
 tools/              index builder and link checker
 phases/             one page per phase, elective and guide chapter
-assets/css/         theme
-assets/js/          shared runtime and interactive demos
+assets/css/         theme.css (components) and folio.css (the typographic design layer)
+assets/js/          shared runtime, interactive demos, and fields.js (the chapter-header backgrounds)
+assets/fonts/       Fraunces, Inter and JetBrains Mono (SIL Open Font License 1.1; licences alongside)
 assets/vendor/      KaTeX (bundled for offline use)
 ```
 
