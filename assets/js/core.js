@@ -96,7 +96,17 @@
     { id: 40, label: "SA4", guide: "sai", chapter: 4, file: "guide-sai-04-memory-agents.html", title: "Memory, Workflows and Agents", short: "Memory & agents", rgb: "109,179,63", icon: "🧠", ready: true, sections: 4,
       blurb: "Chat memory, its window and database table, long-term memory and summaries; the five workflow patterns with measured costs; agents with sub-agents, step budgets and approvals." },
     { id: 41, label: "SA5", guide: "sai", chapter: 5, file: "guide-sai-05-production.html", title: "Spring AI in Production", short: "Production", rgb: "109,179,63", icon: "🏭", ready: true, sections: 4,
-      blurb: "Spring AI's metrics and traces, retries, timeouts and fallbacks, prompt caching and cost, testing without the API, evaluators, and a security checklist." }
+      blurb: "Spring AI's metrics and traces, retries, timeouts and fallbacks, prompt caching and cost, testing without the API, evaluators, and a security checklist." },
+    { id: 42, label: "OB1", guide: "obs", chapter: 1, file: "guide-obs-01-slos.html", title: "Signals, SLOs and Alerting", short: "SLOs & alerts", rgb: "236,72,153", icon: "🎯", ready: true, sections: 4,
+      blurb: "Metrics, logs, traces and profiles; RED, USE and the golden signals; SLIs measured from a real service, SLOs, error budgets, and the maths of multi-window burn-rate alerts." },
+    { id: 43, label: "OB2", guide: "obs", chapter: 2, file: "guide-obs-02-prometheus.html", title: "Metrics and Prometheus", short: "Prometheus", rgb: "236,72,153", icon: "📈", ready: true, sections: 4,
+      blurb: "The Prometheus data model and meter types, scraping and the exposition format, PromQL in depth with a working query engine, histograms and their errors, rules, cardinality, and Micrometer." },
+    { id: 44, label: "OB3", guide: "obs", chapter: 3, file: "guide-obs-03-tracing.html", title: "Distributed Tracing with OpenTelemetry", short: "Tracing", rgb: "236,72,153", icon: "🧵", ready: false, sections: 4,
+      blurb: "Spans, context propagation across HTTP and Kafka, sampling, and the OpenTelemetry Java agent and SDK." },
+    { id: 45, label: "OB4", guide: "obs", chapter: 4, file: "guide-obs-04-logs-collector.html", title: "Logs, Correlation and the Collector", short: "Logs & Collector", rgb: "236,72,153", icon: "🪵", ready: false, sections: 4,
+      blurb: "Structured logs, trace and log correlation, exemplars, and the OpenTelemetry Collector's pipelines." },
+    { id: 46, label: "OB5", guide: "obs", chapter: 5, file: "guide-obs-05-llm.html", title: "Observing LLM Applications", short: "LLM apps", rgb: "236,72,153", icon: "🤖", ready: false, sections: 4,
+      blurb: "GenAI semantic conventions, tokens, cost and latency per call, tracing agents and tools, and quality signals." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -106,7 +116,9 @@
     { key: "k8s", name: "Kubernetes", icon: "☸️", rgb: "167,139,250", chapters: [32, 33, 34, 35, 36],
       line: "How Kubernetes really runs your services: the control loop, resources and the JVM, networking, safe rollouts, and the platform around it." },
     { key: "sai", name: "Spring AI in Depth", icon: "🍃", rgb: "109,179,63", chapters: [37, 38, 39, 40, 41],
-      line: "Building LLM applications the Spring way: ChatClient and Claude, advisors, tools and MCP, RAG, memory and agents, and running them in production." }
+      line: "Building LLM applications the Spring way: ChatClient and Claude, advisors, tools and MCP, RAG, memory and agents, and running them in production." },
+    { key: "obs", name: "Observability", icon: "📈", rgb: "236,72,153", chapters: [42, 43, 44, 45, 46],
+      line: "Seeing what your services and LLM applications do: SLOs and burn-rate alerts, Prometheus and PromQL, OpenTelemetry tracing, logs and the Collector." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

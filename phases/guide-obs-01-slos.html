@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Observability 1 · Signals, SLOs and Alerting — The One Guide</title>
+<meta name="description" content="What to measure and when to wake someone up: metrics, logs, traces and profiles; the RED and USE methods and the golden signals; cardinality; availability and latency SLIs measured from a real Spring Boot service; SLOs and error budgets; burn rates; and the maths of multi-window, multi-burn-rate alerts, with a simulator that compares alerting rules.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="42" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Observability · Chapter 1 · The One Guide Library</span>
+      <h1>Signals, SLOs and <span class="accent">Alerting</span></h1>
+      <p class="lede">A dashboard with two hundred graphs does not tell you whether users are happy, and an alert that fires every night teaches people to ignore it. This chapter is about the few numbers that matter and the rules that decide when a person must act: which signals to collect, how to turn a service's own metrics into service-level indicators, how much failure an objective allows, and how to alert on the <em>rate</em> at which that allowance is being spent. The SLI figures come from a real Spring Boot service; the alerting rules are compared on a simulated week of traffic.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~4 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>SD1, K5, Phase 13</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="110" cy="110" r="56" fill="none" stroke="rgba(var(--phase-rgb),.25)" stroke-width="1"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">OB1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Say what metrics, logs, traces and profiles are each good for, and use the RED and USE methods to choose what a service and a resource should report</li>
+      <li>Explain cardinality and why one badly chosen label can multiply a service's time series by a thousand</li>
+      <li>Define availability and latency SLIs precisely, and compute them from the metrics Spring Boot already records</li>
+      <li>Choose an SLO and a window, compute the error budget, and write an error-budget policy</li>
+      <li>Derive burn-rate thresholds, explain why multi-window, multi-burn-rate alerts beat simple thresholds, and write them as Prometheus rules</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this chapter verifies its code</span>The service measured in OB1.2 is a real Spring Boot 4.2.1 application with Micrometer 1.18.1 and its Prometheus registry, running in-process on an embedded Tomcat; the scrape lines and SLI values are its real output. No Prometheus server, Alertmanager or Grafana was run: their configuration is shown as configuration and labelled. The burn-rate simulator in OB1.4 evaluates the alert rules every minute over a simulated week of traffic, and its numbers were checked against the hand calculations in the text. The recommended thresholds are those of Google's <em>Site Reliability Workbook</em>, chapter 5.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="signals">
+  <div class="section-head">
+    <span class="section-num">OB1.1</span>
+    <div><h2>Signals: What to Measure</h2><p>Metrics, logs, traces and profiles; RED, USE and the golden signals; cardinality.</p></div>
+  </div>
+
+  <p class="lead-p">Monitoring tells you <em>that</em> something is wrong; observability is the ability to find out <em>why</em> without shipping new code to ask the question. Both rest on telemetry: data a running system emits about itself. There are four kinds, and they differ in cost, in detail and in the questions they can answer. A good setup uses all four and links them, so that an alert on a metric leads to the traces of slow requests, which lead to their log lines, which lead to the code.</p>
+
+  <h3 id="four-signals">The four signals</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Signal</th><th>What it is</th><th>Cost grows with</th><th>Answers</th><th>In Java</th></tr></thead>
+    <tbody>
+      <tr><td><b>Metrics</b></td><td>Numbers aggregated over time: counters, gauges, histograms, each identified by a name and labels</td><td>Number of distinct label combinations (series), not traffic</td><td>Is it broken? How much, since when, where?</td><td>Micrometer, Prometheus client (OB2)</td></tr>
+      <tr><td><b>Logs</b></td><td>Timestamped records of discrete events, ideally structured (JSON) with fields</td><td>Traffic: every event is stored</td><td>What exactly happened to this request or user?</td><td>SLF4J + Logback/Log4j2 (OB4)</td></tr>
+      <tr><td><b>Traces</b></td><td>The path of one request through services: a tree of timed spans with attributes</td><td>Traffic × spans, usually sampled</td><td>Where did the time go? Which service failed?</td><td>OpenTelemetry, Micrometer Tracing (OB3)</td></tr>
+      <tr><td><b>Profiles</b></td><td>Where CPU time and memory allocation go, by stack trace, sampled continuously</td><td>Sampling rate × hosts</td><td>Which code is burning the CPU?</td><td>JDK Flight Recorder, async-profiler</td></tr>
+    </tbody>
+  </table></div>
+  <p>Metrics are the cheapest per request because they are aggregated at the source: a counter of a million requests is one number. That is why alerts are built on metrics. The price is that aggregation throws away detail. A metric can tell you that 2% of checkouts failed in the last five minutes, but not which ones; a log line or a trace can. OpenTelemetry (OB3) treats traces, metrics and logs as its main signals and is adding profiles as a fourth.</p>
+
+  <h3 id="red-use">RED, USE and the four golden signals</h3>
+  <p>Three short checklists tell you what to measure, and they agree more than they differ.</p>
+  <div class="defn"><span class="defn-term">RED method (for request-driven services)</span><p>For every service, and usually every endpoint: <strong>Rate</strong> (requests per second), <strong>Errors</strong> (failed requests per second, or the failed share) and <strong>Duration</strong> (the distribution of response times, as a histogram). Popularised by Tom Wilkie, it is the user's view of a service.</p></div>
+  <div class="defn"><span class="defn-term">USE method (for resources)</span><p>For every resource (CPU, memory, disk, network, thread pool, connection pool, queue): <strong>Utilisation</strong> (share of time or capacity busy), <strong>Saturation</strong> (work waiting: queue length, threads blocked) and <strong>Errors</strong>. Introduced by Brendan Gregg, it is the machine's view, used to find the cause after RED has shown the symptom.</p></div>
+  <div class="defn"><span class="defn-term">The four golden signals</span><p>From Google's <em>Site Reliability Engineering</em> book (chapter 6): <strong>latency</strong> (distinguishing successful from failed requests), <strong>traffic</strong>, <strong>errors</strong> and <strong>saturation</strong> (how full the most constrained resource is). RED plus saturation.</p></div>
+  <p>Spring Boot gives you most of RED and USE without code. With <code>spring-boot-starter-actuator</code> and <code>micrometer-registry-prometheus</code> on the classpath, the scrape endpoint of OB2's test service contained, among 315 lines: <code>http_server_requests_seconds</code> (RED for every endpoint, tagged with method, uri, status, outcome and exception), JVM memory, garbage collection and threads (60 lines), Tomcat sessions and threads, executor pools, Logback events by level, and process CPU and uptime. What Spring cannot know is your business: orders placed, payments declined, messages left in a queue. Those you add yourself, and they are often the best signals of all (OB2.4).</p>
+
+  <div class="worked"><div class="w-head">A RED dashboard for the shop</div><div class="w-body">
+    <p>The shop service of OB2 has two endpoints, <code>GET /orders/{id}</code> and <code>POST /checkout</code>, and a checkout queue. One row of panels per endpoint, plus one for the queue:</p>
+    <ol class="w-steps">
+      <li><strong>Rate:</strong> requests per second by endpoint, from the counter <code>http_server_requests_seconds_count</code>: <code>sum by (uri) (rate(http_server_requests_seconds_count[5m]))</code>.</li>
+      <li><strong>Errors:</strong> the share of 5xx responses, by endpoint: the rate of the count with <code>status=~"5.."</code> divided by the rate of all.</li>
+      <li><strong>Duration:</strong> p50 and p99 by endpoint from the histogram buckets with <code>histogram_quantile</code>, and the share of requests under the latency threshold.</li>
+      <li><strong>Saturation (USE):</strong> the gauge <code>checkout_queue_size</code>, Tomcat busy threads against the maximum, and heap used after GC.</li>
+    </ol>
+    <p>The PromQL is explained in OB2.3, where you can run each of these queries on real data. Notice what is <em>not</em> on the dashboard: CPU per pod, disk I/O, GC pauses. They go on a second, "why" dashboard that you open after the first one shows a symptom.</p>
+  </div></div>
+
+  <h3 id="symptoms">Alert on symptoms, investigate causes</h3>
+  <p>A <strong>symptom</strong> is something users feel: errors, slowness, missing data. A <strong>cause</strong> is something that might produce a symptom: high CPU, a full disk, a dead replica. Page people on symptoms. A replica dying at 3 a.m. in a cluster of six, while users see nothing, is a ticket for the morning; a checkout error rate of 20% is a page even if every host looks healthy (a bad deploy, an expired certificate, a broken dependency). Causes are still worth collecting, because they explain the symptoms, and a few (a disk that will be full in four hours) predict symptoms reliably enough to page on.</p>
+
+  <h3 id="cardinality">Cardinality: the cost of a label</h3>
+  <p>A metrics backend stores one <strong>time series</strong> for each distinct combination of a metric name and label values. The number of series is the product of the number of values of each label, and it is what drives memory, storage and query cost. In Prometheus each active series costs memory for as long as it receives samples, whether anyone looks at it or not.</p>
+  <div class="eq"><span class="eq-label">Series of one metric</span>
+    $$\text{series} = \prod_{\text{labels } i} \left|\text{values}_i\right| \;\times\; k$$
+    <dl class="eq-legend"><dt>k</dt><dd>series per label combination: 1 for a counter or gauge; for a histogram, one per bucket (including +Inf) plus <code>_count</code> and <code>_sum</code></dd></dl>
+    <p class="eq-plain">More exactly, only the combinations that actually occur, which for independent labels is close to the product.</p>
+  </div>
+  <p>OB2.4 measures this with Micrometer. A counter tagged with a user id, incremented for 1,000 users, produced 1,000 series. A timer with Micrometer's percentile histogram, tagged with 20 URIs × 2 methods × 3 statuses, produced 8,640 series (120 combinations × 72 lines each); the same timer with three chosen buckets produced 840. The rule that follows: <strong>a metric label must have a small, bounded set of values</strong>. Endpoint templates, status codes, method, region and model name are fine. User ids, order ids, emails, full URLs and exception messages are not: put them in logs and on trace spans, which are built for one record per event.</p>
+
+  <div class="callout java"><span class="callout-title">Spring's URI template is a cardinality guard</span>Spring tags <code>http.server.requests</code> with the <em>template</em> <code>/orders/{id}</code>, not the real path <code>/orders/4812</code>, so a million orders produce one series. A request that matches no handler gets <code>uri="/**"</code> (seen in OB2's scrape for a 404), so scanners probing random paths cannot create series either. If you build your own timers, do the same: tag with the route, never the raw path.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB1.1</span>
+    <ol>
+      <li>For a Kafka consumer service (DS3, DS5), list the RED metrics and the USE metrics you would collect. Which of them is the best single symptom to alert on?</li>
+      <li>A developer proposes a counter <code>payments_total</code> with labels <code>merchant_id</code> (40,000 merchants), <code>currency</code> (30), <code>status</code> (4). How many series could it create? Suggest a better design.</li>
+      <li>Classify each as symptom or cause, and say whether it should page: (a) p99 latency of the search API above 2 s for 15 minutes; (b) a node's disk at 85%; (c) one of six replicas restarting in a loop; (d) no orders at all for 10 minutes on a weekday afternoon.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> RED: records consumed per second, records failed (sent to a dead-letter topic or retried), processing time per record (histogram). USE: consumer lag per partition (saturation), poll loop utilisation, thread pool and connection pool usage, rebalances (errors). The best single symptom is usually <em>consumer lag expressed as time</em> (how old the oldest unprocessed record is), because it measures what downstream users feel: delay.</p>
+      <p><b>2.</b> Up to 40,000 × 30 × 4 = 4.8 million series, far more than one Prometheus should hold for one metric. Keep <code>currency</code> and <code>status</code> (120 series), and if per-merchant numbers are needed, get them from logs or the payments database, or keep a label for the merchant's tier or region (a few values). Per-merchant alerting, if required, belongs in a system built for it, not in metric labels.</p>
+      <p><b>3.</b> (a) Symptom; page if it breaks the latency SLO fast enough (OB1.4). (b) Cause; a ticket, unless the growth rate predicts full within hours. (c) Cause; a ticket, since five replicas still serve, but watch the symptoms. (d) Symptom, and an important one: zero traffic can mean a broken front end or DNS, which error-rate alerts cannot see (0 errors / 0 requests). Page.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Signals">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why are alerts usually built on metrics rather than logs?</div>
+      <div class="q-opts"><button class="q-opt">Logs cannot contain numbers</button><button class="q-opt">Metrics are more accurate</button><button class="q-opt">Metrics are aggregated at the source, so they are cheap to store and fast to query over long windows</button><button class="q-opt">Prometheus cannot read logs</button></div>
+      <div class="q-explain"><b>Aggregation.</b> A counter of a million requests is one number per scrape; the logs of those requests are a million records.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which is the USE method's "saturation" for a thread pool?</div>
+      <div class="q-opts"><button class="q-opt">The share of threads busy</button><button class="q-opt">The number of tasks waiting in its queue</button><button class="q-opt">The number of tasks that failed</button><button class="q-opt">The pool's maximum size</button></div>
+      <div class="q-explain"><b>Work waiting.</b> Busy share is utilisation; failures are errors.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which label is safe on a request counter?</div>
+      <div class="q-opts"><button class="q-opt">The full request URL</button><button class="q-opt">The session id</button><button class="q-opt">The exception message</button><button class="q-opt">The HTTP status code</button></div>
+      <div class="q-explain"><b>The status code</b> has a few dozen possible values. The others are unbounded.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="slis">
+  <div class="section-head">
+    <span class="section-num">OB1.2</span>
+    <div><h2>SLIs from Real Metrics</h2><p>Good events over valid events, measured from what Spring Boot already records.</p></div>
+  </div>
+
+  <p class="lead-p">SD1 defined a service-level indicator as the share of good events among all events. To use one, you need two more decisions: exactly which events count, and where they are measured. The <em>Site Reliability Workbook</em> separates the <strong>SLI specification</strong> (what users care about, in words) from the <strong>SLI implementation</strong> (which metric, measured where, with which filters). One specification can have several implementations of different quality.</p>
+
+  <div class="eq"><span class="eq-label">Request-based SLI</span>
+    $$\text{SLI} = \frac{\text{good events}}{\text{valid events}}$$
+    <dl class="eq-legend">
+      <dt>valid events</dt><dd>the events the objective is about: for example, all checkout requests except those rejected as malformed (4xx)</dd>
+      <dt>good events</dt><dd>valid events that met the bar: no server error, and (for latency) a response within the threshold</dd>
+    </dl>
+    <p class="eq-plain">A latency SLI should count failed requests as <em>not good</em>, even when they failed fast; otherwise a service that fails instantly would look fast.</p>
+  </div>
+
+  <h3 id="where">Where to measure</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Measured at</th><th>Sees</th><th>Misses</th></tr></thead>
+    <tbody>
+      <tr><td>The service itself (Micrometer)</td><td>Every request that reached the application, with full detail</td><td>Requests that never arrived (DNS, load balancer, crashed pods); time spent queued before Tomcat accepted the connection</td></tr>
+      <tr><td>Load balancer or ingress</td><td>All requests that reached your edge, including 502/503 from dead backends</td><td>Failures before the edge; detail inside the service</td></tr>
+      <tr><td>Client (browser, mobile app)</td><td>What users really experienced, including the network</td><td>Data is late, sampled and noisy; you depend on clients reporting</td></tr>
+      <tr><td>Synthetic probes</td><td>Whether a scripted journey works, even with no real traffic</td><td>Real users' variety; a probe checks a few paths only</td></tr>
+    </tbody>
+  </table></div>
+  <p>Server-side metrics are the usual start because they are already there. Know what they miss: if every pod crashes, the service records <em>nothing</em>, and a ratio of zero errors to zero requests looks fine. Pair a server-side SLI with an ingress-level one, or alert separately on traffic dropping to zero (Exercise OB1.1, part 3d).</p>
+
+  <h3 id="measured">Measuring two SLIs on a real service</h3>
+  <p>The test service has an endpoint <code>GET /quote?ms=&amp;fail=</code> that sleeps for the given time and then answers or throws. The program sent it 400 requests from 40 threads: 1% were told to fail, 6% to take 350 to 650 ms, the rest 5 to 155 ms. The SLO threshold for latency is 300 ms. The only change to the application was one property, which adds a histogram bucket at exactly 300 ms to Spring's own request timer:</p>
+  <pre data-lang="properties" data-title="application.properties"><code>management.endpoints.web.exposure.include=prometheus
+# add a histogram bucket at the SLO threshold to http.server.requests
+management.metrics.distribution.slo.http.server.requests=300ms</code></pre>
+  <pre data-lang="java" data-title="Ob1Sli.java (excerpt)"><code>for (int i = 0; i &lt; 400; i++) {
+    long ms = rnd.nextDouble() &lt; 0.06 ? 350 + rnd.nextInt(300) : 5 + rnd.nextInt(150);
+    boolean fail = rnd.nextDouble() &lt; 0.01;
+    paths.add("/quote?ms=" + ms + "&amp;fail=" + fail);
+}
+// ... send them from 40 threads, then read /actuator/prometheus
+double total = 0, ok = 0, fast = 0;
+for (String l : body.split("\n")) {
+    if (!l.contains("uri=\"/quote\"")) continue;
+    double v = Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1));
+    boolean success = !l.contains("status=\"5");
+    if (l.startsWith("http_server_requests_seconds_count")) { total += v; if (success) ok += v; }
+    if (l.startsWith("http_server_requests_seconds_bucket") &amp;&amp; l.contains("le=\"0.3\"") &amp;&amp; success) fast += v;
+}</code></pre>
+  <pre data-lang="text" data-title="Output (scrape lines shortened to the labels that matter)"><code>requests sent: 400, status codes: {200=394, 500=6} (planned: 6 failures, 31 successful but slower than 300 ms)
+http_server_requests_seconds_bucket{…,outcome="SERVER_ERROR",status="500",uri="/quote",le="0.3"} 3
+http_server_requests_seconds_bucket{…,outcome="SERVER_ERROR",status="500",uri="/quote",le="+Inf"} 6
+http_server_requests_seconds_count{…,outcome="SERVER_ERROR",status="500",uri="/quote"} 6
+http_server_requests_seconds_bucket{…,outcome="SUCCESS",status="200",uri="/quote",le="0.3"} 329
+http_server_requests_seconds_bucket{…,outcome="SUCCESS",status="200",uri="/quote",le="+Inf"} 394
+http_server_requests_seconds_count{…,outcome="SUCCESS",status="200",uri="/quote"} 394
+http_server_requests_seconds_sum{…,outcome="SUCCESS",status="200",uri="/quote"} 69.4153367
+
+availability SLI = successful / all = 394 / 400 = 0.9850
+latency SLI = successful and within 300 ms / all = 329 / 400 = 0.8225</code></pre>
+  <p>Read the lines as a histogram: of the 394 successful requests, 329 finished within 0.3 s (the <code>le="0.3"</code> bucket, "less than or equal") and all 394 within +Inf. Availability is exact: 394 of 400. But the latency SLI is lower than planned. Only 31 successful requests were told to sleep more than 300 ms, so about 363 should have been fast, not 329. Where did 34 slow requests come from?</p>
+  <p>From the JVM itself. These were the first 400 requests the process ever served: classes were being loaded, the JIT compiler had not compiled the hot paths, Tomcat was growing its thread pool from 10 towards 40 threads. To test that explanation, the program was run again with a warm-up of 2,000 requests to a <em>different</em> endpoint first (so they do not count for <code>/quote</code>):</p>
+  <pre data-lang="text" data-title="Output with warm-up"><code>warm-up: 2,000 requests to /orders/1 first
+requests sent: 400, status codes: {200=394, 500=6} (planned: 6 failures, 31 successful but slower than 300 ms)
+http_server_requests_seconds_bucket{…,status="200",uri="/quote",le="0.3"} 363
+availability SLI = successful / all = 394 / 400 = 0.9850
+latency SLI = successful and within 300 ms / all = 363 / 400 = 0.9075</code></pre>
+  <p>Exactly the planned 363. The lesson is practical: <strong>a JVM service's latency SLI is worst right after a deploy</strong>. With many pods restarting in a rolling update, cold-start latency can spend real error budget every release. Remedies are a warm-up step before the readiness probe passes (K4), slower rollouts, class data sharing or ahead-of-time compilation to shorten the warm-up, and watching the latency SLI during deploys specifically.</p>
+
+  <div class="callout key"><span class="callout-title">Put a bucket exactly at the threshold</span>With a bucket boundary at 300 ms, "requests within 300 ms" is a plain count, exact, not an estimate. Without one, you would have to estimate it from neighbouring buckets by interpolation, with errors that OB2.3 shows can reach tens of percent. Choose SLO thresholds and histogram buckets together.</div>
+
+  <h3 id="sli-promql">The same SLIs in PromQL</h3>
+  <p>In production you would not parse the scrape yourself; Prometheus stores the counters, and the SLI over a window is a ratio of increases. Over 30 days (configuration only, explained in OB2.3):</p>
+  <pre data-lang="promql" data-title="Availability and latency SLIs over 30 days (not run here)"><code># availability: share of requests that were not server errors
+sum(increase(http_server_requests_seconds_count{uri="/quote", status!~"5.."}[30d]))
+  /
+sum(increase(http_server_requests_seconds_count{uri="/quote"}[30d]))
+
+# latency: share of all requests that succeeded within 300 ms
+sum(increase(http_server_requests_seconds_bucket{uri="/quote", status!~"5..", le="0.3"}[30d]))
+  /
+sum(increase(http_server_requests_seconds_count{uri="/quote"}[30d]))</code></pre>
+  <p>Should 4xx responses count? A 404 for an order that does not exist, or a 400 for a malformed request, is usually the client's fault and is excluded from <em>valid</em> events: filter them out of both numerator and denominator. A 429 (rate limited) is a judgement call: if your limits are too tight, users feel it, so many teams count 429 as bad.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB1.2</span>
+    <ol>
+      <li>From the first output, compute the latency SLI if failed requests were (wrongly) left out of the denominator. Why is that definition dangerous?</li>
+      <li>The <code>sum</code> of the successful <code>/quote</code> requests is 69.415 s. What is their mean latency, and why can it not tell you the latency SLI?</li>
+      <li>Write the SLI specification and implementation for "users can search the catalogue quickly", choosing a threshold and a place of measurement, and listing what your implementation misses.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 329 / 394 = 0.835. A service whose failures happen instantly would then improve its latency SLI by failing more, and an outage that fails every request in 1 ms would show perfect latency. Failures must count as not good in every SLI.</p>
+      <p><b>2.</b> 69.415 / 394 = 0.176 s. A mean of 176 ms is compatible both with all requests under 300 ms and with 20% of them far above it; the share under a threshold needs the distribution, which only the bucket gives.</p>
+      <p><b>3.</b> Specification: "the share of catalogue searches that return results within 500 ms". Implementation: at the ingress, <code>GET /search</code> requests with status not 5xx and a response time ≤ 500 ms (histogram bucket at 0.5 s), divided by all <code>GET /search</code> except 4xx, over 28 days. It misses network time to the user and rendering in the browser (client telemetry would add those), and searches that never reached the ingress.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · SLIs">
+    <div class="q" data-answer="0">
+      <div class="q-text">Every pod of a service crashes. What does a server-side availability SLI computed from Micrometer counters show?</div>
+      <div class="q-opts"><button class="q-opt">Nothing alarming: no requests are recorded, so there are no errors either</button><button class="q-opt">0%, because every request failed</button><button class="q-opt">An error, because the metric disappears</button><button class="q-opt">The last value before the crash, forever</button></div>
+      <div class="q-explain"><b>Nothing alarming.</b> Dead pods record nothing. Measure at the edge too, or alert on missing traffic and on scrape failures.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why did the cold run have 34 more slow requests than planned?</div>
+      <div class="q-opts"><button class="q-opt">Prometheus rounded the bucket counts</button><button class="q-opt">The random numbers changed</button><button class="q-opt">The JVM was cold: class loading, JIT compilation and thread-pool growth slowed the first requests</button><button class="q-opt">The 300 ms bucket is inclusive</button></div>
+      <div class="q-explain"><b>A cold JVM.</b> With a warm-up on another endpoint, the count matched the plan exactly.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does the property <code>management.metrics.distribution.slo.http.server.requests=300ms</code> do?</div>
+      <div class="q-opts"><button class="q-opt">Rejects requests slower than 300 ms</button><button class="q-opt">Adds a histogram bucket with <code>le="0.3"</code> to Spring's request timer</button><button class="q-opt">Creates an alert in Prometheus</button><button class="q-opt">Publishes the 0.3 quantile</button></div>
+      <div class="q-explain"><b>A bucket.</b> It only changes what is recorded; the SLO itself lives in your rules.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="slos">
+  <div class="section-head">
+    <span class="section-num">OB1.3</span>
+    <div><h2>SLOs and Error Budgets</h2><p>Choosing a target, counting the allowance, and agreeing what happens when it runs out.</p></div>
+  </div>
+
+  <p class="lead-p">An SLO is an SLI, a target and a window: "99.9% of checkout requests succeed, measured over a rolling 30 days". SD1 introduced the error budget, \(1 - \text{SLO}\) of all events, and showed how to spend it. This section adds the parts you need before alerting on it: how to choose the target, which kind of window to use, what the team agrees to do with the budget, and the idea of a <em>burn rate</em>.</p>
+
+  <h3 id="choosing">Choosing the target</h3>
+  <p>Start from what users need and from what the service achieves today, not from a round number. Three checks keep a target honest:</p>
+  <ul>
+    <li><strong>Users:</strong> below which level do they complain, retry or leave? A batch report can live with 99%; a payment API cannot.</li>
+    <li><strong>History:</strong> compute the SLI over the last few months. A target far above the history will be broken at once; far below it, it protects nobody.</li>
+    <li><strong>Dependencies:</strong> a service cannot be more available than the things it calls in series. With three critical dependencies at 99.9% each, the best you can promise is about \(0.999^3 \approx 0.997\), unless you add caches, fallbacks or redundancy.</li>
+  </ul>
+  <p>Every extra nine costs roughly ten times more effort and allows ten times less failure (SD1's table: 43.2 minutes a month at 99.9%, 4.3 at 99.99%). An SLO slightly below what users need, and slightly below what you achieve, leaves room to ship.</p>
+
+  <h3 id="windows">Rolling or calendar windows</h3>
+  <p>A <strong>rolling</strong> window (the last 30 days, recomputed continuously) matches what users feel: a bad day stays in their memory for weeks, not until the first of the month. A <strong>calendar</strong> window (this month) is easier to report and to plan against, but resets the budget on a fixed date, so an outage on the 30th is forgotten on the 1st. Most teams alert on rolling windows and report on calendar ones. Four weeks (28 days) is popular because every window then holds the same number of each weekday.</p>
+
+  <h3 id="policy">The error-budget policy</h3>
+  <p>An error budget is only useful if everyone has agreed in advance what happens when it runs low. A written policy, signed by the product owner and the engineering lead, typically says:</p>
+  <ul>
+    <li>While budget remains, the team releases at its normal pace and may take risks (experiments, migrations).</li>
+    <li>When an incident spends more than, say, 20% of the budget at once, it gets a post-mortem with action items.</li>
+    <li>When the budget is spent, releases stop except for reliability fixes and security patches, until the SLI is back above target over the window.</li>
+    <li>If the budget is spent by a dependency or a cause outside the team's control, the policy says who decides (for example, the dependency's team gets the action items).</li>
+  </ul>
+  <p>The policy is what turns "reliability versus features" from an argument into a number both sides read the same way.</p>
+
+  <h3 id="burn-rate">Burn rate</h3>
+  <p>Alerting needs a way to say how <em>fast</em> the budget is being spent, independent of the SLO and window. That is the burn rate.</p>
+  <div class="eq"><span class="eq-label">Burn rate</span>
+    $$\begin{gathered} b = \frac{\text{error ratio over a window}}{1 - \text{SLO}} \\[6pt] \text{budget spent in window } w = b \cdot \frac{w}{P} \qquad \text{budget lasts } \frac{P}{b} \end{gathered}$$
+    <dl class="eq-legend">
+      <dt>b</dt><dd>the burn rate: 1 means spending the budget exactly at the pace that uses it up at the end of the period</dd>
+      <dt>w, P</dt><dd>the window being looked at (such as 1 hour) and the SLO period (such as 30 days)</dd>
+    </dl>
+    <p class="eq-plain">With a 99.9% SLO, an error ratio of 0.1% is a burn rate of 1, 1.44% is a burn rate of 14.4, and a full outage (100% errors) is a burn rate of 1,000. At 14.4 a 30-day budget is gone in 720 h / 14.4 = 50 hours.</p>
+  </div>
+  <p>Inverting the middle formula gives the threshold for an alert that fires when a chosen fraction \(f\) of the budget has been spent within a window \(w\):</p>
+  <div class="eq"><span class="eq-label">Burn-rate threshold</span>
+    $$\begin{gathered} b^{*} = f \cdot \frac{P}{w} \\[6pt] \text{fire when the error ratio over } w \text{ exceeds } b^{*} \cdot (1 - \text{SLO}) \end{gathered}$$
+    <p class="eq-plain">2% of a 30-day budget in 1 hour: \(b^* = 0.02 \times 720 / 1 = 14.4\). 5% in 6 hours: \(0.05 \times 720 / 6 = 6\). 10% in 3 days: \(0.10 \times 30 / 3 = 1\). These are the three thresholds of the next section.</p>
+  </div>
+
+  <div class="demo"><div class="demo-head"><span>🎯</span><h4>Error Budget Calculator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-budget"></div></div>
+
+  <div class="worked"><div class="w-head">A month of budget accounting</div><div class="w-body">
+    <p>The checkout service has an SLO of 99.9% over a rolling 30 days and serves 200 requests per second. In one month it has two incidents: a 12-minute partial outage in which 40% of requests failed, and a 3-hour period with 0.5% errors after a bad configuration change. The normal error ratio is 0.02%.</p>
+    <ol class="w-steps">
+      <li><strong>Budget:</strong> \(200 \times 86{,}400 \times 30 = 518.4\) million requests; \(0.001 \times 518.4 \times 10^6 = 518{,}400\) bad requests allowed.</li>
+      <li><strong>Background:</strong> \(0.0002 \times 518.4 \times 10^6 \approx 103{,}700\), 20% of the budget, spent by normal operation.</li>
+      <li><strong>Incident 1:</strong> \(12 \times 60 \times 200 = 144{,}000\) requests, 40% failed: 57,600, 11.1% of the budget. Burn rate during it: \(0.4 / 0.001 = 400\).</li>
+      <li><strong>Incident 2:</strong> \(3 \times 3{,}600 \times 200 = 2.16\) million requests at 0.5%: 10,800, 2.1% of the budget. Burn rate 5.</li>
+      <li><strong>Total:</strong> about 33% spent, 67% left. The policy's post-mortem threshold (20% at once) is not reached by either incident, but the background rate deserves a look: it costs a fifth of the budget every month.</li>
+    </ol>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB1.3</span>
+    <ol>
+      <li>A service has an SLO of 99.5% over 28 days. What burn rate does a full outage have, and how long can a full outage last before the whole budget is gone?</li>
+      <li>Your service calls an authentication service (99.95%) and a database (99.99%) in series on every request, and your own code fails 0.02% of requests. What is the best availability SLO you can promise, and what could you change to promise more?</li>
+      <li>With the calculator, find the burn-rate threshold for "10% of a 7-day budget in 1 hour", and say whether it can ever fire with a 99% SLO.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(1 / 0.005 = 200\). The budget is \(0.005 \times 28 \times 24 = 3.36\) hours of full outage, which is also \(P / b = 672\text{ h} / 200\).</p>
+      <p><b>2.</b> \(0.9995 \times 0.9999 \times 0.9998 \approx 0.9992\), so about 99.9% at best, with almost no room. To promise more: cache authentication results (a token check need not call the service every time), use a database replica or a read cache for reads, and fix the 0.02% of your own failures.</p>
+      <p><b>3.</b> \(0.10 \times 168 / 1 = 16.8\). With a 99% SLO that is an error ratio of 16.8%, which is possible, so it can fire. With 99.9% it would be 1.68%. It can never fire only when \(b^* (1 - \text{SLO}) &gt; 1\).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · SLOs and budgets">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does a burn rate of 1 mean?</div>
+      <div class="q-opts"><button class="q-opt">1% of requests are failing</button><button class="q-opt">The budget is being spent at exactly the pace that would use it up at the end of the period</button><button class="q-opt">The budget is gone</button><button class="q-opt">One request per second is failing</button></div>
+      <div class="q-explain"><b>On pace.</b> Below 1 you finish the period with budget left; above 1 you run out early.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">With a 99.9% SLO over 30 days, how long does the budget last at a burn rate of 6?</div>
+      <div class="q-opts"><button class="q-opt">6 hours</button><button class="q-opt">6 days</button><button class="q-opt">1 day</button><button class="q-opt">5 days</button></div>
+      <div class="q-explain"><b>5 days</b>: 30 days / 6.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why do many teams prefer a rolling window for alerting?</div>
+      <div class="q-opts"><button class="q-opt">It matches users' memory: a bad week counts for the next 30 days, not until the month ends</button><button class="q-opt">It is cheaper to compute</button><button class="q-opt">It always gives a higher SLI</button><button class="q-opt">Prometheus cannot compute calendar months</button></div>
+      <div class="q-explain"><b>Users' memory.</b> A calendar window forgets an outage on the 30th two days later.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="alerting">
+  <div class="section-head">
+    <span class="section-num">OB1.4</span>
+    <div><h2>Alerting on Burn Rates</h2><p>Why the obvious alert is wrong, and the multi-window rule that replaced it.</p></div>
+  </div>
+
+  <p class="lead-p">An alert pages a person, so it should fire when, and only when, someone must act now to protect the SLO. The <em>Site Reliability Workbook</em> (chapter 5) judges alerting rules on four properties and walks through six designs, each fixing a flaw of the one before. You can reproduce its argument with the simulator below.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Property</th><th>Meaning</th><th>Bad when</th></tr></thead>
+    <tbody>
+      <tr><td><b>Precision</b></td><td>Share of alerts that were real, significant events</td><td>People are paged for noise and learn to ignore pages</td></tr>
+      <tr><td><b>Recall</b></td><td>Share of significant events that alerted</td><td>Real incidents are found by customers</td></tr>
+      <tr><td><b>Detection time</b></td><td>From the start of the problem to the alert</td><td>Budget burns while nobody knows</td></tr>
+      <tr><td><b>Reset time</b></td><td>From the fix to the alert stopping</td><td>People keep investigating a problem already solved, or miss a second one</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="naive">The obvious alert, and why it fails</h3>
+  <p>"Page when the error ratio over the last 10 minutes is above the SLO's 0.1%" seems natural: if we are below target, act. It has excellent recall and detection time, and terrible precision. A service whose normal error ratio is 0.05% will cross 0.1% over 10 minutes by random variation many times a week, and each crossing spends a negligible amount of budget. In the simulator's quiet week it pages around fifty times. Making the window longer (say 36 hours) fixes precision but makes detection and reset slow; adding a <code>for:</code> duration (fire only if true for an hour) delays the response to a full outage by an hour, which is far too slow.</p>
+
+  <h3 id="burn-alerts">Alert on how fast the budget burns</h3>
+  <p>The fix is to page only when a significant share of the budget is being spent quickly. A rule "burn rate over the last hour above 14.4" fires only when 2% of the month's budget has gone in an hour. A noisy minute cannot do that, and a full outage does it in under a minute (1 hour × 14.4 / 1,000 ≈ 52 seconds of full outage). A slow leak is a different problem: at a burn rate of 3 the budget is gone in 10 days but the 1-hour rule never fires. So the Workbook adds slower rules, raising a ticket rather than a page:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Severity</th><th>Long window</th><th>Short window</th><th>Burn rate</th><th>Budget spent when it fires</th></tr></thead>
+    <tbody>
+      <tr><td>Page</td><td>1 hour</td><td>5 minutes</td><td>14.4</td><td>2%</td></tr>
+      <tr><td>Page</td><td>6 hours</td><td>30 minutes</td><td>6</td><td>5%</td></tr>
+      <tr><td>Ticket</td><td>3 days</td><td>6 hours</td><td>1</td><td>10%</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Thresholds recommended for a 99.9% SLO over 30 days, <em>The Site Reliability Workbook</em>, chapter 5, table 5-8.</p>
+
+  <h3 id="short-window">Why each rule has two windows</h3>
+  <p>A long window alone has a long reset time: after a 20-minute outage the 1-hour burn rate stays above 14.4 for up to an hour after the fix, because the bad minutes are still inside the window. Each rule therefore requires the burn rate to be above the threshold over <em>both</em> its long window and a short one, one twelfth as long. The long window proves that enough budget is burning; the short window proves it is <em>still</em> burning. Once the problem is fixed, the short window's burn rate falls within minutes and the alert resolves.</p>
+
+  <div class="worked"><div class="w-head">Detection and reset times by hand</div><div class="w-body">
+    <p>A bad deploy raises the error ratio from a baseline \(e_0 = 0.05\%\) to \(e = 2\%\) (burn rate 20) for 3 hours. SLO 99.9%.</p>
+    <ol class="w-steps">
+      <li><strong>When does the 1-hour rule fire?</strong> After \(t\) minutes of incident, the 1-hour ratio is \((e\,t + e_0 (60 - t)) / 60\). It exceeds \(14.4 \times 0.1\% = 1.44\%\) when \(t &gt; 60 \times (1.44 - 0.05) / (2 - 0.05) = 42.8\) minutes. The 5-minute window passed 1.44% long before. The simulator, with random noise, pages after 42 minutes.</li>
+      <li><strong>Budget spent by then:</strong> about \(42 \times 1{,}000 \times 2\% = 840\) failed requests at 1,000 requests a minute, out of a monthly budget of 43,200: 1.9%. As designed, about 2%.</li>
+      <li><strong>Does the 6-hour rule fire too?</strong> Its threshold is 0.6%. The 6-hour ratio passes it after \(360 \times (0.6 - 0.05) / (2 - 0.05) = 101.5\) minutes. It does, and keeps the page open once the 1-hour rule is satisfied.</li>
+      <li><strong>When does the page clear after the fix?</strong> The 1-hour rule's 5-minute window drops below 1.44% within 5 minutes. But the 6-hour rule's 30-minute window holds bad minutes for a while: its ratio is \((2\%\,x + 0.05\%\,(30 - x))/30\) with \(x\) bad minutes still inside, and that falls below 0.6% when \(x &lt; 30 \times 0.55 / 1.95 = 8.5\). So the page clears about \(30 - 8.5 = 21.5\) minutes after the fix. The simulator shows 22.</li>
+    </ol>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🚨</span><h4>Burn-Rate Alert Simulator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-burn"></div></div>
+
+  <h3 id="rules">The rules in Prometheus</h3>
+  <p>In Prometheus, burn-rate alerts are written as <strong>recording rules</strong> (queries evaluated regularly and stored as new series, so the alerts are cheap) and <strong>alerting rules</strong> on top of them. The names follow the convention <code>level:metric:operations</code>. Configuration only; it was not run here, and the PromQL is explained in OB2.</p>
+  <pre data-lang="yaml" data-title="slo-checkout.rules.yml (not run here)"><code>groups:
+- name: slo-checkout-recording
+  rules:
+  - record: job:slo_errors_per_request:ratio_rate5m
+    expr: |
+      sum by (job) (rate(http_server_requests_seconds_count{uri="/checkout", status=~"5.."}[5m]))
+        /
+      sum by (job) (rate(http_server_requests_seconds_count{uri="/checkout"}[5m]))
+  # ...the same expression with [30m], [1h], [6h] and [3d], recorded as
+  # job:slo_errors_per_request:ratio_rate30m, _rate1h, _rate6h, _rate3d
+
+- name: slo-checkout-alerts
+  rules:
+  - alert: CheckoutErrorBudgetBurn
+    expr: |
+      (job:slo_errors_per_request:ratio_rate1h{job="shop"} &gt; (14.4 * 0.001)
+        and job:slo_errors_per_request:ratio_rate5m{job="shop"} &gt; (14.4 * 0.001))
+      or
+      (job:slo_errors_per_request:ratio_rate6h{job="shop"} &gt; (6 * 0.001)
+        and job:slo_errors_per_request:ratio_rate30m{job="shop"} &gt; (6 * 0.001))
+    labels:
+      severity: page
+    annotations:
+      summary: "Checkout is spending its error budget fast"
+      runbook_url: "https://runbooks.example.internal/checkout-slo"
+  - alert: CheckoutErrorBudgetSlowBurn
+    expr: |
+      job:slo_errors_per_request:ratio_rate3d{job="shop"} &gt; 0.001
+        and job:slo_errors_per_request:ratio_rate6h{job="shop"} &gt; 0.001
+    labels:
+      severity: ticket</code></pre>
+  <p>Three details matter. There is no <code>for:</code> clause: the short window already does its job, and a <code>for:</code> would only delay detection. The 3-day rate over raw counters is expensive to evaluate; some teams compute it from the shorter recorded ratios (for example, an average of the 6-hour ratio over 3 days), which is cheaper and slightly less exact. And <code>severity</code> is just a label: <strong>Alertmanager</strong> routes on it, sending pages to the on-call pager and tickets to the team's queue:</p>
+  <pre data-lang="yaml" data-title="alertmanager.yml excerpt (not run here)"><code>route:
+  receiver: team-tickets
+  group_by: [alertname, job]
+  routes:
+  - matchers:
+    - severity="page"
+    receiver: oncall-pager
+    group_wait: 30s
+    repeat_interval: 1h</code></pre>
+  <p>Tools such as Sloth and Pyrra generate all of these rules from a short SLO definition, which avoids copy-and-paste mistakes across dozens of services.</p>
+
+  <h3 id="low-traffic">Services with little traffic</h3>
+  <p>At 10 requests an hour, one failure is a 10% error ratio and a burn rate of 100: every single error pages. The Workbook's options: generate synthetic traffic so the ratio is meaningful, combine several small services into one SLO, require a minimum number of failed requests in the alert expression (<code>and sum(increase(...[1h])) &gt; 5</code>), or accept a lower SLO. Pick one consciously; a low-traffic service with the default rules is a source of 3 a.m. pages for single errors.</p>
+
+  <div class="callout warn"><span class="callout-title">Latency SLOs burn too</span>Everything here works for a latency SLO: the "error ratio" becomes the share of requests that were not good (failed, or slower than the threshold), computed from the threshold bucket as in OB1.2. With the cold-JVM effect, a latency burn-rate alert is often the first to fire during a bad rollout.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB1.4</span>
+    <ol>
+      <li>In the simulator, choose the slow burn and each rule in turn. Which rule notices, after how long, and how much budget has gone by then? Check the detection time by hand with the 3-day window.</li>
+      <li>For a 99.99% SLO over 30 days, what error ratio makes the 1-hour page fire? Is a 1-hour long window still sensible at that SLO, and what does a full outage's burn rate become?</li>
+      <li>Why must the long and the short window of a rule use the <em>same</em> threshold, rather than, say, a lower one for the short window?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The static rule pages at once (and also pages for noise all week); the single 1-hour rule never fires; the multi-window rule opens a ticket after about 15 hours. By hand: the 3-day ratio exceeds 0.1% when \(0.3\%\,t + 0.05\%\,(4320 - t) &gt; 0.1\% \times 4320\), so \(t &gt; 4320 \times 0.05 / 0.25 = 864\) minutes, 14.4 hours (the simulator adds noise). About \(864 \times 1{,}000 \times 0.3\% = 2{,}592\) errors, 6% of the budget, have gone by then.</p>
+      <p><b>2.</b> \(14.4 \times 0.01\% = 0.144\%\). A full outage now has a burn rate of 10,000. The whole monthly budget is 4.32 minutes of full outage, so the 2% the page is designed around is about 5 seconds, and the 1-hour ratio passes 0.144% after \(0.00144 \times 3{,}600 \approx 5\) seconds of outage. The window still works, but no human can respond inside such a budget: four-nines services need automatic mitigation (rollbacks, failover), with alerts as a backstop.</p>
+      <p><b>3.</b> The short window's job is only to confirm the problem is still happening. With a lower short-window threshold the rule would keep firing after the fix whenever the residual error ratio sits between the two thresholds, which brings back the long reset time; with a higher one it would delay detection.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Burn-rate alerting">
+    <div class="q" data-answer="2">
+      <div class="q-text">For a 99.9% SLO over 30 days, where does the threshold 14.4 come from?</div>
+      <div class="q-opts"><button class="q-opt">It is 14.4 errors per hour</button><button class="q-opt">1.44% is the typical error ratio of web services</button><button class="q-opt">2% of the budget in 1 hour: 0.02 × 720 h / 1 h</button><button class="q-opt">It is the number of minutes in a day divided by 100</button></div>
+      <div class="q-explain"><b>2% of 720 hours, spent in 1 hour.</b> Any fraction and window give a threshold the same way.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What is the short window of a multi-window rule for?</div>
+      <div class="q-opts"><button class="q-opt">Making the alert stop soon after the problem is fixed</button><button class="q-opt">Detecting problems faster than the long window</button><button class="q-opt">Reducing the cost of the query</button><button class="q-opt">Ignoring weekends</button></div>
+      <div class="q-explain"><b>Reset time.</b> The long window decides whether to fire; the short one confirms the burn is still going on.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A burn rate of 3 continues for days. What should the Workbook's rules do?</div>
+      <div class="q-opts"><button class="q-opt">Page within an hour</button><button class="q-opt">Nothing, it is below 6</button><button class="q-opt">Page after 6 hours</button><button class="q-opt">Open a ticket, through the 3-day rule, within a day</button></div>
+      <div class="q-explain"><b>A ticket.</b> At burn rate 3 the budget lasts 10 days: urgent for the team, not for a night-time page.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Budgets, thresholds and an alerting design.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A 99.95% SLO over 28 days. Compute the burn-rate thresholds for "2% in 1 hour" and "5% in 6 hours", and the error ratios they correspond to.</li>
+      <li><span class="lvl e">warm-up</span>A full outage starts. With a 99.9% SLO and the multi-window rules, after how many seconds does the 1-hour rule fire (ignore the baseline and the evaluation interval)?</li>
+      <li><span class="lvl m">core</span>From the cold-start run: if a rolling deploy of 10 pods restarts one pod every 2 minutes and each new pod serves its first 400 requests with the cold latency SLI of 0.8225 instead of 0.9075, how many extra requests miss the latency threshold per deploy? With 6 deploys a day and 50 million requests a month, what share of a 99% latency budget is that?</li>
+      <li><span class="lvl m">core</span>Design the SLOs and alert rules for the support assistant from SA4: which SLIs (include the model call), which targets, which windows, and who receives each alert.</li>
+      <li><span class="lvl m">core</span>A service handles 30 requests an hour at night and 30,000 by day. Explain what the default rules do at night, and propose two fixes with their trade-offs.</li>
+      <li><span class="lvl h">challenge</span>Show that, for a constant error ratio \(e\) starting from a perfect baseline, the detection time of a rule with long window \(w\) and threshold \(b^*\) is \(w \cdot b^* (1-\text{SLO}) / e\), and the budget spent at detection is exactly the designed fraction \(f\), whatever \(e\) is. What changes with a baseline \(e_0 &gt; 0\)?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(P = 672\) h. \(b^* = 0.02 \times 672 = 13.44\), ratio \(13.44 \times 0.05\% = 0.672\%\). \(b^* = 0.05 \times 672 / 6 = 5.6\), ratio 0.28%.</p>
+      <p><b>2.</b> The 1-hour ratio exceeds 1.44% when the outage has lasted \(0.0144 \times 3{,}600 \approx 52\) seconds; the 5-minute window passed it after about 4 seconds. In practice add the rule evaluation interval (often 30 s to 1 min) and the scrape interval.</p>
+      <p><b>3.</b> Extra misses per pod: \(400 \times (0.9075 - 0.8225) = 34\). Per deploy: 340; per day: 2,040; per 30 days: 61,200. The budget at 99% is \(0.01 \times 5 \times 10^7 = 500{,}000\), so deploys alone spend about 12% of it. Worth a warm-up step.</p>
+      <p><b>4.</b> One reasonable design. SLIs: availability of the chat endpoint (non-5xx, excluding user-cancelled requests); latency of the first token or full answer within 8 s; and a model-dependency SLI (share of model calls that succeed after retries). Targets 99.5% availability and 95% latency over 28 days, since the model API itself has outages and slow periods. Rules: the Workbook's three per SLO; pages go to the on-call engineer of the assistant team, tickets to the team queue; a separate ticket alert on cost per hour (SA5) and on cache-hit share. Model-provider outages spend the budget too: the policy should say that the action is a fallback model (SA5.2), not a release freeze.</p>
+      <p><b>5.</b> At night one error in an hour is a 3.3% ratio, a burn rate of 33: it pages, and the 5-minute window confirms it. Fixes: require at least, say, 10 failed requests in the window (cheap; may hide a real outage of a rarely used feature at night); or send synthetic requests every few seconds so the ratio is meaningful (more accurate; costs traffic and needs care to exclude it from business metrics).</p>
+      <p><b>6.</b> From a perfect baseline the ratio over the long window after \(t\) minutes is \(e\,t / w\); setting it equal to \(b^*(1-\text{SLO})\) gives \(t = w\,b^*(1-\text{SLO})/e\). Errors spent by then: \(e \cdot t \cdot r = w\,b^*(1-\text{SLO})\,r\) with \(r\) the request rate, and dividing by the budget \((1-\text{SLO})\,P\,r\) gives \(b^* w / P = f\). So every incident fast enough to trigger the rule is caught after spending the same share \(f\): fast incidents are caught fast, slow ones slowly. With a baseline, \(t = w\,(b^*(1-\text{SLO}) - e_0)/(e - e_0)\), a little earlier, and the baseline itself has used part of the window's allowance.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">The Site Reliability Workbook, chapter 5: Alerting on SLOs</span><span class="rl-meta">Beyer, Murphy, Rensin, Kawahara &amp; Thorne (eds.) · O'Reilly, 2018 · free at sre.google</span><span class="rl-why">The six designs, the four properties and the thresholds of OB1.4, with more worked numbers.</span></li>
+    <li><span class="rl-title">The Site Reliability Workbook, chapters 2 and 4: Implementing SLOs; Monitoring</span><span class="rl-meta">sre.google/workbook</span><span class="rl-why">SLI specifications and implementations, error-budget policies, and an example policy document.</span></li>
+    <li><span class="rl-title">Site Reliability Engineering, chapter 6: Monitoring Distributed Systems</span><span class="rl-meta">Beyer, Jones, Petoff &amp; Murphy (eds.) · O'Reilly, 2016 · sre.google</span><span class="rl-why">The four golden signals, symptoms versus causes, and what makes a page worth sending.</span></li>
+    <li><span class="rl-title">Brendan Gregg: The USE Method</span><span class="rl-meta">brendangregg.com</span><span class="rl-why">Checklists of utilisation, saturation and errors for every resource of a Linux server.</span></li>
+    <li><span class="rl-title">Alex Hidalgo, Implementing Service Level Objectives</span><span class="rl-meta">O'Reilly, 2020</span><span class="rl-why">A whole book on choosing SLIs and SLOs, and on making error budgets work in an organisation.</span></li>
+    <li><span class="rl-title">Spring Boot Reference: Actuator, Metrics</span><span class="rl-meta">docs.spring.io/spring-boot</span><span class="rl-why">Every <code>management.metrics.distribution.*</code> property and the meters Spring Boot registers.</span></li>
+    <li><span class="rl-title">Prometheus documentation: Recording rules; Alerting rules; Alertmanager configuration</span><span class="rl-meta">prometheus.io/docs</span><span class="rl-why">The exact syntax of the rule files and routes in OB1.4.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Measure what users feel, agree a target, alert on how fast you are failing it.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Four signals">Metrics (aggregated numbers, cheap, for alerts), logs (events), traces (one request's path), profiles (where CPU and memory go).</div>
+    <div class="flash" data-front="RED">Rate, Errors, Duration: per service and endpoint, the user's view.</div>
+    <div class="flash" data-front="USE">Utilisation, Saturation (work waiting), Errors: per resource, the machine's view.</div>
+    <div class="flash" data-front="Golden signals">Latency, traffic, errors, saturation (SRE book, chapter 6).</div>
+    <div class="flash" data-front="Cardinality">Series = product of label value counts (× buckets + 2 for a histogram). Labels must be small and bounded; ids go in logs and spans.</div>
+    <div class="flash" data-front="SLI">Good events / valid events. Failures count as not good in latency SLIs too. Specification (words) versus implementation (metric, place, filters).</div>
+    <div class="flash" data-front="Server-side blind spot">Dead pods record nothing: 0 errors / 0 requests. Measure at the edge too, or alert on missing traffic.</div>
+    <div class="flash" data-front="SLO bucket in Spring Boot">management.metrics.distribution.slo.http.server.requests=300ms adds le="0.3", making "within 300 ms" an exact count.</div>
+    <div class="flash" data-front="Cold JVM">Measured: latency SLI 0.8225 cold vs 0.9075 after warm-up, same requests. Deploys spend latency budget.</div>
+    <div class="flash" data-front="Error-budget policy">Agreed in advance: normal releases while budget remains; post-mortem for big spends; freeze except fixes when it is gone.</div>
+    <div class="flash" data-front="Burn rate">Error ratio / (1 − SLO). Budget spent in w = b·w/P; budget lasts P/b. Full outage at 99.9% = 1,000.</div>
+    <div class="flash" data-front="Threshold formula">b* = f · P / w. 2% in 1 h of 30 days = 14.4; 5% in 6 h = 6; 10% in 3 days = 1.</div>
+    <div class="flash" data-front="Multi-window rule">Fire if burn > b* over the long window AND over a short window (1/12 as long). Long decides, short resets.</div>
+    <div class="flash" data-front="Workbook rules (99.9%, 30 d)">Page: 14.4 over 1 h & 5 min; 6 over 6 h & 30 min. Ticket: 1 over 3 d & 6 h.</div>
+    <div class="flash" data-front="Alert properties">Precision, recall, detection time, reset time. The SLO-threshold alert has great recall and terrible precision.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the simulator, find a scenario where the single 1-hour rule pages for more than 50 minutes after the fix, and explain it.</li>
+      <li>Press "New random noise" several times on the quiet week with the static rule, and note how the number of false pages varies.</li>
+      <li>Write the SLIs, SLOs and error-budget policy for one service you work on, and check which of the SLIs your current metrics can compute.</li>
+      <li>Add <code>management.metrics.distribution.slo.http.server.requests</code> to a Spring Boot service of yours and find the new bucket at <code>/actuator/prometheus</code>.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-obs-01.js"></script>
+</body>
+</html>

@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Observability 2 · Metrics and Prometheus — The One Guide</title>
+<meta name="description" content="Prometheus from the data model up: time series, counters, gauges, histograms and summaries as Micrometer writes them; scraping, the exposition format and OpenMetrics; PromQL in depth, with rate and histogram_quantile worked by hand from real samples and a working query engine to experiment with; recording and alerting rules; cardinality measured; and metrics in Spring Boot with Micrometer.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="43" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Observability · Chapter 2 · The One Guide Library</span>
+      <h1>Metrics and <span class="accent">Prometheus</span></h1>
+      <p class="lede">Prometheus is the metrics system most Kubernetes platforms run, and PromQL is the language every dashboard and alert of OB1 is written in. This chapter takes both apart: what a time series is, what each meter type in your Spring service becomes on the wire, how Prometheus collects it, and exactly how <code>rate</code> and <code>histogram_quantile</code> compute their answers, worked by hand from real samples. Then you run PromQL yourself, on an hour of real scrapes, in a small query engine that follows Prometheus's own source code.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>OB1, K3, K5</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M48 140 L80 120 L104 128 L132 86 L160 96 L176 70" fill="none" stroke="rgba(var(--phase-rgb),.55)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">OB2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain the Prometheus data model, and predict what each Micrometer meter (counter, gauge, timer, distribution summary) looks like in a scrape</li>
+      <li>Choose between histograms and summaries, and between client-side percentiles and <code>histogram_quantile</code></li>
+      <li>Configure scraping, read the exposition format and OpenMetrics, and explain staleness</li>
+      <li>Compute <code>rate</code>, <code>increase</code> and <code>histogram_quantile</code> by hand, including counter resets and extrapolation, and write correct aggregations and vector matches</li>
+      <li>Write recording and alerting rules, measure and control cardinality, and instrument a Spring Boot service with Micrometer</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this chapter verifies its code</span>Every scrape shown here was written by a real Spring Boot 4.2.1 service with Micrometer 1.18.1 and its Prometheus registry (Prometheus Java client 1.10.0), running in-process. The hour of data in the PromQL Playground was produced the same way, with Micrometer's registry driven by a simulated clock and scraped every 30 seconds. No Prometheus server was run. Instead, the playground's query engine follows Prometheus 3's source code for range selection, <code>rate</code>, <code>irate</code> and <code>histogram_quantile</code>, and its results were checked against the hand calculations in this chapter. Server configuration (scrape configs, rules) is shown as configuration and labelled. Prometheus's latest release as of December 2026 is 3.17.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="model">
+  <div class="section-head">
+    <span class="section-num">OB2.1</span>
+    <div><h2>The Data Model and Meter Types</h2><p>Time series, labels, and what each Micrometer meter becomes.</p></div>
+  </div>
+
+  <p class="lead-p">Prometheus stores everything as <strong>time series</strong>: streams of timestamped floating-point values, each identified by a metric name and a set of key-value labels. There are no tables, no rows and no strings in the values. A counter of checkout requests on one instance with status 200 is one series; the same counter with status 500 is another. Everything else, from dashboards to alerts, is arithmetic on these series.</p>
+
+  <div class="defn"><span class="defn-term">Time series, sample, label</span><p>A <strong>series</strong> is identified by its metric name and labels, written <code>http_server_requests_seconds_count{instance="shop-1:8080", status="200", uri="/checkout"}</code>. Internally the name is just another label, <code>__name__</code>. A <strong>sample</strong> is a pair (timestamp in milliseconds, 64-bit float). Names and label names use letters, digits, underscores (and colons, reserved for recording rules); Prometheus 3 also accepts other UTF-8 characters if quoted, but the classic set is the portable choice. Labels whose names start with <code>__</code> are internal.</p></div>
+
+  <h3 id="types">Four metric types</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Type</th><th>Meaning</th><th>Series written</th><th>Query with</th></tr></thead>
+    <tbody>
+      <tr><td><b>Counter</b></td><td>A count that only goes up (resets to 0 on restart)</td><td><code>name_total</code></td><td><code>rate</code>, <code>increase</code>; never the raw value</td></tr>
+      <tr><td><b>Gauge</b></td><td>A value that goes up and down: queue length, memory, temperature</td><td><code>name</code></td><td>The value; <code>avg_over_time</code>, <code>max_over_time</code>; never <code>rate</code></td></tr>
+      <tr><td><b>Histogram</b></td><td>Observations counted into buckets with upper bounds <code>le</code></td><td><code>name_bucket{le=…}</code> per bound plus <code>+Inf</code>, <code>name_sum</code>, <code>name_count</code></td><td><code>histogram_quantile</code> over <code>rate</code> of buckets; ratios of buckets</td></tr>
+      <tr><td><b>Summary</b></td><td>Observations with quantiles computed in the client</td><td><code>name{quantile=…}</code>, <code>name_sum</code>, <code>name_count</code></td><td>The quantile per instance only; <code>rate</code> of sum and count</td></tr>
+    </tbody>
+  </table></div>
+  <p>Newer Prometheus versions and client libraries also support <em>native histograms</em>, which store exponential buckets inside a single series instead of one series per bucket. Micrometer's Prometheus registry writes the classic form shown here by default, and everything in this chapter is about the classic form.</p>
+
+  <h3 id="micrometer">What Micrometer writes</h3>
+  <p>In a Spring service you do not use the Prometheus client directly; you register meters with Micrometer's <code>MeterRegistry</code>, and its Prometheus registry turns them into series. Names are converted from dots to underscores, and units and <code>_total</code> are added. The test program registered one meter of each kind and recorded the same three latencies, 120, 80 and 300 ms, into four timers configured differently:</p>
+  <pre data-lang="java" data-title="Ob2Expo.java (excerpt)"><code>MeterRegistry reg = ctx.getBean(MeterRegistry.class);   // PrometheusMeterRegistry
+Counter.builder("orders.placed").description("Orders placed").tag("channel", "web").register(reg).increment(3);
+AtomicInteger queue = reg.gauge("checkout.queue.size", new AtomicInteger(7));
+Timer plain = Timer.builder("payment.latency").description("Payment provider call").register(reg);
+Timer slo   = Timer.builder("payment.latency.slo")
+                   .serviceLevelObjectives(Duration.ofMillis(100), Duration.ofMillis(250), Duration.ofMillis(500)).register(reg);
+Timer pct   = Timer.builder("payment.latency.pct").publishPercentiles(0.5, 0.99).register(reg);
+Timer hist  = Timer.builder("payment.latency.hist").publishPercentileHistogram().register(reg);
+for (long ms : new long[]{120, 80, 300}) for (Timer t : new Timer[]{plain, hist, pct, slo}) t.record(Duration.ofMillis(ms));
+DistributionSummary.builder("order.amount").baseUnit("euros").register(reg).record(94.90);</code></pre>
+  <pre data-lang="text" data-title="Output — GET /actuator/prometheus (excerpts)"><code># HELP orders_placed_total Orders placed
+# TYPE orders_placed_total counter
+orders_placed_total{channel="web"} 3.0
+# TYPE checkout_queue_size gauge
+checkout_queue_size 7.0
+
+# HELP payment_latency_seconds Payment provider call
+# TYPE payment_latency_seconds summary
+payment_latency_seconds_count 3
+payment_latency_seconds_sum 0.5
+# TYPE payment_latency_seconds_max gauge
+payment_latency_seconds_max 0.3
+
+# TYPE payment_latency_slo_seconds histogram
+payment_latency_slo_seconds_bucket{le="0.1"} 1
+payment_latency_slo_seconds_bucket{le="0.25"} 2
+payment_latency_slo_seconds_bucket{le="0.5"} 3
+payment_latency_slo_seconds_bucket{le="+Inf"} 3
+payment_latency_slo_seconds_count 3
+payment_latency_slo_seconds_sum 0.5
+
+# TYPE payment_latency_pct_seconds summary
+payment_latency_pct_seconds{quantile="0.5"} 0.117440512
+payment_latency_pct_seconds{quantile="0.99"} 0.297795584
+payment_latency_pct_seconds_count 3
+payment_latency_pct_seconds_sum 0.5
+
+payment_latency_hist_seconds_bucket{le="0.001"} 0
+payment_latency_hist_seconds_bucket{le="0.001048576"} 0
+payment_latency_hist_seconds_bucket{le="0.001398101"} 0
+…   (69 bucket lines in all)
+payment_latency_hist_seconds_bucket{le="30.0"} 3
+payment_latency_hist_seconds_bucket{le="+Inf"} 3
+
+# TYPE order_amount_euros summary
+order_amount_euros_count 1
+order_amount_euros_sum 94.9</code></pre>
+  <p>Read it carefully, because each line answers a design question:</p>
+  <ul>
+    <li><strong>A plain timer is a summary without quantiles</strong>: just a count and a sum, enough for the request rate and the mean (0.5 s / 3 = 167 ms), not for percentiles. Micrometer adds <code>_max</code> as a separate gauge: the largest value in a recent time window, which decays; useful on a dashboard, useless for aggregation.</li>
+    <li><strong>Buckets are cumulative.</strong> <code>le="0.25"} 2</code> means two observations were ≤ 250 ms (80 and 120), not two in the range 100–250. The <code>+Inf</code> bucket always equals <code>_count</code>.</li>
+    <li><strong>Client-side percentiles are approximate.</strong> The true median of 80, 120 and 300 ms is 120 ms; Micrometer reports 117.4 ms, because it computes percentiles from its own internal buckets over a sliding time window. They also cannot be combined across instances (OB2.3).</li>
+    <li><strong><code>publishPercentileHistogram</code> writes 69 buckets</strong>, from 1 ms to 30 s at about three per factor of two. Precise, but 69 series per label combination. Spring Boot can narrow the range per meter (below), and OB2.4 shows the cost.</li>
+  </ul>
+
+  <h3 id="hist-vs-summary">Histogram or summary?</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Histogram (buckets)</th><th>Summary (client quantiles)</th></tr></thead>
+    <tbody>
+      <tr><td>Quantile accuracy</td><td>Depends on bucket bounds; interpolated</td><td>Good, within the client's own error, over a sliding window</td></tr>
+      <tr><td>Aggregate across instances</td><td>Yes: sum the buckets, then compute</td><td><b>No</b>: averaging quantiles is meaningless</td></tr>
+      <tr><td>Choose quantile later</td><td>Yes, any quantile at query time</td><td>No, fixed in the code</td></tr>
+      <tr><td>Exact "share under threshold"</td><td>Yes, if a bound sits at the threshold</td><td>No</td></tr>
+      <tr><td>Cost</td><td>One series per bucket per label combination</td><td>One series per quantile per label combination</td></tr>
+    </tbody>
+  </table></div>
+  <p>For services running more than one instance, which is all of them in Kubernetes, the answer is almost always a histogram, with a few buckets chosen around your SLO thresholds, or a percentile histogram with a bounded range.</p>
+
+  <div class="callout java"><span class="callout-title">In Spring Boot, configure distributions with properties</span>Every meter whose name starts with a prefix can be given buckets without code, for example for Spring MVC's <code>http.server.requests</code>. Verified with Spring Boot 4.2.1 (<code>Ob2Props.java</code>): with the properties below, the 200-series of <code>/orders/{id}</code> had 41 bucket lines from <code>le="0.005"</code> to <code>+Inf</code>, its <code># TYPE</code> changed from <code>summary</code> to <code>histogram</code>, and every series, JVM ones included, gained <code>region="eu-west"</code>.
+<pre data-lang="properties" data-title="application.properties"><code>management.metrics.distribution.percentiles-histogram.http.server.requests=true
+management.metrics.distribution.minimum-expected-value.http.server.requests=5ms
+management.metrics.distribution.maximum-expected-value.http.server.requests=2s
+# or: management.metrics.distribution.slo.http.server.requests=100ms,300ms,1s
+management.metrics.tags.region=eu-west</code></pre></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB2.1</span>
+    <ol>
+      <li>From the <code>payment_latency_slo_seconds</code> lines alone, how many observations were in each of the ranges (0, 100 ms], (100, 250], (250, 500], above 500 ms?</li>
+      <li>A teammate records the number of items in the shopping cart as a counter, incrementing and decrementing it. What goes wrong, and which type should it be?</li>
+      <li>Your service runs 12 pods. Product wants "the p99 latency of the checkout endpoint". Which Micrometer configuration do you choose, and which one do you refuse?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Subtract neighbouring cumulative counts: 1, 2 − 1 = 1, 3 − 2 = 1, 3 − 3 = 0. (The values were 80, 120 and 300 ms.)</p>
+      <p><b>2.</b> A counter must only go up; Prometheus treats any decrease as a reset, and <code>rate</code> would add the previous value to the increase, producing nonsense. (Micrometer's <code>Counter</code> does not even allow negative increments.) A cart size is a gauge.</p>
+      <p><b>3.</b> A histogram: <code>serviceLevelObjectives</code> with bounds around the target, or <code>percentiles-histogram</code> with minimum and maximum expected values, then <code>histogram_quantile(0.99, sum by (le) (rate(...[5m])))</code> across all pods. Refuse <code>publishPercentiles(0.99)</code>: it gives 12 per-pod p99s that cannot be combined into the service's p99.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Data model and types">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does <code>payment_latency_slo_seconds_bucket{le="0.25"} 2</code> mean?</div>
+      <div class="q-opts"><button class="q-opt">Two observations between 0.1 and 0.25 s</button><button class="q-opt">Two observations of at most 0.25 s</button><button class="q-opt">The 25th percentile is 2 s</button><button class="q-opt">Two buckets are below 0.25 s</button></div>
+      <div class="q-explain"><b>Cumulative:</b> "less than or equal to" 0.25 s.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which statement about a default Micrometer <code>Timer</code> in the Prometheus registry is true?</div>
+      <div class="q-opts"><button class="q-opt">It writes 69 buckets</button><button class="q-opt">It writes p50, p95 and p99</button><button class="q-opt">It writes a histogram with one bucket</button><button class="q-opt">It writes a count and a sum (a summary without quantiles), plus a _max gauge</button></div>
+      <div class="q-explain"><b>Count, sum, max.</b> Buckets and percentiles must be asked for.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can client-side percentiles from several instances not be combined?</div>
+      <div class="q-opts"><button class="q-opt">A quantile of the whole is not a function of the instances' quantiles; you need the underlying counts</button><button class="q-opt">Prometheus forbids it</button><button class="q-opt">They have different names</button><button class="q-opt">They are strings</button></div>
+      <div class="q-explain"><b>Quantiles do not add up.</b> OB2.3 measures how wrong the average of two p99s is.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="scraping">
+  <div class="section-head">
+    <span class="section-num">OB2.2</span>
+    <div><h2>Scraping and the Exposition Format</h2><p>How samples get into Prometheus, and what happens when they stop.</p></div>
+  </div>
+
+  <p class="lead-p">Prometheus <strong>pulls</strong>: every scrape interval (commonly 15 or 30 seconds) it sends an HTTP GET to each target's metrics endpoint, parses the text, and stores one sample per line, stamped with the scrape time. The application only keeps current values in memory. This design makes targets simple and lets Prometheus know when a target is down, because the scrape itself fails.</p>
+
+  <h3 id="exposition">The exposition format</h3>
+  <p>The scrape above is the Prometheus text format: optional <code># HELP</code> and <code># TYPE</code> lines per family, then one line per series, <code>name{labels} value</code>, optionally followed by a timestamp (Micrometer omits it, so Prometheus uses the scrape time). The endpoint answered with</p>
+  <pre data-lang="text" data-title="Response header (real)"><code>Content-Type: text/plain;version=0.0.4;charset=utf-8</code></pre>
+  <p><strong>OpenMetrics</strong> is the standardised successor, and the same endpoint speaks it when asked. Asked with <code>Accept: application/openmetrics-text; version=1.0.0</code>, it answered:</p>
+  <pre data-lang="text" data-title="Output — the same counter in OpenMetrics"><code>Content-Type: application/openmetrics-text;version=1.0.0;charset=utf-8
+# TYPE orders_placed counter
+# HELP orders_placed Orders placed
+orders_placed_total{channel="web"} 3.0
+…
+# EOF</code></pre>
+  <p>Two differences are visible: in OpenMetrics the family is named without <code>_total</code> (the sample keeps it), and the body must end with <code># EOF</code>, so a truncated scrape is detected. OpenMetrics also allows <em>exemplars</em>, a trace id attached to a bucket sample, which links a slow bucket to an example trace (OB4). Prometheus negotiates the format with the <code>Accept</code> header; you rarely need to care which one is used.</p>
+
+  <h3 id="scrape-config">Telling Prometheus what to scrape</h3>
+  <p>In Kubernetes, targets are found by <strong>service discovery</strong>: Prometheus watches the API server for pods or endpoints and keeps those that match <strong>relabeling</strong> rules. The configuration below scrapes every pod that has the annotation <code>prometheus.io/scrape: "true"</code> (a common convention, not a built-in), on the path from another annotation. Configuration only, not run here. With the Prometheus Operator (K5) you would write a <code>ServiceMonitor</code> or <code>PodMonitor</code> resource instead.</p>
+  <pre data-lang="yaml" data-title="prometheus.yml excerpt (not run here)"><code>global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+scrape_configs:
+- job_name: shop
+  kubernetes_sd_configs:
+  - role: pod
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+    action: keep
+    regex: "true"
+  - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+    target_label: __metrics_path__
+    regex: (.+)
+  - source_labels: [__meta_kubernetes_namespace]
+    target_label: namespace
+  - source_labels: [__meta_kubernetes_pod_name]
+    target_label: pod</code></pre>
+  <p>Every scraped series gets two labels added: <code>job</code> (the <code>job_name</code>) and <code>instance</code> (the target's host and port). For every target Prometheus also writes a few series of its own; the most important is <code>up</code>, 1 if the last scrape succeeded and 0 if not. <code>up == 0</code> is the classic "target is down" alert, and it catches the dead-pod blind spot of OB1.2.</p>
+
+  <div class="callout warn"><span class="callout-title">Expose the endpoint deliberately</span><code>/actuator/prometheus</code> reveals your endpoints, dependency names, versions and traffic. Expose only the endpoints you need (<code>management.endpoints.web.exposure.include=health,prometheus</code>), and consider serving actuator on a separate management port (<code>management.server.port</code>) that only the cluster network can reach (K3's NetworkPolicy example allows exactly the Prometheus pods).</div>
+
+  <h3 id="push">Push, when pull does not fit</h3>
+  <p>A batch job that lives for 20 seconds may finish before it is ever scraped. For those, the job pushes its final metrics to a <strong>Pushgateway</strong>, which Prometheus scrapes; use it only for service-level batch jobs, since the Pushgateway remembers the last value forever and has no notion of the job being down. Systems built on OpenTelemetry push metrics with OTLP instead (OB3–OB4); Prometheus 3 can receive OTLP directly when that receiver is enabled, or an OpenTelemetry Collector can convert.</p>
+
+  <h3 id="staleness">Lookback and staleness</h3>
+  <p>Samples arrive at scrape times, but queries ask about arbitrary times. When you query a series at time \(T\), Prometheus takes the most recent sample at or before \(T\), as long as it is no older than the <strong>lookback delta</strong> of 5 minutes. And when a series disappears from a target's scrape (a label combination is no longer reported, or the target itself goes away), Prometheus writes a <strong>staleness marker</strong>, and the series stops appearing in query results immediately, not 5 minutes later.</p>
+  <p>The playground's data has a real example. After shop-2 restarts at 40:00, its new registry has not yet seen a 500 on <code>/orders/{id}</code>, so that series is missing from the scrape at 40:12. The engine writes a staleness marker; the series vanishes from instant queries and reappears at 41:00, when the first new error is recorded, with the value 3. Try it with the example "Instant vector at a time".</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB2.2</span>
+    <ol>
+      <li>Why is the <code>+Inf</code> bucket always equal to <code>_count</code>, and why must it always be written?</li>
+      <li>A pod is killed and replaced by a new pod with a different name. What happens to its series in Prometheus, and what does a dashboard summing <code>rate(...)</code> across pods show?</li>
+      <li>Write the alert expression for "a target of job shop has been unreachable for 5 minutes", and say why <code>for: 5m</code> is appropriate here although OB1 advised against <code>for</code> in burn-rate alerts.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Every observation is ≤ +∞, so the cumulative count up to +Inf is all observations. <code>histogram_quantile</code> needs it to know the total (it returns NaN without an +Inf bucket), and it is the only bucket that counts observations above the highest finite bound.</p>
+      <p><b>2.</b> The old pod's series get staleness markers when the target disappears and stop being returned; the new pod's series are new series (different <code>pod</code> and <code>instance</code> labels) starting from zero. <code>sum(rate(...))</code> is continuous because each series' rate is computed on its own and then summed; only the requests counted after the old pod's last scrape are lost.</p>
+      <p><b>3.</b> <code>up{job="shop"} == 0</code> with <code>for: 5m</code>. A single failed scrape is common and harmless (a slow GC pause, a rolling restart); requiring five minutes avoids paging for those. Burn-rate alerts already contain their own time averaging, so a <code>for</code> would only add delay there.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Scraping">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which labels does Prometheus add to every scraped series?</div>
+      <div class="q-opts"><button class="q-opt"><code>pod</code> and <code>namespace</code></button><button class="q-opt"><code>__name__</code> and <code>le</code></button><button class="q-opt"><code>job</code> and <code>instance</code></button><button class="q-opt">None</button></div>
+      <div class="q-explain"><b>job and instance.</b> Pod and namespace come from relabeling rules you write.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">How does OpenMetrics detect a truncated scrape?</div>
+      <div class="q-opts"><button class="q-opt">The body must end with <code># EOF</code></button><button class="q-opt">A checksum header</button><button class="q-opt">The <code>+Inf</code> bucket</button><button class="q-opt">It cannot</button></div>
+      <div class="q-explain"><b># EOF</b> is mandatory in OpenMetrics.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A series is missing from a scrape although its target answered. What does a query a minute later return for it?</div>
+      <div class="q-opts"><button class="q-opt">The last value, for 5 minutes</button><button class="q-opt">Nothing: a staleness marker ended the series</button><button class="q-opt">Zero</button><button class="q-opt">NaN</button></div>
+      <div class="q-explain"><b>Nothing.</b> The 5-minute lookback only applies while no newer staleness marker exists.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="promql">
+  <div class="section-head">
+    <span class="section-num">OB2.3</span>
+    <div><h2>PromQL in Depth</h2><p>Selectors, rate worked by hand, aggregation, matching, and histogram_quantile.</p></div>
+  </div>
+
+  <p class="lead-p">PromQL is a functional language over three kinds of values: an <strong>instant vector</strong> (a set of series, one sample each, at one time), a <strong>range vector</strong> (a set of series, each with all its samples in a time range), and a <strong>scalar</strong>. Every query you graph is evaluated as an instant query at each step of the graph. Once you can do one evaluation by hand, you can predict every graph.</p>
+
+  <h3 id="selectors">Selectors</h3>
+  <pre data-lang="promql" data-title="Selectors"><code>http_server_requests_seconds_count                                # every series of this name
+http_server_requests_seconds_count{uri="/checkout", status=~"5.."} # regex match, fully anchored
+http_server_requests_seconds_count{status!="200", instance!~"shop-2.*"}
+http_server_requests_seconds_count{uri="/checkout"}[5m]           # range vector: samples in (T-5m, T]</code></pre>
+  <p>Regular expressions are fully anchored: <code>status=~"5.."</code> matches <code>500</code> but not <code>1500</code>. A selector must match on at least one label in a way that excludes the empty string, so <code>{status=""}</code> alone is rejected. In Prometheus 3, range selectors are <strong>left-open and right-closed</strong>: <code>[5m]</code> at time \(T\) takes samples with \(T - 5\text{m} &lt; t \le T\). With samples every 30 s, that is always exactly 10 samples.</p>
+
+  <h3 id="rate">rate, worked by hand</h3>
+  <p><code>rate(v[r])</code> computes, for each counter series, the per-second increase over the range, with two corrections: counter resets are undone, and the result is <em>extrapolated</em> to cover the whole range, since the first and last samples rarely sit exactly on its edges. Here is the algorithm, following Prometheus's <code>extrapolatedRate</code>:</p>
+  <ol>
+    <li>Take the samples in \((T - r, T]\). With fewer than two, return nothing.</li>
+    <li>Increase \(= v_{\text{last}} - v_{\text{first}}\); for every drop between consecutive samples (a reset), add the value before the drop.</li>
+    <li>Let \(\Delta_s\) = time from the range start to the first sample, \(\Delta_e\) = from the last sample to the range end, \(S\) = time between first and last sample, and \(\bar{d} = S/(n-1)\) the average spacing. If \(\Delta_s\) or \(\Delta_e\) is at least \(1.1\,\bar d\) (samples are missing at that edge), replace it by \(\bar d / 2\).</li>
+    <li>For counters, do not extrapolate below zero: if the counter would reach 0 before the range start at this pace, shorten \(\Delta_s\) to that point (\(S \cdot v_{\text{first}} / \text{increase}\)).</li>
+    <li>Multiply the increase by \((S + \Delta_s + \Delta_e)/S\). That is <code>increase</code>; <code>rate</code> divides it by the range in seconds.</li>
+  </ol>
+
+  <div class="worked"><div class="w-head">rate of checkout successes on shop-1 at 20:00</div><div class="w-body">
+    <p>Query: <code>rate(http_server_requests_seconds_count{uri="/checkout", status="200", instance="shop-1:8080"}[5m])</code> at \(T\) = 20:00 (1,200 s). The range is (900 s, 1,200 s]; shop-1 is scraped at 30, 60, 90 … s, so the samples are those at 930 … 1,200:</p>
+    <pre data-lang="text" data-title="The 10 samples in the range (real data)"><code>t (s):   930   960   990  1020  1050  1080  1110  1140  1170  1200
+value:  3553  3694  3814  3940  4068  4178  4291  4415  4557  4677</code></pre>
+    <ol class="w-steps">
+      <li><strong>Increase:</strong> \(4677 - 3553 = 1124\); no drops, so no resets.</li>
+      <li><strong>Gaps:</strong> \(S = 1200 - 930 = 270\) s, \(\bar d = 270/9 = 30\) s, threshold \(33\) s. \(\Delta_s = 930 - 900 = 30\) s (below 33, kept); \(\Delta_e = 0\).</li>
+      <li><strong>Zero check:</strong> \(270 \times 3553 / 1124 = 853\) s, longer than 30 s, so no change.</li>
+      <li><strong>Extrapolate:</strong> \(1124 \times (270 + 30 + 0)/270 = 1248.9\) requests in 5 minutes, so <code>increase</code> = 1248.9 and <code>rate</code> = \(1248.9 / 300 = 4.163\) per second.</li>
+    </ol>
+    <p>The playground returns 4.163. Notice that <code>increase</code> is not a whole number, although requests are: extrapolation estimates the requests in the 30 s before the first sample.</p>
+  </div></div>
+
+  <div class="worked"><div class="w-head">A counter reset: shop-2 restarts</div><div class="w-body">
+    <p><code>increase(…{uri="/checkout", status="200", instance="shop-2:8080"}[5m])</code> at 41:00 (2,460 s). shop-2 is scraped at 12 s past each half-minute and restarted at 40:00:</p>
+    <pre data-lang="text" data-title="Samples in (2160, 2460] (real data)"><code>t (s):  2172  2202  2232  2262  2292  2322  2352  2382  2412  2442
+value:  8632  8767  8872  8983  9101  9200  9332  9465    52   161</code></pre>
+    <ol class="w-steps">
+      <li><strong>Raw difference:</strong> \(161 - 8632 = -8471\). One drop, 9465 → 52, so add 9465: increase \(= 994\).</li>
+      <li><strong>Gaps:</strong> \(S = 270\), \(\Delta_s = 12\), \(\Delta_e = 18\), both under 33 s.</li>
+      <li><strong>Result:</strong> \(994 \times 300/270 = 1104.4\). The playground gives 1104.4.</li>
+    </ol>
+    <p>The requests the old process served between its last scrape (39:42) and its death were never scraped, so they are lost: the "Requests per second" example shows shop-2's rate dipping by about 6% for five minutes. This is also why you must <strong>rate first, then sum</strong>: <code>sum</code> of raw counters across pods drops at every restart, and no later function can tell that drop from a reset of a single counter.</p>
+  </div></div>
+
+  <p><code>irate</code> uses only the last two samples in the range, so it reacts instantly and is very noisy; use it for zoomed-in graphs of fast-moving counters, never for alerts. <code>delta</code> is the extrapolated difference for gauges (no reset handling). Choose the range as at least four times the scrape interval, so that a missed scrape still leaves enough samples; 5 minutes with 30-second scrapes is a common default.</p>
+
+  <h3 id="aggregation">Aggregation and vector matching</h3>
+  <pre data-lang="promql" data-title="Aggregation"><code>sum by (instance) (rate(http_server_requests_seconds_count[5m]))   # keep only instance
+sum without (status, outcome, error, exception) (rate(...[5m]))    # drop these, keep the rest
+max by (uri) (...)   avg   min   count</code></pre>
+  <p>A binary operator between two instant vectors matches series with <strong>identical labels</strong> (ignoring the metric name), one to one. <code>on(l1, l2)</code> matches only on the listed labels; <code>ignoring(l)</code> on all others. If a label set appears twice on one side, the match is ambiguous and Prometheus refuses it; the "A matching error" example reproduces the message. The usual fix is to aggregate both sides to the same labels first:</p>
+  <pre data-lang="promql" data-title="Error ratio per instance"><code>sum by (instance) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+  /
+sum by (instance) (rate(http_server_requests_seconds_count[5m]))</code></pre>
+  <p>Comparison operators (<code>&gt;</code>, <code>&lt;</code>, <code>==</code> …) between a vector and a number <strong>filter</strong>: series for which the comparison is false are dropped, the rest keep their values. That is exactly what an alert expression is: a query whose result is empty when all is well.</p>
+
+  <div class="demo"><div class="demo-head"><span>📈</span><h4>PromQL Playground</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-promql"></div></div>
+
+  <h3 id="hq">histogram_quantile, worked by hand</h3>
+  <p><code>histogram_quantile(q, v)</code> takes, for each group of series that differ only in <code>le</code>, the cumulative bucket counts, and estimates the q-quantile by assuming observations are spread <strong>evenly inside each bucket</strong>:</p>
+  <ol>
+    <li>Sort the buckets by <code>le</code>. Without a <code>+Inf</code> bucket, the result is NaN. Let \(N\) be the <code>+Inf</code> count and the rank \(= q \cdot N\).</li>
+    <li>Find the first bucket whose cumulative count is ≥ the rank.</li>
+    <li>If it is the <code>+Inf</code> bucket, return the <strong>highest finite bound</strong>: nothing more is known.</li>
+    <li>Otherwise interpolate linearly between the previous bound (0 for the first bucket) and this bound: \(\text{lower} + (\text{upper} - \text{lower}) \cdot \dfrac{\text{rank} - c_{\text{prev}}}{c - c_{\text{prev}}}\).</li>
+  </ol>
+  <div class="worked"><div class="w-head">The three payments again</div><div class="w-body">
+    <p>Buckets from the scrape: ≤0.1: 1, ≤0.25: 2, ≤0.5: 3, +Inf: 3. The values were 80, 120 and 300 ms.</p>
+    <ol class="w-steps">
+      <li><strong>p50:</strong> rank \(0.5 \times 3 = 1.5\). The first bucket with count ≥ 1.5 is ≤0.25 (count 2). Interpolate between 0.1 and 0.25: \(0.1 + 0.15 \times (1.5 - 1)/(2 - 1) = 0.175\) s. True median: 120 ms. Client-side summary: 117.4 ms.</li>
+      <li><strong>p99:</strong> rank 2.97, bucket ≤0.5: \(0.25 + 0.25 \times 0.97 = 0.4925\) s. True value: 300 ms. Client-side: 297.8 ms.</li>
+    </ol>
+    <p>With three observations and three buckets the estimate is crude. The lab below shows the same algorithm on 100,000 real observations with three bucket layouts.</p>
+  </div></div>
+
+  <p>To get the quantile across instances, <strong>sum the bucket rates, keeping <code>le</code></strong>, and only then compute: <code>histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{uri="/checkout"}[5m])))</code>. Add other labels to <code>by</code> to get one quantile per group, but never drop <code>le</code>.</p>
+
+  <div class="demo"><div class="demo-head"><span>📊</span><h4>Histogram Quantile Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-hq"></div></div>
+
+  <p>Three things to take from the lab. First, the Prometheus client's default buckets (5 ms to 10 s, about two or three per decade) misplace p99 by up to 60% on a fast service, because a single bucket spans 100–250 ms. Second, a percentile above the highest finite bucket is reported as that bound: on the coarse layout the long-tail p99.9 shows 1.0 s while the truth is 2.36 s, and on the playground shop-1's p99 sits flat at exactly 2.5 s during the incident. If you see a quantile graph pinned to a round number, suspect the bucket layout. Third, the averaging trap: two instances with p99s of 80 ms and 486 ms average to 283 ms, while the real p99 of all their requests is 414 ms; <code>histogram_quantile</code> of the summed buckets gives 423 ms.</p>
+
+  <div class="callout key"><span class="callout-title">What changed in Prometheus 3</span>If you read older material, note: range selectors became left-open (an old <code>[5m]</code> could include 11 samples at 30 s spacing, now always 10); <code>holt_winters</code> was renamed <code>double_exponential_smoothing</code> and needs the experimental-functions feature flag; in regular expressions <code>.</code> now also matches newlines; <code>le</code> and <code>quantile</code> label values are normalised to floating-point form on ingestion (<code>le="1"</code> becomes <code>le="1.0"</code>, which Micrometer already writes); and UTF-8 names are accepted.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB2.3</span>
+    <ol>
+      <li>Compute by hand <code>increase(...[2m])</code> at 20:00 for the shop-1 series of the first worked example (samples in (1080, 1200]).</li>
+      <li>Explain why <code>rate(sum(http_server_requests_seconds_count)[5m])</code> is wrong, even if subqueries made it legal, and write the correct query.</li>
+      <li>Buckets ≤0.05: 400, ≤0.1: 900, ≤0.25: 990, ≤0.5: 998, +Inf: 1000. Compute p90, p99 and p99.9.</li>
+      <li>In the playground, write a query for the share of checkout requests on each instance that took longer than 1 second, and find when it peaked.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Samples at 1110, 1140, 1170, 1200: 4291 → 4677, increase 386. \(S = 90\), \(\bar d = 30\), \(\Delta_s = 1110 - 1080 = 30\), \(\Delta_e = 0\). Result \(386 \times 120/90 = 514.7\).</p>
+      <p><b>2.</b> The sum drops whenever any pod restarts, and <code>rate</code> treats that drop as a reset of a single counter, adding the whole previous sum: a huge false spike. Correct: <code>sum(rate(http_server_requests_seconds_count[5m]))</code>.</p>
+      <p><b>3.</b> \(N = 1000\). p90: rank 900, first bucket with ≥ 900 is ≤0.1 (count 900): \(0.05 + 0.05 \times (900-400)/(900-400) = 0.1\) s. p99: rank 990, bucket ≤0.25: \(0.1 + 0.15 \times (990 - 900)/(990 - 900) = 0.25\) s. p99.9: rank 999, the first bucket with ≥ 999 is +Inf, so the result is the highest finite bound, 0.5 s.</p>
+      <p><b>4.</b> <code>1 - sum by (instance) (rate(http_server_requests_seconds_bucket{uri="/checkout", le="1.0"}[5m])) / sum by (instance) (rate(http_server_requests_seconds_count{uri="/checkout"}[5m]))</code>. It rises on shop-1 from about 25:00, peaks at about 41% at 35:00 when the incident ends, and falls back to zero over the following 5 minutes; shop-2 stays near zero.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · PromQL">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why is <code>increase(x[5m])</code> often not a whole number for a counter of requests?</div>
+      <div class="q-opts"><button class="q-opt">Floating-point rounding</button><button class="q-opt">Prometheus samples randomly</button><button class="q-opt">It is extrapolated to the edges of the range, beyond the first and last samples</button><button class="q-opt">Counters store fractions</button></div>
+      <div class="q-explain"><b>Extrapolation</b>, as in the worked example: 1124 became 1248.9.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What does <code>histogram_quantile</code> return when the rank falls in the <code>+Inf</code> bucket?</div>
+      <div class="q-opts"><button class="q-opt">The highest finite bucket bound</button><button class="q-opt">+Inf</button><button class="q-opt">NaN</button><button class="q-opt">The mean of the observations</button></div>
+      <div class="q-explain"><b>The highest finite bound.</b> A quantile graph pinned to a bucket bound is a warning sign.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which query gives the service-wide p99 correctly?</div>
+      <div class="q-opts"><button class="q-opt"><code>avg(histogram_quantile(0.99, rate(x_bucket[5m])))</code></button><button class="q-opt"><code>histogram_quantile(0.99, sum(rate(x_bucket[5m])))</code></button><button class="q-opt"><code>max(x{quantile="0.99"})</code></button><button class="q-opt"><code>histogram_quantile(0.99, sum by (le) (rate(x_bucket[5m])))</code></button></div>
+      <div class="q-explain"><b>Sum by le, then compute.</b> Summing without <code>le</code> destroys the buckets; averaging quantiles is the trap.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="production">
+  <div class="section-head">
+    <span class="section-num">OB2.4</span>
+    <div><h2>Rules, Cardinality and Micrometer in Production</h2><p>Precomputing queries, keeping series under control, and instrumenting your own code.</p></div>
+  </div>
+
+  <p class="lead-p">A Prometheus server is only as healthy as the number of series it holds, and a dashboard only as fast as its slowest query. This section covers the two tools that keep both in check, recording rules and cardinality control, and how to add the business metrics that Spring cannot add for you.</p>
+
+  <h3 id="recording">Recording and alerting rules</h3>
+  <p>A <strong>recording rule</strong> evaluates a query at every evaluation interval and stores the result as a new series. Dashboards and alerts then read one precomputed series instead of aggregating hundreds of raw ones over long ranges. The naming convention is <code>level:metric:operations</code>: the labels kept, the metric, the operations applied.</p>
+  <pre data-lang="yaml" data-title="shop.rules.yml (not run here)"><code>groups:
+- name: shop-recording
+  interval: 30s
+  rules:
+  - record: job_uri:http_server_requests:rate5m
+    expr: sum by (job, uri) (rate(http_server_requests_seconds_count[5m]))
+  - record: job_uri_le:http_server_requests_bucket:rate5m
+    expr: sum by (job, uri, le) (rate(http_server_requests_seconds_bucket[5m]))
+
+- name: shop-alerts
+  rules:
+  - alert: ShopTargetDown
+    expr: up{job="shop"} == 0
+    for: 5m
+    labels: { severity: ticket }
+  - alert: CheckoutQueueBacklog
+    expr: max_over_time(checkout_queue_size[10m]) &gt; 200
+    for: 10m
+    keep_firing_for: 5m
+    labels: { severity: page }
+    annotations:
+      summary: "Checkout queue on {{ $labels.instance }} is {{ $value }}"</code></pre>
+  <p>An alerting rule fires for every series in its result. <code>for</code> keeps it <em>pending</em> until the condition has held for that long; <code>keep_firing_for</code> keeps it firing for a while after the condition clears, which stops flapping. The annotations use Go templates with <code>$labels</code> and <code>$value</code>. Note that the curly braces and the <code>$</code> here are Prometheus template syntax.</p>
+
+  <h3 id="cardinality">Cardinality, measured</h3>
+  <p>OB1.1 gave the rule; here are the measurements. Each case was registered in a fresh Micrometer Prometheus registry and scraped, counting the series and the bytes of exposition text each scrape transfers:</p>
+  <pre data-lang="text" data-title="Ob2Card.java — output"><code>1. a counter tagged with the user id, 1,000 users: 1,000 series, 33,890 bytes of exposition text
+2. a timer with publishPercentileHistogram, 20 uris x 2 methods x 3 statuses = 120 tag combinations: 8,640 series, 838,920 bytes of exposition text
+3. the same 120 combinations with three SLO buckets instead: 840 series, 72,600 bytes of exposition text
+4. the user counter with MeterFilter.maximumAllowableTags("logins", "user", 100, deny()): 100 series, 3,290 bytes of exposition text
+5. with MeterFilter.ignoreTags("user"): 1 series, 20 bytes of exposition text; logins_total 1000.0</code></pre>
+  <p>Case 2 deserves a second look: 120 combinations × (69 buckets + count + sum + max) = 8,640 series, and 839 KB of text every 30 seconds, from <em>one</em> timer of one pod. With 30 pods that is 259,000 series. Case 3 records the same traffic with 7 series per combination and still answers the SLO question exactly. Cases 4 and 5 are guard rails: <code>maximumAllowableTags</code> stops registering new values after the limit (the 101st user's increments are dropped, so use it as a safety net, not a design), and <code>ignoreTags</code> removes the label altogether, leaving the total intact.</p>
+  <pre data-lang="java" data-title="Guard rails as a Spring bean"><code>@Configuration
+class MetricsGuards {
+    @Bean
+    MeterFilter dropUserTag() {                 // a label that should never have been added
+        return MeterFilter.ignoreTags("user");
+    }
+    @Bean
+    MeterFilter capUris() {                     // at most 200 distinct uri values per meter name
+        return MeterFilter.maximumAllowableTags("http.server.requests", "uri", 200, MeterFilter.deny());
+    }
+}</code></pre>
+  <p>To find the culprits on a running Prometheus, its status page lists the metric names and label names with the most series, and a query such as <code>topk(10, count by (__name__) ({__name__=~".+"}))</code> does the same (expensive: run it rarely).</p>
+
+  <h3 id="business">Business metrics with Micrometer</h3>
+  <p>The metrics that tell you most about a service are often the ones only your code knows. Register them once, with a few bounded tags, and inject the <code>MeterRegistry</code>:</p>
+  <pre data-lang="java" data-title="CheckoutMetrics.java"><code>@Component
+class CheckoutMetrics {
+    private final Counter placed, declined;
+    private final Timer paymentCall;
+    private final AtomicInteger queue = new AtomicInteger();
+
+    CheckoutMetrics(MeterRegistry reg) {
+        placed   = Counter.builder("orders.placed").tag("channel", "web").register(reg);
+        declined = Counter.builder("payments.declined").tag("reason", "card").register(reg);
+        paymentCall = Timer.builder("payment.latency")
+            .serviceLevelObjectives(Duration.ofMillis(250), Duration.ofSeconds(1))
+            .register(reg);
+        Gauge.builder("checkout.queue.size", queue, AtomicInteger::get).register(reg);
+    }
+    void orderPlaced()              { placed.increment(); }
+    &lt;T&gt; T timePayment(Supplier&lt;T&gt; call) { return paymentCall.record(call); }
+    void queued(int delta)          { queue.addAndGet(delta); }
+}</code></pre>
+  <p>Three habits prevent most problems. Keep a reference to the object behind a gauge (Micrometer holds it weakly, and a garbage-collected gauge silently reports NaN). Build meters once, not on every request, since builders look up the registry each time. And choose tags whose values come from a fixed list in your code (an enum), never from user input. With Micrometer's <code>Observation</code> API (SA5.1), one instrumentation point produces both a timer and a trace span; OB3 uses it.</p>
+
+  <div class="callout analogy"><span class="callout-title">Metrics are a ledger, not a diary</span>A ledger keeps running totals per account; a diary records every event. Prometheus is a ledger: it can tell you how many checkouts failed per minute for a year at a tiny cost, but not which customer's. When you catch yourself wanting a label per customer, you want a diary: logs or traces.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB2.4</span>
+    <ol>
+      <li>Count the series of <code>http.server.requests</code> for a service with 15 endpoint templates, 2 methods, 4 statuses, 3 outcomes (assume each status has one outcome) and 3 exception values, with (a) the default timer, (b) SLO buckets at 100 ms, 300 ms and 1 s, (c) the percentile histogram bounded to 41 buckets. Multiply by 20 pods.</li>
+      <li>Write a recording rule and an alert that pages when the p99 of checkout across all instances is above 1.5 s for 10 minutes. Why is this alert worse than a burn-rate alert on a latency SLO?</li>
+      <li>A gauge registered as <code>reg.gauge("cache.size", new HashMap&lt;&gt;(), Map::size)</code> shows NaN after a few minutes. Explain and fix.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Combinations: \(15 \times 2 \times 4 \times 3 = 360\) at most (outcome follows status). (a) count, sum and max: 3 per combination, 1,080; × 20 pods = 21,600. (b) 3 buckets + Inf + count + sum + max = 7: 2,520; 50,400. (c) 41 bucket lines + count + sum + max = 44: 15,840; 316,800. In practice fewer combinations occur, but plan for the product.</p>
+      <p><b>2.</b> <code>record: job:checkout_latency:p99_5m</code>, <code>expr: histogram_quantile(0.99, sum by (job, le) (rate(http_server_requests_seconds_bucket{uri="/checkout"}[5m])))</code>; alert <code>job:checkout_latency:p99_5m &gt; 1.5</code> with <code>for: 10m</code>. It is worse because it does not know how much budget is being spent: at night with little traffic a few slow requests trigger it, and a long period at 1.4 s never does although it may break the SLO; its threshold depends on bucket layout and interpolation. A burn-rate alert on "share of requests over the threshold" (with a bucket at the threshold) is exact and tied to the SLO.</p>
+      <p><b>3.</b> Micrometer keeps only a weak reference to the gauge's state object; the new <code>HashMap</code> is referenced by nothing else and is garbage-collected, after which the gauge reports NaN. Keep the map in a field of a long-lived bean and register that (or use <code>Gauge.builder(...).strongReference(true)</code>).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Rules, cardinality and Micrometer">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does a recording rule do?</div>
+      <div class="q-opts"><button class="q-opt">Records every scrape to disk</button><button class="q-opt">Evaluates a query regularly and stores the result as a new series</button><button class="q-opt">Records alerts in a log</button><button class="q-opt">Replays old data</button></div>
+      <div class="q-explain"><b>A precomputed series</b>, named like <code>job_uri:http_server_requests:rate5m</code>.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">One timer with Micrometer's percentile histogram and 120 tag combinations produced how many series?</div>
+      <div class="q-opts"><button class="q-opt">120</button><button class="q-opt">840</button><button class="q-opt">8,640</button><button class="q-opt">69</button></div>
+      <div class="q-explain"><b>8,640</b>: 72 lines per combination (69 buckets, count, sum, max).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What happens to increments after <code>maximumAllowableTags(..., 100, deny())</code> reaches 100 values?</div>
+      <div class="q-opts"><button class="q-opt">Increments for new tag values are dropped</button><button class="q-opt">They are added to an "other" series</button><button class="q-opt">The application throws an exception</button><button class="q-opt">The oldest series is removed</button></div>
+      <div class="q-explain"><b>Dropped.</b> A safety net against explosions, not a way to design labels.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>PromQL by hand, bucket design and a capacity estimate.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A counter has samples 100, 160, 220, 280 at 30, 60, 90, 120 s. Compute <code>increase(c[2m])</code> and <code>rate(c[2m])</code> at 120 s.</li>
+      <li><span class="lvl e">warm-up</span>Same times, values 5, 65, 125, 185. Compute <code>increase(c[2m])</code> at 120 s, applying the "not below zero" rule.</li>
+      <li><span class="lvl m">core</span>Your checkout SLO says "99% of requests within 800 ms". Design the bucket bounds for its timer (at most 6 finite buckets), justify each, and write the latency SLI query.</li>
+      <li><span class="lvl m">core</span>Estimate the series and the memory of a Prometheus server scraping 300 pods, each exposing 1,500 series, if each active series costs about 4 KB of memory (a rough planning figure). Which two changes would halve it?</li>
+      <li><span class="lvl m">core</span>Write PromQL for: (a) the five endpoints with the highest error ratio; (b) instances whose request rate is less than half of the average instance's; (c) the mean payment latency over the last hour.</li>
+      <li><span class="lvl h">challenge</span>Prove that if every observation in a bucket lies exactly at the bucket's upper bound, <code>histogram_quantile</code> can underestimate any quantile by almost the whole bucket width, and that if they lie at the lower bound it can overestimate by the same. What does that imply for where you place bounds relative to an SLO threshold?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Increase 180; \(S = 90\), \(\bar d = 30\), \(\Delta_s = 30\) (not ≥ 33), \(\Delta_e = 0\); zero check \(90 \times 100/180 = 50 &gt; 30\). <code>increase</code> = \(180 \times 120/90 = 240\), <code>rate</code> = 2 per second.</p>
+      <p><b>2.</b> Increase 180; zero check \(90 \times 5/180 = 2.5\) s, shorter than \(\Delta_s = 30\), so \(\Delta_s = 2.5\): \(180 \times (90 + 2.5)/90 = 185\). The counter would have been zero 2.5 s before the first sample, so extrapolating further would invent requests from before it existed.</p>
+      <p><b>3.</b> For example 0.1, 0.25, 0.5, <b>0.8</b>, 1.5, 5 s. 0.8 is the threshold, making the SLI exact; 0.5 and 1.5 bracket it so that you can see how close to the edge you are; 0.1 and 0.25 resolve the normal range for p50; 5 s catches timeouts. SLI: <code>sum(rate(x_bucket{uri="/checkout", le="0.8"}[5m])) / sum(rate(x_count{uri="/checkout"}[5m]))</code> (also restrict both to non-5xx in the numerator per OB1.2).</p>
+      <p><b>4.</b> \(300 \times 1{,}500 = 450{,}000\) series, roughly \(450{,}000 \times 4\text{ KB} \approx 1.8\) GB, before query load. Halve it by dropping unused metric families at scrape time (<code>metric_relabel_configs</code> with <code>action: drop</code>, often JVM and Tomcat details nobody graphs), and by replacing percentile histograms with a few SLO buckets.</p>
+      <p><b>5.</b> (a) <code>topk(5, sum by (uri) (rate(x_count{status=~"5.."}[5m])) / sum by (uri) (rate(x_count[5m])))</code>. (b) Compare with a scalar: <code>sum by (instance) (rate(x_count[5m])) &lt; scalar(0.5 * avg(sum by (instance) (rate(x_count[5m]))))</code>. (c) <code>sum(rate(payment_latency_seconds_sum[1h])) / sum(rate(payment_latency_seconds_count[1h]))</code>. (topk and scalar are not in the playground's subset.)</p>
+      <p><b>6.</b> Take a bucket \((a, b]\) with \(k\) observations and a rank that falls in it at position \(j\). Interpolation returns \(a + (b - a)\,j/k\). If all observations equal \(b\), the true quantile is \(b\), and for \(j = 1\) the estimate is \(a + (b-a)/k\), an underestimate of \((b - a)(1 - 1/k)\), almost the bucket width for large \(k\). If all equal just above \(a\), the true quantile is about \(a\) and for \(j = k\) the estimate is \(b\). So inside a bucket the error can be the whole width; only at bucket bounds are counts exact. Put a bound exactly at every SLO threshold, and make buckets narrow where you need precise quantiles.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Prometheus documentation: Data model; Metric types; Querying basics, operators and functions</span><span class="rl-meta">prometheus.io/docs</span><span class="rl-why">The reference for everything in OB2.1 and OB2.3, including functions outside the playground's subset.</span></li>
+    <li><span class="rl-title">Prometheus documentation: Histograms and summaries</span><span class="rl-meta">prometheus.io/docs/practices/histograms</span><span class="rl-why">The official comparison, with the error of <code>histogram_quantile</code> discussed in detail.</span></li>
+    <li><span class="rl-title">Prometheus 3.0 migration guide</span><span class="rl-meta">prometheus.io/docs/prometheus/latest/migration</span><span class="rl-why">The behaviour changes listed in OB2.3, and others for operators.</span></li>
+    <li><span class="rl-title">Prometheus source: promql/functions.go and promql/quantile.go</span><span class="rl-meta">github.com/prometheus/prometheus</span><span class="rl-why">The real <code>extrapolatedRate</code> and <code>BucketQuantile</code> that the playground follows; short and readable.</span></li>
+    <li><span class="rl-title">OpenMetrics specification</span><span class="rl-meta">openmetrics.io and the Prometheus documentation</span><span class="rl-why">The exposition format in full, including exemplars.</span></li>
+    <li><span class="rl-title">Micrometer documentation: Concepts (meters, naming, histograms and percentiles); Prometheus registry</span><span class="rl-meta">docs.micrometer.io</span><span class="rl-why">Every builder option used in this chapter, and how names are converted.</span></li>
+    <li><span class="rl-title">Brian Brazil, Prometheus: Up &amp; Running (2nd ed. with Julien Pivotto)</span><span class="rl-meta">O'Reilly</span><span class="rl-why">A complete book on running Prometheus, from instrumentation to alerting and scaling.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Series and samples, rate then sum, sum by le, few labels.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Time series">Metric name + labels → samples (ms timestamp, float64). The name is the label __name__.</div>
+    <div class="flash" data-front="Micrometer → Prometheus">Counter → _total; Gauge → gauge; Timer → summary (count, sum) + _max gauge; SLO buckets → histogram; publishPercentiles → quantile lines.</div>
+    <div class="flash" data-front="Buckets are cumulative">le="0.25" counts observations ≤ 0.25 s; +Inf = _count. Subtract neighbours for per-range counts.</div>
+    <div class="flash" data-front="Histogram vs summary">Histograms aggregate across instances and allow any quantile later; client-side quantiles cannot be combined.</div>
+    <div class="flash" data-front="Exposition">text/plain;version=0.0.4 (real header); OpenMetrics names families without _total and ends with # EOF.</div>
+    <div class="flash" data-front="Scrape labels">job and instance added to every series; up = 1/0 per target.</div>
+    <div class="flash" data-front="Lookback and staleness">Instant queries use the latest sample within 5 min; a staleness marker ends a vanished series at once.</div>
+    <div class="flash" data-front="Range selector (Prometheus 3)">Left-open: (T − r, T]. [5m] at 30 s spacing = 10 samples.</div>
+    <div class="flash" data-front="rate algorithm">Last − first + reset corrections; extrapolate to edges (gaps ≥ 1.1 × spacing → half spacing; not below zero); ÷ range.</div>
+    <div class="flash" data-front="Rate then sum">sum(rate(x[5m])), never rate of a sum: a sum of counters drops at every restart.</div>
+    <div class="flash" data-front="histogram_quantile">Rank q·N; first bucket ≥ rank; linear interpolation in it; in +Inf → highest finite bound; no +Inf → NaN.</div>
+    <div class="flash" data-front="Quantile across instances">histogram_quantile(q, sum by (le) (rate(x_bucket[5m]))). Averaging p99s: 283 ms vs true 414 ms.</div>
+    <div class="flash" data-front="Vector matching">One-to-one on identical labels; on(...) / ignoring(...); duplicates → error; aggregate first.</div>
+    <div class="flash" data-front="Recording rules">level:metric:operations; precompute heavy queries; alerts use for and keep_firing_for.</div>
+    <div class="flash" data-front="Cardinality, measured">Percentile histogram × 120 combinations = 8,640 series; 3 SLO buckets = 840. Guard with MeterFilter.ignoreTags / maximumAllowableTags.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the playground, write the error ratio per instance and find the minute the shop-1 incident starts and ends as the 5-minute window sees it.</li>
+      <li>Compare <code>rate</code> and <code>irate</code> on the same series in graph mode, and explain the difference in shape.</li>
+      <li>In the Histogram Quantile Lab, find the distribution and layout with the worst p99 error, and design one extra bucket bound that fixes it.</li>
+      <li>Add a business counter and a timer with SLO buckets to one of your services, and check their lines at <code>/actuator/prometheus</code>.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-obs-02.js"></script>
+</body>
+</html>
