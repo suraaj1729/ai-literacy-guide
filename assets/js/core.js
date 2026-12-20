@@ -109,7 +109,7 @@
       blurb: "The OpenTelemetry GenAI conventions and what Spring AI records; the cost of every call with prompt caching, spend alerts and time to first token; tracing agents, tools and RAG; quality signals from finish reasons, feedback and judged samples." },
     { id: 47, label: "ER1", guide: "er", chapter: 1, file: "guide-er-01-business.html", title: "Reading a Business", short: "Reading a business", rgb: "234,179,8", icon: "📒", ready: true, sections: 5,
       blurb: "How a company makes money and where its 10-K says so; the three statements and every link between them; balance sheets across sectors from real filings; the ratios and notes that matter; and reading filings with AI without trusting its numbers." },
-    { id: 48, label: "ER2", guide: "er", chapter: 2, file: "guide-er-02-model.html", title: "The Forecast Model", short: "Forecast model", rgb: "234,179,8", icon: "🧮", ready: false, sections: 5,
+    { id: 48, label: "ER2", guide: "er", chapter: 2, file: "guide-er-02-forecast.html", title: "The Forecast Model", short: "Forecast model", rgb: "234,179,8", icon: "🧮", ready: true, sections: 5,
       blurb: "Driver-based revenue, capex, depreciation and working-capital schedules, the debt schedule and its circularity, and the checks that keep a three-statement model honest." },
     { id: 49, label: "ER3", guide: "er", chapter: 3, file: "guide-er-03-valuation.html", title: "Valuation", short: "Valuation", rgb: "234,179,8", icon: "💰", ready: false, sections: 5,
       blurb: "Free cash flow to the firm and to equity, the cost of capital, terminal value, the bridge from enterprise to equity value, residual income, multiples, reverse DCF and scenarios." },

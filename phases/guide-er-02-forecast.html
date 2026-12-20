@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Equity Research 2 · The Forecast Model — The One Guide</title>
+<meta name="description" content="How to build a five-year three-statement forecast model: layout and conventions, revenue from drivers and base rates, costs, working capital and capital spending, the debt schedule, the cash plug and the interest circularity, scenarios and sensitivities, and how to build and check a model with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="48" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Equity Research · Chapter 2 · The One Guide Library</span>
+      <h1>The Forecast <span class="accent">Model</span></h1>
+      <p class="lede">A forecast model turns what you believe about a business into its income statement, balance sheet and cash flow statement for the next five years. Built well, it does three jobs: it forces every belief to become a number you can defend, it shows which of those numbers matter, and it gives you something to compare with each set of results as they arrive. This chapter builds one from the first driver to the last check, and shows where AI helps and where it quietly breaks things.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>ER1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="50" y="122" width="20" height="40" rx="3" fill="none" stroke="rgba(var(--phase-rgb),.7)" stroke-width="3"/><rect x="76" y="108" width="20" height="54" rx="3" fill="none" stroke="rgba(var(--phase-rgb),.7)" stroke-width="3"/><rect x="102" y="96" width="20" height="66" rx="3" fill="none" stroke="rgba(var(--phase-rgb),.7)" stroke-width="3"/><rect x="128" y="84" width="20" height="78" rx="3" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="3" stroke-dasharray="5 4"/><rect x="154" y="74" width="20" height="88" rx="3" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="3" stroke-dasharray="5 4"/><path d="M60 114 L86 100 L112 88 L138 76 L164 66" fill="none" stroke="rgb(var(--phase-rgb))" stroke-width="3" stroke-linecap="round"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">ER2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Lay out a three-statement forecast model so that it balances by construction, and explain why a well-built model never needs a plug that is forced</li>
+      <li>Forecast revenue from drivers, test it against base rates, and measure how much of next year is already contracted</li>
+      <li>Forecast margins, working capital, capital spending and tax so that they stay consistent with the growth you assume</li>
+      <li>Build the debt schedule, the revolver and the share count, and solve the interest circularity by iteration</li>
+      <li>Design scenarios that hang together, find the assumptions that matter with sensitivity tables and tornado charts, and use AI to draft and test a model without trusting it</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The model in this chapter belongs to <b>Northbeam Ltd</b>, the made-up company from ER1's Statement Linker. Its forecast is not a view on any real security. Real-company figures (Costco and Adobe) come from the same 10-K filings and SEC XBRL data as ER1: Costco's 10-K for the fiscal year ended 30 August 2026 (accession 0000909832-26-000093) and Adobe's for the fiscal year ended 28 November 2025 (accession 0000796343-26-000003). They are used only as history, to show what real drivers look like.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="architecture">
+  <div class="section-head">
+    <span class="section-num">ER2.1</span>
+    <div><h2>How a Forecast Model Is Built</h2><p>What a model is for, how it is laid out, and why a well-built one balances by itself.</p></div>
+  </div>
+
+  <p class="lead-p">A forecast model is a set of linked calculations that starts from a small number of assumptions, called drivers, and produces the three statements for each future year. Everything else follows from those drivers and from the accounting identities of ER1.2. That is what makes a model useful: when you change your mind about one assumption, every statement changes consistently, and you can see what that belief implies for profit, cash and debt.</p>
+
+  <div class="defn"><span class="defn-term">Driver</span><p>An input to a model from which line items are computed: a growth rate, a margin, a number of days, a rate of interest, a payout ratio. Good drivers are things the business itself manages or reports (prices, volumes, stores, days of inventory), so you can check them against history and against what management says.</p></div>
+
+  <h3 id="purpose">What a model is for</h3>
+  <p>Nobody can forecast a company's earnings five years out with precision, and a model that pretends to is worse than none. The value of a model lies elsewhere:</p>
+  <ol>
+    <li><b>It makes beliefs explicit.</b> "Margins will improve" becomes "gross margin rises from 40% to 42% while SG&amp;A stays at 20% of revenue". A vague belief cannot be wrong; a number can, and that is the point.</li>
+    <li><b>It shows what you have to believe.</b> Run it backwards: to justify a given valuation (ER3), what growth and margins does the company need? Is that plausible against its history and its competitors?</li>
+    <li><b>It finds the assumptions that matter.</b> A sensitivity analysis (ER2.5) shows that, for most companies, a few drivers explain most of the range of outcomes. That tells you where to spend research time.</li>
+    <li><b>It catches inconsistent stories.</b> Fast growth needs inventory, receivables and equipment; a model that forecasts the growth without the investment shows free cash flow that cannot happen. The links expose it.</li>
+    <li><b>It is a yardstick.</b> When the company reports, compare each line with your forecast. Which driver was wrong, and why? That is how a model gets better and how an analyst learns a business.</li>
+  </ol>
+
+  <h3 id="layout">Layout: inputs, schedules, statements, checks</h3>
+  <p>Models differ in detail, but well-built ones share a structure. Calculations flow in one direction, from inputs to outputs, and each number is calculated in exactly one place.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Part</th><th>What it holds</th><th>Built from</th></tr></thead>
+    <tbody>
+      <tr><td><b>Inputs (drivers)</b></td><td>Every assumption, one per row, by year; the scenario switch (ER2.5)</td><td>Your research: history, filings, management's guidance</td></tr>
+      <tr><td><b>Historical statements</b></td><td>Three to five reported years, typed in from the 10-K (ER1's deliverable)</td><td>The filings</td></tr>
+      <tr><td><b>Schedules</b></td><td>Revenue build, working capital, PP&amp;E and depreciation, debt and interest, equity and share count, tax</td><td>Drivers and opening balances</td></tr>
+      <tr><td><b>Statements</b></td><td>Income statement, cash flow statement, balance sheet</td><td>Links to the schedules only</td></tr>
+      <tr><td><b>Outputs</b></td><td>Summary ratios, free cash flow, valuation (ER3)</td><td>The statements</td></tr>
+      <tr><td><b>Checks</b></td><td>Every identity, as a difference that should be zero (ER2.4)</td><td>The statements and schedules</td></tr>
+    </tbody>
+  </table></div>
+  <p>A handful of conventions make a model readable by someone else, and by you six months later:</p>
+  <ul>
+    <li><b>Time runs left to right</b>, one column per period, with the same columns on every sheet. Historical columns are shaded or labelled "A" (actual) and forecast columns "E" (estimate).</li>
+    <li><b>One formula per row.</b> A forecast row has the same formula in every forecast column, so it can be checked by looking at one cell. A row whose formula changes halfway across hides errors.</li>
+    <li><b>No numbers typed into formula rows.</b> A hard-coded number in a row of formulas (often a "temporary" fix) is the most common error in real models. Every number typed in belongs on the inputs sheet, with a source.</li>
+    <li><b>Colours by type:</b> by long-standing convention, blue for typed-in inputs, black for formulas, green for links to other sheets. Anyone can then see what is an assumption.</li>
+    <li><b>Signs and units in the label.</b> "Capex ($m, negative = outflow)" removes a whole class of sign errors. Pick one convention for expenses and outflows and keep it everywhere.</li>
+    <li><b>A checks row at the top</b> of the statements sheet, summing the absolute value of every check, so a broken model announces itself on the first screen.</li>
+  </ul>
+
+  <h3 id="order">The order of a forecast</h3>
+  <p>Each year is forecast in an order that follows the dependencies, and the order is the same for every company:</p>
+  <ol>
+    <li><b>Revenue</b> from its drivers (ER2.2).</li>
+    <li><b>Costs down to operating profit</b>: cost of goods sold from the gross margin, operating expenses from their drivers, depreciation from the PP&amp;E schedule (ER2.3).</li>
+    <li><b>Working capital</b>: receivables, inventory, payables and deferred revenue from days or ratios (ER2.3).</li>
+    <li><b>Capital spending and PP&amp;E</b> (ER2.3).</li>
+    <li><b>Interest and tax</b>, from the debt schedule and the tax rate (ER2.4).</li>
+    <li><b>Net income, dividends and buybacks</b> (ER2.4).</li>
+    <li><b>The cash flow statement</b>, built entirely from changes in the balance sheet and from the income statement, by the indirect method of ER1.2.</li>
+    <li><b>Cash, or the revolving credit facility</b>: the one balance that absorbs the result of everything else. If the business generates more cash than it uses, cash rises; if it uses more, cash falls to a minimum and the company borrows the rest (ER2.4).</li>
+    <li><b>The checks.</b></li>
+  </ol>
+  <p>Step 8 is often called the "plug", which makes it sound like a fudge. It is the opposite: in a correctly linked model, the balance sheet balances because cash is computed from the cash flow statement, and the cash flow statement is computed from the changes in every other balance. Each change in an asset or liability has a matching entry, exactly as in the double-entry ledger of ER1.2. If anything is missing, the balance sheet does not balance, and that is a signal, not an inconvenience.</p>
+
+  <div class="callout danger"><span class="callout-title">Never force the balance sheet to balance</span>Adding a line such as "other" that takes whatever difference is left makes the check pass and hides the error forever. When a model does not balance, find the first year in which it breaks, then compare the difference with the lines of that year. A difference equal to a line usually means the line is missing from one statement; a difference of twice a line usually means a sign is wrong.</div>
+
+  <p>Northbeam's revenue growth is set for year 1 and year 5, and the years in between move in a straight line. This "fade" is a simple way to express the base-rate evidence of ER2.2: high growth tends to slow.</p>
+  <div class="eq"><span class="eq-label">Revenue with a growth fade</span>
+    $$\begin{aligned} \text{Revenue}_t &= \text{Revenue}_{t-1} \times (1 + g_t) \\[6pt] g_t &= g_1 + (g_5 - g_1)\,\frac{t - 1}{4} \end{aligned}$$
+    <dl class="eq-legend"><dt>t</dt><dd>the forecast year, 1 to 5</dd><dt>g₁, g₅</dt><dd>growth in the first and the fifth forecast year</dd></dl>
+    <p class="eq-plain">With 9% in year 1 and 4% in year 5, growth steps down by 1.25 percentage points a year: 9%, 7.75%, 6.5%, 5.25%, 4%.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Northbeam, year 1, end to end</div><div class="w-body">
+    <p>Year 0 (the last reported year): revenue 1,000; cash 120, receivables 80, inventory 60, PP&amp;E 300, goodwill 90; payables 50, deferred revenue 40, term debt 200, share capital 150, retained earnings 210 (all $m); 100m shares. Drivers: growth 9%, gross margin 40%, cash SG&amp;A 20% and stock-based pay 1% of revenue, depreciation 10% of opening PP&amp;E, capex 5% of revenue, 30 days of receivables, 36 of inventory and 30 of payables, deferred revenue 4% of revenue, tax 25%, term debt 6% with 20 repaid a year, 3% earned on cash, payout 30% of net income, buybacks 20 at $18 a share.</p>
+    <ol class="w-steps">
+      <li><b>Revenue to operating profit.</b> Revenue \(1{,}000 \times 1.09 = 1{,}090\). Cost of goods sold \(1{,}090 \times 0.60 = 654\); gross profit 436. SG&amp;A 218, stock-based pay 10.9, depreciation \(0.10 \times 300 = 30\). Operating profit (EBIT) \(436 - 218 - 10.9 - 30 = 177.1\).</li>
+      <li><b>Working capital.</b> Receivables \(1{,}090 \times 30/365 = 89.59\); inventory \(654 \times 36/365 = 64.50\); payables \(654 \times 30/365 = 53.75\); deferred revenue \(0.04 \times 1{,}090 = 43.6\). Changes from year 0: \(+9.59\), \(+4.50\), \(+3.75\), \(+3.6\).</li>
+      <li><b>PP&amp;E.</b> Capex \(0.05 \times 1{,}090 = 54.5\); PP&amp;E \(300 + 54.5 - 30 = 324.5\).</li>
+      <li><b>Interest.</b> Term debt falls from 200 to 180; interest on the average, \(0.06 \times 190 = 11.4\). Interest earned on average cash, \(0.03 \times (120 + 148.77)/2 = 4.03\). (Closing cash, 148.77, comes out of step 7, which is why this step is circular: ER2.4.)</li>
+      <li><b>Net income.</b> Profit before tax \(177.1 - 11.4 + 4.03 = 169.73\); tax 42.43; net income <b>127.30</b>. Dividends \(0.30 \times 127.30 = 38.19\).</li>
+      <li><b>Cash from operations.</b> \(127.30 + 30 + 10.9 - 9.59 - 4.50 + 3.75 + 3.6 = 161.46\). Free cash flow \(161.46 - 54.5 = 106.96\).</li>
+      <li><b>Cash.</b> \(161.46 - 54.5 - 20 - 38.19 - 20 = 28.77\) more cash: closing cash \(148.77\), above the minimum of 50, so no borrowing.</li>
+      <li><b>Equity and shares.</b> Share capital \(150 + 10.9 = 160.9\) (shares issued as pay); treasury stock \(-20\) (buybacks); retained earnings \(210 + 127.30 - 38.19 = 299.11\). Shares \(100 + (10.9 - 20)/18 = 99.49\)m; EPS on average shares \(127.30 / 99.74 = \$1.28\).</li>
+      <li><b>Check.</b> Assets \(148.77 + 89.59 + 64.50 + 324.5 + 90 = 717.36\). Liabilities \(53.75 + 43.6 + 180 = 277.35\); equity \(160.9 - 20 + 299.11 = 440.01\); total 717.36.</li>
+    </ol>
+    <div class="answer">The balance sheet balances without anything being forced, because every change in a balance (receivables, PP&amp;E, debt, equity) went through the cash flow statement, and cash is what the cash flow statement says it is. The model in the lab below does exactly these steps for five years.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🏗️</span><h4>Model Builder</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-model"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise ER2.1</span>
+    <ol>
+      <li>In the Model Builder, raise receivable days from 30 to 40. What happens to year-1 receivables, cash from operations and closing cash? Does year-1 net income change? Explain.</li>
+      <li>Set capex to 0% of revenue. What happens to PP&amp;E, depreciation and operating profit over the five years? Why does this make the forecast look better than it should?</li>
+      <li>Switch on each planted bug in turn and note which checks fail. Two bugs leave the balance sheet balancing. Which two, and what does that tell you about the balance check?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Receivables rise to \(1{,}090 \times 40/365 = 119.45\), 29.86 more than with 30 days. Cash from operations falls from 161.46 to 131.26 and closing cash from 148.77 to 118.67 (the extra 0.24 is the interest lost on that cash, after tax and dividends). Net income barely moves, for the same reason: the revenue is the same, only the timing of the cash changes. This is ER1's "profit before cash" in a forecast.</p>
+      <p><b>2.</b> PP&amp;E shrinks by 10% a year (only depreciation), so depreciation falls each year and operating profit rises. Free cash flow jumps because nothing is spent. A business cannot grow revenue for five years on a shrinking asset base; the model is consistent arithmetically but not economically. ER2.3 shows how to tie capex to growth.</p>
+      <p><b>3.</b> "Interest not iterated" and "year-3 revenue hard-coded". Both are wrong without breaking any accounting identity: interest is a consistent number, just not the one the assumptions specify, and a typed-in revenue flows through all three statements like any other. A balancing balance sheet proves internal consistency, not correctness. You need checks that recompute rows from their drivers, too.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Model architecture">
+    <div class="q" data-answer="1">
+      <div class="q-text">In a correctly built model, why does the balance sheet balance?</div>
+      <div class="q-opts"><button class="q-opt">An "other" line takes the difference</button><button class="q-opt">Cash comes from the cash flow statement, which is built from the changes in every other balance</button><button class="q-opt">Assets are forecast as a share of revenue</button><button class="q-opt">Equity is set equal to assets minus liabilities</button></div>
+      <div class="q-explain"><b>Linked, not forced.</b> Every change in a balance passes through the cash flow statement, so cash makes the two sides equal by construction. Setting equity (or any line) as the difference is forcing it.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A forecast row shows the formula =C14*1.05 in every column except one, which contains 1,250. What is wrong?</div>
+      <div class="q-opts"><button class="q-opt">Nothing, if the number is right</button><button class="q-opt">The growth rate should be in the formula</button><button class="q-opt">A hard-coded number in a formula row: it will not respond when assumptions change</button><button class="q-opt">The row should use a different colour</button></div>
+      <div class="q-explain"><b>Hard-code.</b> It may be right today; it will be wrong after the next change. (The 1.05 typed into the formula is a hard-coded driver too: it belongs on the inputs sheet.)</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The balance sheet is out by exactly twice the change in inventory in the first forecast year. The most likely cause?</div>
+      <div class="q-opts"><button class="q-opt">The change in inventory has the wrong sign in the cash flow statement</button><button class="q-opt">Inventory is missing from the balance sheet</button><button class="q-opt">Depreciation is not added back</button><button class="q-opt">The tax rate is wrong</button></div>
+      <div class="q-explain"><b>Twice a line is a sign.</b> Adding an increase instead of subtracting it moves cash by twice the amount. A missing line would show a difference equal to the line.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="revenue">
+  <div class="section-head">
+    <span class="section-num">ER2.2</span>
+    <div><h2>Forecasting Revenue</h2><p>Drivers, base rates and visibility: the line every other line depends on.</p></div>
+  </div>
+
+  <p class="lead-p">Every cost, every balance and most of the cash flow statement are computed from revenue, so an error in revenue spreads everywhere. Forecasting it well means three things: building it from drivers you can observe, testing the result against what companies like this one have actually achieved, and knowing how much of next year's revenue is already contracted.</p>
+
+  <h3 id="drivers">Build revenue from drivers</h3>
+  <p>There are two ways in. <b>Top-down</b> starts from the market: market size × the company's share. It is useful for young companies and for sanity checks (does the forecast imply a 60% market share?). <b>Bottom-up</b> starts from the business's own units: stores, customers, subscribers, loans, contracts. Analysts use bottom-up for established companies, because the units are reported and can be checked every quarter. The aim is a <b>driver tree</b>: revenue broken into quantities, each of which you can forecast and check separately.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Company</th><th>Revenue driver tree</th><th>Where the drivers are disclosed</th></tr></thead>
+    <tbody>
+      <tr><td><b>Costco</b><br>retail</td><td>Warehouses × sales per warehouse, with sales per warehouse growing at "comparable sales" growth; plus members × annual fee</td><td>Warehouse counts, comparable sales and membership figures in Item 7 (MD&amp;A); monthly sales releases</td></tr>
+      <tr><td><b>Adobe</b><br>software</td><td>Subscription book: opening recurring revenue − churn + new subscriptions + price increases; recognised over the subscription term</td><td>Segment revenue in the notes; remaining performance obligations (below); management's annualised recurring revenue metrics</td></tr>
+      <tr><td><b>JPMorgan</b><br>bank</td><td>Net interest income = average earning assets × net interest margin; plus fees (assets under management × fee rate; investment-banking activity)</td><td>Average balance sheet and yields in the annual report; segment results</td></tr>
+      <tr><td><b>CME</b><br>exchange</td><td>Average daily volume × average rate per contract × trading days; plus market data</td><td>Volume and rate per contract by product line in Item 7 and monthly volume reports</td></tr>
+    </tbody>
+  </table></div>
+  <p>Most driver trees end in a price and a volume. Growth then splits into its parts, and each part has its own evidence: volume from industry data and store openings, price from inflation and the company's pricing power, mix from which products grow fastest.</p>
+  <div class="eq"><span class="eq-label">Growth from price and volume</span>
+    $$1 + g = (1 + g_\text{volume}) \times (1 + g_\text{price})$$
+    <p class="eq-plain">The parts multiply, they do not add. Volume up 4% and price up 3% give revenue growth of \(1.04 \times 1.03 - 1 = 7.12\%\), not 7%. The difference is small for one year and matters over five.</p>
+  </div>
+
+  <h3 id="base-rates">Base rates and mean reversion</h3>
+  <p>Before forecasting a company's growth from its own story (the "inside view"), look at what happened to companies in the same situation (the "outside view"). Two findings from research on large samples of US companies should shape every forecast. First, high growth does not persist: Chan, Karceski and Lakonishok (2003) found little persistence in companies' earnings growth beyond what chance would produce, and only modest persistence in sales growth. Second, the larger the company and the higher its current growth, the faster growth tends to fall back toward the economy's. Mauboussin, Callahan and Majd's <i>Base Rate Book</i> turns this into tables: for a company of a given size and recent growth, how often did it grow at each rate over the next three or five years?</p>
+  <p>Base rates do not replace the analysis; they set its burden of proof. A forecast far above the base rate is fine if you can say why this company is different, and that reason is your research thesis. A forecast above the base rate for no stated reason is the most common way models go wrong.</p>
+  <p>The company's own history is the first base rate. Here are five years for the two companies whose filings we read in ER1:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fiscal year</th><th>Costco revenue ($m)</th><th>Growth</th><th>Fiscal year</th><th>Adobe revenue ($m)</th><th>Growth</th></tr></thead>
+    <tbody>
+      <tr><td>2022</td><td>226,954</td><td>15.8%</td><td>2021*</td><td>15,785</td><td>22.7%</td></tr>
+      <tr><td>2023*</td><td>242,290</td><td>6.8%</td><td>2022</td><td>17,606</td><td>11.5%</td></tr>
+      <tr><td>2024</td><td>254,453</td><td>5.0%</td><td>2023</td><td>19,409</td><td>10.2%</td></tr>
+      <tr><td>2025</td><td>275,235</td><td>8.2%</td><td>2024</td><td>21,505</td><td>10.8%</td></tr>
+      <tr><td>2026</td><td>303,154</td><td>10.1%</td><td>2025</td><td>23,769</td><td>10.5%</td></tr>
+    </tbody>
+  </table></div>
+  <p class="fig-cap">From the companies' 10-K XBRL data. * A 53-week fiscal year: both companies end their year on a weekday near a calendar date, so every five or six years the year has an extra week.</p>
+  <p>Two lessons sit in this table. First, <b>clean the history before you use it</b>. Costco's 2023 had 53 weeks, which flatters 2023's growth and depresses 2024's; its 2022 growth came in a year of high inflation and fuel prices (Costco sells gasoline, whose price swings revenue without changing much else). Adobe's 22.7% in 2021 also includes a 53rd week. Averaging raw growth rates across such years mixes signal with calendar. Second, <b>look at the pattern, not one year</b>: Adobe's growth stepped down from the low twenties to about 10–11% and has stayed there; Costco's swings with inflation and fuel. A forecast that starts from the last year alone would be wrong in different ways for each.</p>
+
+  <h3 id="visibility">Visibility: what is already contracted</h3>
+  <p>Some businesses tell you how much of next year's revenue is already under contract. Under US GAAP (ASC 606) a company discloses its <b>remaining performance obligations</b> (RPO): revenue from signed contracts not yet recognised, including amounts not yet billed. It also says what share it expects to recognise within twelve months.</p>
+  <div class="worked"><div class="w-head">How much of Adobe's next year was already contracted?</div><div class="w-body">
+    <ol class="w-steps">
+      <li>At the end of fiscal 2024, Adobe's RPO was $19,960m, of which it expected 67% to be recognised within twelve months: \(0.67 \times 19{,}960 = 13{,}373\).</li>
+      <li>Fiscal 2025 revenue turned out to be $23,769m. So \(13{,}373 / 23{,}769 = 56\%\) of the year's revenue was contracted before it began.</li>
+      <li>At the end of fiscal 2025, RPO was $22,520m with 65% expected within twelve months: \(14{,}638\), equal to 62% of fiscal 2025's revenue.</li>
+    </ol>
+    <div class="answer">More than half of a year's revenue is known at the start: the forecast for fiscal 2026 is mostly about renewals and new business on top of $14.6bn already contracted. Note that the share expected within twelve months has drifted down from 74% (fiscal 2019) to 65%, so the contracted book is lengthening; read the note before assuming the ratio is stable.</div>
+  </div></div>
+  <p>Retailers and exchanges have no such book: Costco's sales this year depend on members walking in, and CME's on how much people trade. Their visibility comes from other places: Costco's membership renewal rate, which it reports, and CME's open interest (the positions that must eventually be closed or rolled). For a bank, the equivalent is the existing balance sheet: next year's net interest income is mostly earned on loans and deposits that already exist, which is why bank models forecast the balance sheet first.</p>
+
+  <h3 id="guidance">Guidance and consensus</h3>
+  <p><b>Guidance</b> is what management says it expects: a range for next year's revenue or margin, given in the earnings release and discussed on the call. <b>Consensus</b> is the average of published analysts' forecasts, compiled by data providers (LSEG I/B/E/S, FactSet, Bloomberg, Visible Alpha). Both are useful, and both are traps if they replace your own work:</p>
+  <ul>
+    <li>Build your forecast from drivers first, then compare. Where you differ from guidance or consensus, you should be able to say which driver and why: that difference is your view.</li>
+    <li>Guidance is usually set to be beaten. Companies with a long record of small beats are telling you how they guide, not what they expect.</li>
+    <li>Consensus is an average of models that often share the same blind spots. It moves after results, so it lags.</li>
+    <li>Never type a consensus or guidance number into a model without its source and date. An AI assistant asked for "consensus revenue" may produce a plausible number with no source at all (ER2.5).</li>
+  </ul>
+
+  <div class="callout myth"><span class="callout-title">"A higher growth rate makes a more bullish model"</span>Only if everything that growth needs comes with it. More revenue needs more inventory, receivables and capacity, and often more marketing. A model that raises growth and nothing else overstates free cash flow. Check the links (ER2.3), not just the top line.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise ER2.2</span>
+    <ol>
+      <li>A retailer plans to grow its store count from 600 to 640 next year (stores open evenly through the year) and expects comparable sales growth of 3%. Sales per store this year were $50m. Estimate next year's revenue.</li>
+      <li>Using the table above, compute Costco's average growth over the five years, and a version that removes the effect of the 53rd week (assume the extra week added about 1.9% to fiscal 2023's sales). Which would you use as a base rate, and why?</li>
+      <li>A software company has RPO of $5bn, 60% expected within twelve months, and this year's revenue of $4bn. What share of next year's revenue is contracted if revenue grows 10%? What else would you need to know before relying on that number?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Average stores \((600 + 640)/2 = 620\), because new stores trade for half the year on average. Sales per store \(50 \times 1.03 = 51.5\). Revenue \(\approx 620 \times 51.5 = \$31.9\text{bn}\), up 6.4% on \(600 \times 50 = 30\text{bn}\). (New stores usually start below the average, so this is an upper estimate; a fuller model has a ramp-up curve for new stores.)</p>
+      <p><b>2.</b> Raw average: \((15.8 + 6.8 + 5.0 + 8.2 + 10.1)/5 = 9.2\%\). Adjusted: fiscal 2023 becomes about \(1.068/1.019 - 1 = 4.8\%\) and fiscal 2024 about \(1.050 \times 1.019 - 1 = 7.0\%\), so the average is about \((15.8 + 4.8 + 7.0 + 8.2 + 10.1)/5 = 9.2\%\): the calendar effect cancels over the five years but distorts each year it touches. As a base rate for the next five years, the 2022 inflation year argues for using a figure below 9%, and for splitting growth into store growth and comparable sales.</p>
+      <p><b>3.</b> Contracted: \(0.6 \times 5 = 3\text{bn}\); next year's revenue \(4.4\text{bn}\), so 68%. Before relying on it: what kinds of contract make up the RPO (multi-year enterprise deals behave differently from monthly subscriptions), the renewal rate of contracts ending next year, and the trend in the twelve-month share.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Revenue">
+    <div class="q" data-answer="3">
+      <div class="q-text">Volume grows 5% and price 2%. Revenue grows...</div>
+      <div class="q-opts"><button class="q-opt">7.0%</button><button class="q-opt">3.0%</button><button class="q-opt">10.0%</button><button class="q-opt">7.1%</button></div>
+      <div class="q-explain"><b>Multiply.</b> \(1.05 \times 1.02 = 1.071\).</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does research on base rates say about high revenue growth?</div>
+      <div class="q-opts"><button class="q-opt">It persists for about ten years</button><button class="q-opt">It tends to fade toward the economy's growth, faster for larger companies</button><button class="q-opt">It is unrelated to company size</button><button class="q-opt">It accelerates after a 53-week year</button></div>
+      <div class="q-explain"><b>Fade.</b> Persistence is weak; a forecast of sustained high growth needs a stated reason.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What are remaining performance obligations?</div>
+      <div class="q-opts"><button class="q-opt">Contracted revenue not yet recognised, including amounts not yet billed</button><button class="q-opt">Deferred revenue on the balance sheet</button><button class="q-opt">Management's revenue guidance</button><button class="q-opt">Orders that customers may cancel at any time</button></div>
+      <div class="q-explain"><b>RPO ⊇ deferred revenue.</b> Deferred revenue is what has been billed or collected; RPO adds contracted amounts not yet billed.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="costs">
+  <div class="section-head">
+    <span class="section-num">ER2.3</span>
+    <div><h2>Costs, Working Capital and Investment</h2><p>From revenue to operating profit, and the cash the business needs in order to grow.</p></div>
+  </div>
+
+  <p class="lead-p">Once revenue is set, the rest of the operating forecast answers two questions. How much of each dollar of revenue becomes operating profit? And how much cash must the business put back in, as working capital and as equipment, to produce next year's revenue? The second question is where most forecasts are weakest, because its effects show up only in cash.</p>
+
+  <h3 id="margins">Gross margin and operating costs</h3>
+  <p>The <b>gross margin</b> moves with things you can investigate: the prices of inputs, the company's pricing power, and the mix of products. Costco's gross margin rose from 12.1% to 12.8% over five years; at its scale, each tenth of a point is about $300m of gross profit, so the reasons (mix, membership-driven pricing, fuel) deserve a paragraph each in your notes. Adobe's has been between 87.7% and 89.3%: for software, the gross margin is almost a constant, and the forecast work is in operating costs.</p>
+  <p><b>Operating costs</b> are where operating leverage (ER1.1) lives. Forecasting every cost as a fixed share of revenue assumes all costs are variable, which removes operating leverage from the model. A better approach splits the costs:</p>
+  <div class="eq"><span class="eq-label">Operating costs with a fixed part</span>
+    $$\text{Opex}_t = F_{t-1}\,(1 + i) + v \times \text{Revenue}_t$$
+    <dl class="eq-legend"><dt>F</dt><dd>the fixed part of operating costs (head office, most of R&amp;D, rent), growing each year with cost inflation \(i\)</dd><dt>v</dt><dd>the variable part per dollar of revenue (commissions, payment fees, shipping)</dd></dl>
+    <p class="eq-plain">When revenue grows faster than costs inflate, the fixed part shrinks as a share of revenue and the margin widens. When revenue falls, the fixed part does not, and the margin narrows faster.</p>
+  </div>
+  <p>Use history to set the split: if costs rose 4% in a year when revenue rose 10%, a large part is fixed. Adobe's fiscal 2025 operating costs were 18.1% of revenue for research and development, 27.3% for sales and marketing and 6.6% for general and administration. Its operating margin was 36.6%, against 31.3% in fiscal 2024, which included the $1bn Figma termination fee (ER1.1). Strip one-off items like that out of the base year before forecasting margins, or the fade will be from the wrong level.</p>
+  <p><b>Stock-based compensation</b> is a real cost paid in shares, not cash (ER1.4). Forecast it as a share of revenue from history (0.3% of revenue at Costco; 6.8% to 8.9% at Adobe), include it in operating costs, add it back in cash from operations, credit it to share capital, and let it add shares (ER2.4). A model that leaves it out of costs because it is "non-cash" overstates profit; a model that leaves out the shares overstates earnings per share.</p>
+
+  <h3 id="wc">Working capital from days</h3>
+  <p>Receivables, inventory and payables are forecast as days of the flow that creates them, the same ratios as ER1.4, read backwards. Days are better drivers than percentages of revenue because they describe behaviour: how long customers take to pay, how long stock sits, how long the company takes to pay its suppliers.</p>
+  <div class="eq"><span class="eq-label">Working-capital balances from days</span>
+    $$\begin{aligned} \text{Receivables}_t &= \text{Revenue}_t \times \frac{\text{DSO}}{365} \\[6pt] \text{Inventory}_t &= \text{COGS}_t \times \frac{\text{DIO}}{365} \\[6pt] \text{Payables}_t &= \text{COGS}_t \times \frac{\text{DPO}}{365} \end{aligned}$$
+    <p class="eq-plain">The change in each balance goes to the cash flow statement: rising receivables and inventory use cash, rising payables provide it. Deferred revenue is forecast as a share of revenue and, when it rises, provides cash.</p>
+  </div>
+  <p>With constant days, working capital grows with revenue, so growth itself uses (or releases) cash. Northbeam's receivables plus inventory minus payables and deferred revenue is about 5.2% of revenue in year 1, so each extra $100m of revenue ties up about $5m of cash. Costco's year-end days (inventory 26.7, receivables 4.8, payables 31.2) add to almost nothing: its working capital barely grows with sales, which is one reason it can grow without raising money. Adobe's deferred revenue, 29% of revenue at the end of fiscal 2025, works the other way: growth releases cash, because customers pay before the service is delivered.</p>
+
+  <h3 id="capex">Capital spending and depreciation</h3>
+  <p>Fixed assets are forecast with the roll-forward of ER1.2. Depreciation is either a share of opening PP&amp;E (as in Northbeam's model) or, more precisely, a schedule of each year's capex depreciated over its useful life, which the notes disclose by asset class.</p>
+  <div class="eq"><span class="eq-label">PP&amp;E schedule</span>
+    $$\begin{aligned} \text{D\&A}_t &= d \times \text{PP\&E}_{t-1} \\[6pt] \text{PP\&E}_t &= \text{PP\&E}_{t-1} + \text{Capex}_t - \text{D\&A}_t \end{aligned}$$
+    <dl class="eq-legend"><dt>d</dt><dd>the depreciation rate, roughly 1 ÷ the average remaining useful life</dd></dl>
+  </div>
+  <p>Capital spending has two parts. <b>Maintenance capex</b> keeps the existing business running (replacing worn-out equipment and refreshing stores); depreciation is a rough guide to it. <b>Growth capex</b> adds capacity. The ratio of capex to depreciation shows the mix. Costco's rose from 2.05 in fiscal 2022 to 2.41 in fiscal 2026 ($6,435m of capex against $2,674m of depreciation and amortisation): it is opening warehouses. Adobe's was 0.22 in fiscal 2025 ($179m against $818m, most of which is amortisation of intangible assets from acquisitions, not wear on equipment): a software company's growth investment runs through the income statement as R&amp;D and sales costs, not through capex.</p>
+  <p>The key consistency test is that capex must support the revenue you forecast. If a business needs a roughly constant amount of fixed assets per dollar of revenue, capex must cover depreciation plus the extra assets that growth requires:</p>
+  <div class="eq"><span class="eq-label">Capex consistent with growth</span>
+    $$\begin{aligned} \text{Capex}_t &\approx \text{D\&A}_t + k \times \Delta\text{Revenue}_t \\[6pt] \Delta\text{Revenue}_t &= \text{Revenue}_t - \text{Revenue}_{t-1} \end{aligned}$$
+    <dl class="eq-legend"><dt>k</dt><dd>PP&amp;E per dollar of revenue (capital intensity): 0.30 for Northbeam in year 0; about 0.12 for Costco at the end of fiscal 2026 ($35.6bn of PP&amp;E on $303bn of revenue)</dd></dl>
+    <p class="eq-plain">For Northbeam's bull case (13% growth in year 1) that is \(30 + 0.30 \times 130 = 69\), or 6.1% of revenue, which is why the bull scenario in ER2.5 raises capex to 6%.</p>
+  </div>
+
+  <h3 id="tax">Tax</h3>
+  <p>Forecast the <b>effective tax rate</b> (tax expense ÷ profit before tax) from history and the tax note, not the headline statutory rate. The US federal rate is 21%; state taxes and foreign profits move a company's rate either way. Costco's effective rate was between 24.4% and 25.9% over the five years; Adobe's between 15.5% and 20.8%, below the federal rate in every year. The tax note's rate reconciliation explains the difference line by line, and tells you which parts are likely to persist. Cash taxes can differ from the expense because of deferred taxes; for most companies the difference is small enough to ignore in a first model, but for companies with large tax-depreciation benefits or losses carried forward it is not.</p>
+
+  <div class="worked"><div class="w-head">Is Northbeam's base case internally consistent?</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Capital intensity.</b> PP&amp;E ÷ revenue is 0.30 in year 0. With capex at 5% of revenue and depreciation at 10% of opening PP&amp;E, it is 0.298 in year 1 and drifts up to 0.317 by year 5, because growth slows while capex stays at 5% of revenue. Roughly stable: consistent.</li>
+      <li><b>Working capital.</b> Days are held constant, so working capital grows exactly with revenue. Consistent, if there is no reason for customers or suppliers to change their terms.</li>
+      <li><b>Margins.</b> The operating margin rises from 16.0% in year 0 to 16.2% in year 1 and is 16.0% by year 5, because depreciation on the growing asset base offsets the rest. No operating leverage is assumed, because SG&amp;A is 20% of revenue throughout. That is a choice: with part of SG&amp;A fixed, the margin would rise.</li>
+      <li><b>Cash.</b> Cash grows from 120 to 346 over five years, because free cash flow (107 rising to 150) far exceeds dividends and buybacks. Nothing in the model uses it.</li>
+    </ol>
+    <div class="answer">The base case hangs together operationally, but it leaves a growing pile of cash with no use. A real forecast would state the capital-allocation policy (more buybacks, debt repayment, acquisitions), because it changes earnings per share and returns. ER2.4 adds the tools.</div>
+  </div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise ER2.3</span>
+    <ol>
+      <li>A company's operating costs were $400m on revenue of $1,000m. Over the past three years, costs rose about 3% a year in years when revenue was flat. Estimate the fixed and variable parts, then forecast costs and the operating margin before depreciation for revenue of $1,100m with 3% cost inflation.</li>
+      <li>Northbeam's year-2 PP&amp;E: compute depreciation, capex and closing PP&amp;E (year-1 PP&amp;E 324.5; year-2 revenue 1,174.47).</li>
+      <li>Costco's capex was 2.41 times its depreciation in fiscal 2026. If maintenance capex equals depreciation, how much was growth capex? Name two reasons this split could be wrong.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Costs rising 3% with flat revenue suggests mostly fixed costs growing with inflation; a reasonable split is fixed about $300m and variable about 10% of revenue (100 on 1,000). Next year: \(300 \times 1.03 + 0.10 \times 1{,}100 = 309 + 110 = 419\). Margin before depreciation: \((1{,}100 - 419)/1{,}100 = 61.9\%\) against 60.0% now. All-variable costs would have kept it at 60%.</p>
+      <p><b>2.</b> Depreciation \(0.10 \times 324.5 = 32.45\); capex \(0.05 \times 1{,}174.47 = 58.72\); PP&amp;E \(324.5 + 58.72 - 32.45 = 350.77\).</p>
+      <p><b>3.</b> \(6{,}435 - 2{,}674 = 3{,}761\) ($m). It could be wrong because depreciation is based on historical cost, so replacing assets at today's prices costs more than the depreciation of old ones (maintenance is understated), and because "maintenance" spending such as remodelling old warehouses can also raise their sales.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Costs and investment">
+    <div class="q" data-answer="2">
+      <div class="q-text">Forecasting every operating cost as a fixed percentage of revenue...</div>
+      <div class="q-opts"><button class="q-opt">is the most accurate approach</button><button class="q-opt">overstates working capital</button><button class="q-opt">removes operating leverage from the model</button><button class="q-opt">is required by accounting standards</button></div>
+      <div class="q-explain"><b>All costs become variable.</b> The margin then cannot change with revenue, which is rarely true.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A company's capex is far above its depreciation for several years. The likeliest reading?</div>
+      <div class="q-opts"><button class="q-opt">It is investing to add capacity (growth capex)</button><button class="q-opt">Its assets are wearing out faster</button><button class="q-opt">It is overstating profit</button><button class="q-opt">Its tax rate is falling</button></div>
+      <div class="q-explain"><b>Growth.</b> Costco, opening warehouses, ran at 2.4 times depreciation in fiscal 2026.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Receivable days rise from 30 to 40 with revenue unchanged. What happens?</div>
+      <div class="q-opts"><button class="q-opt">Net income falls by the increase in receivables</button><button class="q-opt">Cash from operations falls by the increase in receivables; net income is unchanged</button><button class="q-opt">The balance sheet stops balancing</button><button class="q-opt">Revenue rises</button></div>
+      <div class="q-explain"><b>Timing, not profit.</b> The same sales are collected later, so cash is lower and profit is not.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="financing">
+  <div class="section-head">
+    <span class="section-num">ER2.4</span>
+    <div><h2>Financing, the Cash Plug and Circularity</h2><p>Debt, cash, dividends, buybacks and shares, and the loop that interest creates.</p></div>
+  </div>
+
+  <p class="lead-p">The operating forecast says how much cash the business generates. The financing part of the model decides where it goes: to lenders as repayments, to shareholders as dividends and buybacks, or into the bank. When the business needs more than it generates, the financing part decides where that comes from. This is also where the one genuine piece of circular logic in a model appears.</p>
+
+  <h3 id="debt">The debt schedule and the revolver</h3>
+  <p>Each kind of debt gets its own roll-forward (ER1.2): opening balance, plus new borrowing, minus repayments, gives the closing balance. <b>Term debt</b> (bonds and term loans) follows its contractual schedule: the maturities are listed in the debt note. A <b>revolving credit facility</b> (the revolver) is a bank line the company draws and repays as it needs cash, like an overdraft. Models use it as the balancing item: the company keeps a minimum amount of cash, and the revolver covers any shortfall and is repaid first from any surplus.</p>
+  <div class="eq"><span class="eq-label">The revolver as the balancing item</span>
+    $$\begin{aligned} R_t &= \max\!\bigl(0,\; R_{t-1} + C_{\min} - P_t\bigr) \\[6pt] C_t &= P_t + R_t - R_{t-1} \end{aligned}$$
+    <dl class="eq-legend">
+      <dt>P<sub>t</sub></dt><dd>cash before the revolver: opening cash plus cash from operations, minus capex, scheduled repayments, dividends and buybacks</dd>
+      <dt>R<sub>t</sub>, C<sub>t</sub></dt><dd>closing revolver and closing cash</dd>
+      <dt>C<sub>min</sub></dt><dd>the minimum cash the company keeps</dd>
+    </dl>
+    <p class="eq-plain">If cash before the revolver falls short of the minimum, the revolver grows by the gap and cash ends at the minimum. If there is a surplus, it repays the revolver first, and only then does cash rise above the minimum.</p>
+  </div>
+  <p>The same structure can carry other policies. A <b>cash sweep</b> applies surplus cash to repaying term debt early (common in leveraged buyout models). A target leverage policy sets buybacks so that net debt stays at a chosen multiple of operating profit. Whatever the policy, write it down and make it one formula, so the model says something definite about what happens to cash.</p>
+
+  <h3 id="interest">Interest and the circularity</h3>
+  <p>Interest for a year depends on how much debt was outstanding during it. Charging interest on the opening balance is simple but wrong whenever the balance changes a lot within the year: a company that borrows in March pays interest from March. The usual compromise is the average of the opening and closing balances:</p>
+  <div class="eq"><span class="eq-label">Interest on the average balance</span>
+    $$\text{Interest}_t = r \times \frac{D_{t-1} + D_t}{2}$$
+    <p class="eq-plain">The same applies to interest earned on cash. The trouble is that the closing balance \(D_t\) is not known until the year's cash flow is known, and the cash flow depends on net income, which depends on interest.</p>
+  </div>
+  <p>That is a loop: interest → net income → cash before the revolver → closing revolver → interest. A spreadsheet reports it as a circular reference. There is nothing wrong with the logic, since the loop has one consistent answer. It is found by <b>fixed-point iteration</b>: guess the closing balance (the opening one will do), compute the year, use the resulting closing balance as the next guess, and repeat until it stops changing.</p>
+  <div class="eq"><span class="eq-label">Why the loop settles quickly</span>
+    $$\begin{aligned} e_{k+1} &\approx \lambda \, e_k \\[6pt] \lambda &= \frac{r}{2}\,(1 - \tau)\,(1 - p) \end{aligned}$$
+    <dl class="eq-legend">
+      <dt>e<sub>k</sub></dt><dd>the error in the guessed closing balance after pass k</dd>
+      <dt>r, τ, p</dt><dd>the interest rate on the balance that moves, the tax rate and the dividend payout ratio</dd>
+    </dl>
+    <p class="eq-plain">An error of $1 in the guessed revolver changes interest by r/2, net income by (r/2)(1 − τ), and retained cash by that times (1 − p), which is the next error. At 7%, 25% tax and 30% payout, λ ≈ 0.018: each pass removes 98% of the remaining error.</p>
+  </div>
+
+  <details class="deep"><summary>Deriving λ, and when iteration can fail</summary><div class="deep-body">
+    <p>Write the year as a function: given a guess \(x\) for the closing revolver, the model computes a new closing revolver \(f(x)\). The answer is the fixed point \(x^* = f(x^*)\). Within the range where the revolver is drawn, \(f(x) = R_{t-1} + C_{\min} - P_t(x)\), and \(P_t\) depends on \(x\) only through interest: \(\partial(\text{Interest})/\partial x = r/2\), so \(\partial(\text{NI})/\partial x = -(r/2)(1-\tau)\), and since dividends are a share \(p\) of net income, \(\partial P_t/\partial x = -(r/2)(1-\tau)(1-p)\). So \(f'(x) = \lambda = (r/2)(1-\tau)(1-p)\), a constant, and each pass multiplies the error by \(\lambda\).</p>
+    <p>Iteration converges whenever \(|\lambda| < 1\), which needs an interest rate near 200% to fail. In practice, spreadsheet circularity "fails" for other reasons: an error value (such as #REF!) enters the loop and, because every cell in the loop depends on every other, it cannot clear itself even after the cause is fixed. Hence the <b>circuit breaker</b>: an input cell that, when switched on, sets interest to zero or to the opening-balance version, breaking the loop so the errors can clear. Some modelling standards avoid circularity altogether by charging interest on opening balances, or by copying the converged values in with a macro.</p>
+  </div></details>
+
+  <div class="worked"><div class="w-head">Solving the loop by algebra: Northbeam with $150m of buybacks</div><div class="w-body">
+    <p>Year 1 as in ER2.1, but buybacks of 150 instead of 20, so the company must borrow. Revolver rate 7%, opening revolver 0, minimum cash 50.</p>
+    <ol class="w-steps">
+      <li>Closing cash will be at the minimum, 50, so interest earned is \(0.03 \times (120 + 50)/2 = 2.55\). Call the closing revolver \(x\); its interest is \(0.07 \times x/2 = 0.035x\).</li>
+      <li>Profit before tax \(177.1 - 11.4 + 2.55 - 0.035x = 168.25 - 0.035x\); net income \(126.19 - 0.02625x\); dividends 30% of that, so retained profit is \(88.33 - 0.018375x\).</li>
+      <li>The rest of cash from operations (depreciation, stock-based pay, working capital) adds 34.16. Cash before the revolver: \(120 + 34.16 - 54.5 - 20 - 150 + 88.33 - 0.018375x = 17.99 - 0.018375x\).</li>
+      <li>The revolver fills the gap to 50: \(x = 50 - (17.99 - 0.018375x)\), so \(x(1 - 0.018375) = 32.01\) and \(x = 32.61\).</li>
+    </ol>
+    <div class="answer">The closing revolver is $32.61m, with interest of $1.14m on it. The Circularity Solver below reaches the same number in eight passes from the opening balances; algebra finds it directly because the loop is linear. The factor 0.018375 is the λ of the box above.</div>
+  </div></div>
+
+  <p>In a spreadsheet, enable <b>iterative calculation</b> (in Excel: File → Options → Formulas; the default limits are 100 iterations and a maximum change of 0.001) and add the circuit-breaker switch. In code, write the loop explicitly, as <code>model.py</code> does in ER2.5.</p>
+
+  <div class="demo"><div class="demo-head"><span>🔁</span><h4>Circularity Solver</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-circ"></div></div>
+
+  <h3 id="shareholders">Dividends, buybacks and the share count</h3>
+  <p>Dividends are usually forecast as a payout ratio of net income, or as a dividend per share growing at the company's stated policy. <b>Special dividends</b> must not be extrapolated. Costco paid $9,041m of dividends in fiscal 2024, against $2,183m and $2,458m in the following two years: it declared $19.36 a share that year, including a one-off special dividend of $15 a share. A model that ran fiscal 2024's payout forward would be wrong by billions a year.</p>
+  <p>Buybacks are a policy choice, and for some companies they absorb most of the free cash flow. Adobe's buybacks rose from $3,950m in fiscal 2021 to $11,281m in fiscal 2025, 1.6 times its net income that year. They reduce the share count, but the number of shares bought depends on the price paid, which the model has to assume. Shares issued as pay add to the count. Northbeam's model uses one assumed share price for both:</p>
+  <div class="eq"><span class="eq-label">Share count and earnings per share</span>
+    $$\begin{aligned} N_t &= N_{t-1} + \frac{\text{SBC}_t - \text{Buybacks}_t}{\text{Price}} \\[6pt] \text{EPS}_t &= \frac{\text{Net income}_t}{(N_{t-1} + N_t)/2} \end{aligned}$$
+    <dl class="eq-legend"><dt>N</dt><dd>shares outstanding at the end of the year (millions)</dd><dt>SBC</dt><dd>stock-based compensation, treated as shares issued at the assumed price</dd></dl>
+    <p class="eq-plain">Reported EPS uses the weighted average share count over the year; the average of opening and closing is the usual approximation. Diluted EPS also counts unvested awards and options that would become shares (the treasury stock method), which the 10-K's EPS note reconciles.</p>
+  </div>
+  <p>The assumed buyback price links the model to valuation: if the shares are expensive, the same dollars buy fewer of them, and the EPS boost is smaller. ER3 closes the loop by valuing the shares.</p>
+
+  <h3 id="checks">The checks every model needs</h3>
+  <p>A model is finished when its checks are built, not when its statements are. Each check is a row of differences that should be zero (or a flag that should be false), summed into one cell at the top of the model.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Check</th><th>Formula (should be zero)</th><th>What it catches</th></tr></thead>
+    <tbody>
+      <tr><td>Balance sheet balances</td><td>assets − liabilities − equity</td><td>Any missing or mis-signed link between the statements</td></tr>
+      <tr><td>Cash ties</td><td>balance-sheet cash − (opening cash + net change in the cash flow statement)</td><td>A cash flow statement built separately from the balance sheet</td></tr>
+      <tr><td>Retained earnings roll forward</td><td>RE − (opening RE + net income − dividends)</td><td>Dividends or buybacks taken from the wrong line</td></tr>
+      <tr><td>Roll-forwards</td><td>PP&amp;E, debt and share capital each against their schedule</td><td>Capex or depreciation missing from one statement</td></tr>
+      <tr><td>Rows follow drivers</td><td>each forecast line recomputed from its drivers</td><td>Hard-coded numbers and broken formulas, which balance perfectly</td></tr>
+      <tr><td>Policy holds</td><td>cash ≥ minimum; no revolver while cash is spare; no negative balances</td><td>A balancing item doing something impossible</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="exercise"><span class="ex-title">Exercise ER2.4</span>
+    <ol>
+      <li>In the Circularity Solver, set the revolver rate to 60%. How many passes does the loop take, and what are λ and the measured ratio? Why does it still converge?</li>
+      <li>A company has $500m of term debt at 5% repaying $100m at the end of each year. Compute year-1 interest on the opening balance and on the average balance. Which is closer to the truth, and when would neither be?</li>
+      <li>A company with 200m shares, a share price of $50 and stock-based compensation of $100m a year wants to keep its share count flat. How much must it spend on buybacks? What happens to that number if the share price doubles?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> λ = \(0.30 \times 0.75 \times 0.70 = 0.1575\): 15 passes instead of 8, but still convergent, since λ is well below 1. The measured ratio of successive changes matches λ once the first pass is out of the way.</p>
+      <p><b>2.</b> Opening: \(0.05 \times 500 = 25\). Average: \(0.05 \times (500 + 400)/2 = 22.5\). If the repayment is at the end of the year, the opening balance was outstanding all year and 25 is right; the average is right for repayments spread through the year. Neither is right for a large repayment early or late in the year; then use the actual date, or quarterly periods.</p>
+      <p><b>3.</b> SBC of $100m at $50 is 2m new shares, so it must buy back 2m shares, which also costs $100m: buybacks equal to stock-based compensation keep the count flat (at the same price). If the price doubles, the SBC dollars also buy half as many shares, so the answer stays $100m; but if SBC is set as a number of shares instead (as grants often are), the cost of offsetting it doubles.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Financing and circularity">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does charging interest on average debt make a model circular?</div>
+      <div class="q-opts"><button class="q-opt">Because interest rates change during the year</button><button class="q-opt">Closing debt depends on cash flow, which depends on net income, which depends on interest</button><button class="q-opt">Because the opening balance is unknown</button><button class="q-opt">It does not</button></div>
+      <div class="q-explain"><b>The loop.</b> Interest → net income → cash → revolver → interest.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What is a circuit breaker in a model?</div>
+      <div class="q-opts"><button class="q-opt">A cap on the revolver</button><button class="q-opt">A rule that stops buybacks when cash is low</button><button class="q-opt">A check that the balance sheet balances</button><button class="q-opt">A switch that cuts the interest loop so error values can clear</button></div>
+      <div class="q-explain"><b>Breaks the loop.</b> Error values cannot clear from inside a circular reference.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Costco's fiscal 2024 dividends were about four times the following years'. How should a forecast treat them?</div>
+      <div class="q-opts"><button class="q-opt">As a one-off special dividend: forecast regular dividends from the ordinary policy</button><button class="q-opt">As the new run-rate</button><button class="q-opt">Average the last three years</button><button class="q-opt">Ignore dividends altogether</button></div>
+      <div class="q-explain"><b>Special.</b> $15 of the $19.36 declared per share was a one-off.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="scenarios">
+  <div class="section-head">
+    <span class="section-num">ER2.5</span>
+    <div><h2>Scenarios, Sensitivities and Modelling with AI</h2><p>Which assumptions matter, how to show a range, and where AI helps to build and check a model.</p></div>
+  </div>
+
+  <p class="lead-p">A single forecast hides its uncertainty. The tools in this section show it: scenarios tell a few coherent stories, sensitivity tables show how an output responds to two assumptions at once, and tornado charts rank every assumption by its effect. The section ends with the part of modelling where AI is genuinely fast, and the checks that make that speed safe.</p>
+
+  <h3 id="scenario-design">Scenarios that hang together</h3>
+  <p>A scenario is a complete, internally consistent story, not a single assumption moved. In a bear case, slower growth usually comes with weaker pricing (lower gross margin), costs that do not fall as fast as revenue (higher SG&amp;A as a share), and customers who pay later and stock that moves slower (more days). In a bull case, faster growth needs more capex and working capital. "Everything 10% better" is not a scenario; it ignores the links that make the model worth building.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Northbeam</th><th>Bear</th><th>Base</th><th>Bull</th></tr></thead>
+    <tbody>
+      <tr><td>Growth, year 1 → year 5</td><td>2% → 1%</td><td>9% → 4%</td><td>13% → 6%</td></tr>
+      <tr><td>Gross margin</td><td>37%</td><td>40%</td><td>42%</td></tr>
+      <tr><td>SG&amp;A, % of revenue</td><td>21%</td><td>20%</td><td>19.5%</td></tr>
+      <tr><td>Capex, % of revenue</td><td>4.5%</td><td>5%</td><td>6%</td></tr>
+      <tr><td>Receivable / inventory days</td><td>40 / 45</td><td>30 / 36</td><td>30 / 36</td></tr>
+      <tr><td><b>Year-5 EPS</b></td><td>$0.95</td><td>$1.70</td><td>$2.25</td></tr>
+      <tr><td><b>Year-5 operating margin</b></td><td>11.7%</td><td>16.0%</td><td>18.5%</td></tr>
+      <tr><td><b>Free cash flow, years 1–5 ($m)</b></td><td>375</td><td>649</td><td>768</td></tr>
+    </tbody>
+  </table></div>
+  <p>Notice the asymmetry: the bear case loses more EPS (−$0.75) than the bull case gains (+$0.55). Costs that do not shrink with revenue make the downside steeper. Notice also that the bull case's free cash flow rises less than its earnings, because it invests more. Analysts often attach probabilities to scenarios; the probability-weighted outcome is a better central estimate than the base case when the scenarios are asymmetric.</p>
+
+  <h3 id="sensitivity">Sensitivity tables and tornado charts</h3>
+  <p>A <b>two-way sensitivity table</b> recomputes an output for a grid of values of two drivers: growth against margin is the classic. It shows how the drivers interact, and whether a small change in one can be offset by the other. A <b>tornado chart</b> moves each driver one step down and one step up from the base case, one at a time, and sorts the drivers by the size of the effect. The widest bars are where research effort pays.</p>
+  <p>For Northbeam's year-5 EPS, the ranking is: growth (±2 points: −$0.17 / +$0.19), tax rate (±5 points: ±$0.12), gross margin and SG&amp;A (±1 point each: ±$0.11), buybacks (±$20m: −$0.06 / +$0.07), capex, interest rate, then receivable and inventory days, which hardly move EPS at all. Switch the output to free cash flow and the order changes: capex goes to the top, the days move up from the bottom, and growth drops to sixth, because the extra revenue needs extra working capital and equipment. The right ranking depends on which output you care about. That is the lesson of the lab: pick the output that drives your valuation (usually free cash flow, ER3), then let the chart tell you what to research.</p>
+
+  <div class="demo"><div class="demo-head"><span>🌪️</span><h4>Scenarios and Sensitivities</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-scen"></div></div>
+
+  <h3 id="ai">Modelling with AI</h3>
+  <p>AI assistants are good at the mechanical parts of modelling: laying out a structure, writing formulas and code, turning a 10-K's discussion of revenue into a draft driver tree, summarising what management said about margins. They are bad, in specific and predictable ways, at producing a model you can rely on. The table pairs each task with its usual failure and the check that catches it.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Task</th><th>Typical failure</th><th>The check</th></tr></thead>
+    <tbody>
+      <tr><td>Draft the layout and schedules</td><td>Misses a link (stock-based pay never reaches equity); plugs the balance sheet with an "other" line</td><td>The six checks of ER2.4; reject any balancing line</td></tr>
+      <tr><td>Write formulas or model code</td><td>Sign errors in working capital; hard-coded numbers; interest on the wrong balance</td><td>Property tests: identities hold for thousands of random inputs (below)</td></tr>
+      <tr><td>Build a driver tree from the 10-K</td><td>Plausible drivers the company does not report; mixes segments</td><td>Ask for the quoted sentence and the item for each driver; read it</td></tr>
+      <tr><td>Summarise guidance from a call</td><td>Rounds a range into a point; takes last year's guidance; invents a figure</td><td>Quote and date for every number; compare with the release</td></tr>
+      <tr><td>Suggest assumptions</td><td>Extrapolates the latest year; ignores base rates; invents "consensus"</td><td>Compare every driver with five years of history and a base rate; source every external number</td></tr>
+      <tr><td>Audit an existing spreadsheet</td><td>Reports formula patterns but misses a hard-code in one cell</td><td>Rows-follow-drivers check computed, not read</td></tr>
+    </tbody>
+  </table></div>
+  <p>The approach that works is to let the AI draft, and to make the checks automatic so that you never rely on reading the draft carefully. For a model in code, that means tests. The model below is the one behind the labs in this chapter (the labs run a line-for-line JavaScript port, checked against it on 300 random sets of drivers to within \(10^{-11}\)).</p>
+
+<pre data-lang="python" data-title="model.py: a five-year three-statement model">"""A five-year three-statement forecast for Northbeam Ltd, a fictional company.
+Drivers go in, statements come out, and the balance sheet balances because every
+line is linked to the others, not because anything is forced."""
+from dataclasses import dataclass
+import pandas as pd
+
+@dataclass
+class Drivers:
+    g1: float = 0.09            # revenue growth in year 1 ...
+    g5: float = 0.04            # ... fading in a straight line to year 5
+    gross_margin: float = 0.40
+    sga: float = 0.20           # cash SG&amp;A, share of revenue
+    sbc: float = 0.01           # stock-based compensation, share of revenue
+    dep_rate: float = 0.10      # depreciation, share of opening PP&amp;E
+    capex: float = 0.05         # share of revenue
+    dso: float = 30             # days of receivables (on revenue)
+    dio: float = 36             # days of inventory (on cost of goods sold)
+    dpo: float = 30             # days of payables (on cost of goods sold)
+    def_rev: float = 0.04       # deferred revenue, share of revenue
+    tax: float = 0.25
+    r_debt: float = 0.06        # interest rate on term debt
+    r_rev: float = 0.07         # interest rate on the revolving credit facility
+    r_cash: float = 0.03        # interest earned on cash
+    repay: float = 20           # scheduled term-debt repayment, $m a year
+    min_cash: float = 50        # cash kept on hand; the revolver funds any shortfall
+    payout: float = 0.30        # dividends, share of net income
+    buyback: float = 20         # $m a year
+    price: float = 18           # share price for buybacks and shares issued as pay, $
+    average_interest: bool = True   # interest on average balances (makes the model circular)
+
+# Last reported year (year 0), $m; shares in millions
+OPEN = dict(rev=1000.0, cash=120.0, ar=80.0, inv=60.0, ppe=300.0, gw=90.0, ap=50.0, defrev=40.0,
+            term=200.0, revolver=0.0, cap=150.0, treasury=0.0, re=210.0, shares=100.0)
+
+def year(o, d, g):
+    """One forecast year from the opening balances o. Returns closing balances and lines."""
+    rev = o["rev"] * (1 + g)
+    cogs = rev * (1 - d.gross_margin)
+    sga, sbc = rev * d.sga, rev * d.sbc
+    da = o["ppe"] * d.dep_rate
+    ebit = rev - cogs - sga - sbc - da
+    capex = rev * d.capex
+    ar, inv = rev * d.dso / 365, cogs * d.dio / 365
+    ap, defrev = cogs * d.dpo / 365, rev * d.def_rev
+    repay = min(d.repay, o["term"])
+    term = o["term"] - repay
+    k = 0.5 if d.average_interest else 0.0       # weight on the closing balance
+    revolver, cash = o["revolver"], o["cash"]     # first guess at the closing balances
+    for _ in range(100):                          # fixed-point iteration: the circularity
+        interest = (d.r_debt * ((1 - k) * o["term"] + k * term)
+                    + d.r_rev * ((1 - k) * o["revolver"] + k * revolver))
+        income = d.r_cash * ((1 - k) * o["cash"] + k * cash)
+        pbt = ebit - interest + income
+        ni = pbt * (1 - d.tax)
+        div = max(ni, 0) * d.payout
+        cfo = (ni + da + sbc - (ar - o["ar"]) - (inv - o["inv"])
+               + (ap - o["ap"]) + (defrev - o["defrev"]))
+        pre = o["cash"] + cfo - capex - repay - div - d.buyback     # cash before the revolver
+        new_rev = max(0.0, o["revolver"] + d.min_cash - pre)
+        new_cash = pre + new_rev - o["revolver"]
+        done = abs(new_rev - revolver) + abs(new_cash - cash) &lt; 1e-9
+        revolver, cash = new_rev, new_cash
+        if done:
+            break
+    shares = o["shares"] + (sbc - d.buyback) / d.price
+    c = dict(rev=rev, cash=cash, ar=ar, inv=inv, ppe=o["ppe"] + capex - da, gw=o["gw"],
+             ap=ap, defrev=defrev, term=term, revolver=revolver, cap=o["cap"] + sbc,
+             treasury=o["treasury"] - d.buyback, re=o["re"] + ni - div, shares=shares)
+    lines = dict(revenue=rev, ebit=ebit, net_interest=interest - income, net_income=ni,
+                 eps=ni / ((o["shares"] + shares) / 2), cfo=cfo, capex=capex, fcf=cfo - capex,
+                 dividends=div, cash=cash, revolver=revolver, net_debt=term + revolver - cash)
+    return c, lines
+
+def forecast(d, years=5):
+    o, cols = dict(OPEN), {}
+    for t in range(1, years + 1):
+        g = d.g1 + (d.g5 - d.g1) * (t - 1) / (years - 1)
+        o, cols[f"Y{t}"] = year(o, d, g)
+        assets = o["cash"] + o["ar"] + o["inv"] + o["ppe"] + o["gw"]
+        claims = (o["ap"] + o["defrev"] + o["term"] + o["revolver"]
+                  + o["cap"] + o["treasury"] + o["re"])
+        cols[f"Y{t}"]["check"] = assets - claims
+    return pd.DataFrame(cols)
+
+if __name__ == "__main__":
+    print(forecast(Drivers()).round(2).to_string())</pre>
+<pre data-lang="text" data-title="Output (Python 3.9, pandas 2.3.3), $m except EPS">                   Y1       Y2       Y3       Y4       Y5
+revenue       1090.00  1174.47  1250.82  1316.48  1369.14
+ebit           177.10   190.70   202.58   212.31   219.51
+net_interest     7.37     5.16     2.69     0.00    -2.89
+net_income     127.30   139.16   149.91   159.23   166.80
+eps              1.28     1.40     1.52     1.62     1.70
+cfo            161.46   178.95   193.53   206.80   218.38
+capex           54.50    58.72    62.54    65.82    68.46
+fcf            106.96   120.23   130.98   140.97   149.92
+dividends       38.19    41.75    44.97    47.77    50.04
+cash           148.77   187.25   233.26   286.47   346.35
+revolver         0.00     0.00     0.00     0.00     0.00
+net_debt        31.23   -27.25   -93.26  -166.47  -246.35
+check            0.00     0.00    -0.00     0.00     0.00</pre>
+  <p>Read the output as a check of the text. Year 1 is the worked example of ER2.1: revenue 1,090, net income 127.30, cash from operations 161.46. The check row is zero to two decimals in every year; the "−0.00" in year 3 is a rounding residue of about \(10^{-13}\), which is why automated checks compare with a tolerance rather than with exact zero. Net interest turns negative in year 5 because spare cash earns more than the shrinking term debt costs.</p>
+  <p>Tests turn the identities into code. The test below draws 2,000 random sets of drivers, including extreme ones (negative growth, 90% margins, zero tax), runs five years of each, and checks that the balance sheet balances, that cash never falls below the minimum, that the revolver is never drawn while cash is spare, and that retained earnings roll forward.</p>
+<pre data-lang="python" data-title="test_model.py: property tests for the model">"""Property tests: for 2,000 random sets of drivers, every year of the model must
+satisfy the accounting identities. Usage: python test_model.py [module name]"""
+import importlib
+import random
+import sys
+
+m = importlib.import_module(sys.argv[1] if len(sys.argv) &gt; 1 else "model")
+
+def random_drivers(rng):
+    u = rng.uniform
+    return m.Drivers(g1=u(-0.3, 0.4), g5=u(-0.2, 0.2), gross_margin=u(0.05, 0.9),
+                     sga=u(0, 0.5), sbc=u(0, 0.1), dep_rate=u(0.02, 0.3), capex=u(0, 0.2),
+                     dso=u(0, 120), dio=u(0, 150), dpo=u(0, 120), def_rev=u(0, 0.3), tax=u(0, 0.4),
+                     r_debt=u(0, 0.15), r_rev=u(0, 0.2), r_cash=u(0, 0.08), repay=u(0, 80),
+                     min_cash=u(0, 200), payout=u(0, 1), buyback=u(0, 150), price=u(5, 60),
+                     average_interest=rng.random() &lt; 0.8)
+
+def problems(d):
+    out, o = [], dict(m.OPEN)
+    for t in range(1, 6):
+        g = d.g1 + (d.g5 - d.g1) * (t - 1) / 4
+        c, ln = m.year(o, d, g)
+        assets = c["cash"] + c["ar"] + c["inv"] + c["ppe"] + c["gw"]
+        claims = (c["ap"] + c["defrev"] + c["term"] + c["revolver"]
+                  + c["cap"] + c["treasury"] + c["re"])
+        if abs(assets - claims) &gt; 1e-6:
+            out.append(f"Y{t}: assets - claims = {assets - claims:,.2f}")
+        if c["cash"] &lt; d.min_cash - 1e-6:
+            out.append(f"Y{t}: cash {c['cash']:,.2f} below the minimum")
+        if c["revolver"] &lt; -1e-9 or (c["revolver"] &gt; 1e-6 and c["cash"] &gt; d.min_cash + 1e-6):
+            out.append(f"Y{t}: revolver {c['revolver']:,.2f} with cash {c['cash']:,.2f}")
+        if abs(c["re"] - (o["re"] + ln["net_income"] - ln["dividends"])) &gt; 1e-6:
+            out.append(f"Y{t}: retained earnings do not roll forward")
+        o = c
+    return out
+
+rng = random.Random(7)
+cases = [m.Drivers()] + [random_drivers(rng) for _ in range(1999)]
+failed = [(i, p) for i, d in enumerate(cases) if (p := problems(d))]
+print(f"{m.__name__}: {len(cases)} driver sets, {len(failed)} failed")
+for i, p in failed[:2]:
+    print(f"  case {i}: {p[0]}" + (f" (+{len(p) - 1} more)" if len(p) &gt; 1 else ""))</pre>
+<pre data-lang="text" data-title="Output: the model, then the copy with two signs changed">model: 2000 driver sets, 0 failed
+model_draft: 2000 driver sets, 2000 failed
+  case 0: Y1: assets - claims = 28.19 (+4 more)
+  case 1: Y1: assets - claims = 40.52 (+4 more)</pre>
+  <p>The second run is against <code>model_draft.py</code>, a copy of the model with two signs changed: the increases in receivables and inventory are added instead of subtracted in cash from operations, the "working-capital signs flipped" bug of the Model Builder. (The copy was made by hand for this demonstration; it is the kind of error a drafted model often contains.) The draft runs, prints plausible numbers, and fails every one of the 2,000 cases. A reviewer reading the code could miss the sign; the test cannot.</p>
+  <p>The same idea works in a spreadsheet: build the checks row first, then let the assistant fill the schedules, and accept nothing until every check is zero across all years and scenarios. A prompt for the assumption work, where AI is most likely to invent things, can be as plain as this:</p>
+<pre data-lang="text" data-title="A prompt for an assumption log">For each driver in the list below, using only the attached 10-K and
+earnings-call transcript:
+1. Quote the sentence(s) that bear on it, with the section or page.
+2. Give the company's reported figures for the last five years, if reported;
+   otherwise say "not reported".
+3. Do not suggest a value for the forecast. Do not use any figure that is not
+   in the attachments.
+
+Drivers: comparable sales growth; new store openings; gross margin;
+SG&amp;A as a share of revenue; capex; inventory days; effective tax rate; buyback policy.</pre>
+  <p>The prompt asks for evidence, not for a forecast, and forbids outside numbers. You then choose each value yourself, with the evidence beside it, and the answers are checkable against the filing (ER1.5's reconciliation applies to every figure it returns).</p>
+
+  <div class="callout warn"><span class="callout-title">Consensus and guidance figures need a source</span>Asked for "consensus revenue for next year", a general-purpose assistant without access to a data provider may produce a precise-looking number that comes from nowhere. Consensus estimates are licensed data; get them from the provider your firm subscribes to, record the date, and never paste them (or any non-public model) into a tool your firm has not approved for that data.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise ER2.5</span>
+    <ol>
+      <li>In the Scenarios lab, choose free cash flow, years 1–5 as the output. Which drivers move up the tornado compared with EPS, and why?</li>
+      <li>Design a bear case for a subscription software company. Which five drivers would you change, in which direction, and how do they link to each other?</li>
+      <li>Write two more property tests for <code>model.py</code>: one for the PP&amp;E roll-forward, one that checks that EPS falls when buybacks are set to zero (all else equal). Would the second one always hold?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Capex moves to the top, and receivable and inventory days rise from the bottom to the middle: they change cash directly but profit only slightly (through interest). Growth falls from first to sixth, because faster growth also ties up more working capital and needs more capex, which absorbs much of its extra profit within five years. Tax, gross margin and SG&amp;A, which hit profit and cash alike, stay near the top.</p>
+      <p><b>2.</b> Lower new subscriptions (growth); higher churn (growth, and higher sales and marketing to replace lost customers); smaller price increases (growth and gross margin); lower billings in advance (deferred revenue falls as a share of revenue, a cash outflow); continued stock-based compensation even as the share price falls (more dilution per dollar). The links: churn raises the marketing needed for the same net growth, and a falling share price makes SBC cost more shares.</p>
+      <p><b>3.</b> PP&amp;E: for each year, closing PP&amp;E equals opening plus capex minus depreciation, within a tolerance. The buyback test would usually hold, but not always: buybacks spend cash that earns interest, and when the share price is very high relative to earnings, the earnings lost on the cash spent can exceed the per-share boost from fewer shares. A property test that fails on legitimate inputs is a wrong test, which is itself worth knowing before you trust a model's "obvious" behaviour.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Scenarios and AI">
+    <div class="q" data-answer="2">
+      <div class="q-text">What makes a bear case a scenario rather than a sensitivity?</div>
+      <div class="q-opts"><button class="q-opt">It uses lower numbers</button><button class="q-opt">It has a probability attached</button><button class="q-opt">Several linked drivers change together in a consistent story</button><button class="q-opt">It covers five years</button></div>
+      <div class="q-explain"><b>Consistency.</b> A sensitivity moves one or two drivers; a scenario moves everything the story implies.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In Northbeam's tornado for year-5 EPS, receivable days barely matter. Why might they still deserve research?</div>
+      <div class="q-opts"><button class="q-opt">They move free cash flow and cash a lot, which drive valuation and funding</button><button class="q-opt">They change revenue</button><button class="q-opt">They change the tax rate</button><button class="q-opt">They do not</button></div>
+      <div class="q-explain"><b>Pick the output.</b> Days are a cash driver, not an earnings driver.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why are property tests well suited to checking an AI-drafted model?</div>
+      <div class="q-opts"><button class="q-opt">They make the model faster</button><button class="q-opt">They check that the forecast is accurate</button><button class="q-opt">They replace the need for scenarios</button><button class="q-opt">They test identities on thousands of inputs, so an error does not depend on a reviewer spotting it</button></div>
+      <div class="q-explain"><b>Automatic.</b> They prove consistency, not accuracy: no test tells you whether 9% growth is right.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Build, break, solve and stress a model.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A company's revenue is $2,000m, growing 6% next year; its gross margin is 35%, inventory days 60 and payable days 45 (both on cost of goods sold). Forecast next year's inventory and payables and the cash used by the change in each, if this year's balances were $210m and $160m.</li>
+      <li><span class="lvl e">warm-up</span>Northbeam's balance sheet is out by 175.97 in year 5 when one of the Model Builder's bugs is on, and by 30.00 in year 1. Which bug is it, and why does the gap grow?</li>
+      <li><span class="lvl m">core</span>Solve by algebra: EBIT 100; term-debt interest 10; tax 25%; no dividends; revolver at 8% on the average balance, opening revolver 0; minimum cash 20; cash before the revolver, ignoring revolver interest, is −30. Find the closing revolver and its interest.</li>
+      <li><span class="lvl m">core</span>Adobe's RPO at the end of fiscal 2025 was $22,520m, 65% expected within twelve months. If fiscal 2026 revenue grows 9%, what share was contracted at the start of the year? What would you check before using this to set the growth forecast?</li>
+      <li><span class="lvl m">core</span>Costco's fiscal 2026 capex was $6,435m and depreciation and amortisation $2,674m; PP&amp;E was $35,633m on revenue of $303,154m. Using the capex-consistency formula of ER2.3, what revenue growth would capex at this level support if maintenance capex equals depreciation? Comment.</li>
+      <li><span class="lvl h">challenge</span>A colleague's bull case for Northbeam raises growth to 13% fading to 6% and changes nothing else. Explain what is wrong, quantify the year-1 capex the growth needs, and list every other driver you would review for the bull case to hang together.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Revenue \(2{,}120\); cost of goods sold \(0.65 \times 2{,}120 = 1{,}378\). Inventory \(1{,}378 \times 60/365 = 226.5\); payables \(1{,}378 \times 45/365 = 169.9\). Inventory rises 16.5 (cash used); payables rise 9.9 (cash provided); net cash used 6.6.</p>
+      <p><b>2.</b> "D&amp;A not added back". Cash from operations is short by each year's depreciation, and the shortfall accumulates in cash: 30.00 in year 1, and by year 5 the sum of five years of depreciation (30.00 + 32.45 + 35.08 + 37.82 + 40.63 = 175.97). The lower cash also earns less interest, but that reduces cash and retained earnings by the same amount, so it does not change the gap.</p>
+      <p><b>3.</b> Let \(R\) be the closing revolver. Its interest is \(0.04R\), which reduces cash by \(0.75 \times 0.04R = 0.03R\) after tax. Cash before the revolver is \(-30 - 0.03R\), and the revolver fills the gap to the minimum: \(R = 20 - (-30 - 0.03R) = 50 + 0.03R\), so \(R = 50/0.97 = 51.55\), with interest \(0.04 \times 51.55 = 2.06\).</p>
+      <p><b>4.</b> Contracted: \(0.65 \times 22{,}520 = 14{,}638\); revenue \(23{,}769 \times 1.09 = 25{,}908\); share 56.5%, about the same as the previous year's 56%. Before using it: the mix of contracts in RPO, renewal rates, any large multi-year deals, and the trend in the twelve-month share (74% in fiscal 2019, 65% now).</p>
+      <p><b>5.</b> Capital intensity \(k = 35{,}633/303{,}154 = 0.118\). Growth capex \(6{,}435 - 2{,}674 = 3{,}761\) supports extra revenue of \(3{,}761/0.118 \approx 32{,}000\), about 10.6% growth: close to the 10.1% achieved. Comment: the formula is rough (new warehouses take time to reach full sales; maintenance capex at today's prices exceeds historical-cost depreciation), but the order of magnitude says Costco's capex is consistent with its growth.</p>
+      <p><b>6.</b> Growth without the investment it needs: the model shows free cash flow the business cannot produce. Year 1 needs about \(30 + 0.30 \times 130 = 69\) of capex (6.1% of revenue) against 56.5 at 5%. Also review: working-capital days (does faster growth come with easier credit terms?), gross margin (is growth bought with lower prices?), SG&amp;A (marketing to win the growth; or operating leverage if costs are partly fixed), the revolver (does the company need to borrow?), and payouts.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">L. K. C. Chan, J. Karceski and J. Lakonishok, "The Level and Persistence of Growth Rates"</span><span class="rl-meta">Journal of Finance, 2003</span><span class="rl-why">The evidence that high growth does not persist; read it before forecasting any company's growth five years out.</span></li>
+    <li><span class="rl-title">M. J. Mauboussin, D. Callahan and D. Majd, The Base Rate Book</span><span class="rl-meta">Credit Suisse, 2016; free online</span><span class="rl-why">Base rates for sales growth, margins and other drivers, by company size and starting point.</span></li>
+    <li><span class="rl-title">P. Pignataro, Financial Modeling and Valuation: A Practical Guide to Investment Banking and Private Equity</span><span class="rl-meta">Wiley</span><span class="rl-why">A complete three-statement model built step by step in a spreadsheet, on a real company.</span></li>
+    <li><span class="rl-title">S. Benninga, Financial Modeling</span><span class="rl-meta">MIT Press</span><span class="rl-why">Pro forma statements, the plug and circularity treated carefully, with spreadsheet technique.</span></li>
+    <li><span class="rl-title">The FAST Standard; the ICAEW Financial Modelling Code</span><span class="rl-meta">fast-standard.org; icaew.com</span><span class="rl-why">Two free modelling standards: layout, formula and checking rules that make models reviewable.</span></li>
+    <li><span class="rl-title">McKinsey &amp; Company (T. Koller, M. Goedhart, D. Wessels), Valuation</span><span class="rl-meta">Wiley</span><span class="rl-why">The chapters on forecasting performance tie the drivers to value; continue with ER3.</span></li>
+    <li><span class="rl-title">The 10-Ks of Costco and Adobe used here</span><span class="rl-meta">EDGAR; accession numbers above</span><span class="rl-why">Item 7 for the drivers; the revenue, PP&amp;E, debt, tax and EPS notes for the schedules.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Drivers in, statements out, checks always.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="What a model is for">Make beliefs explicit; show what you must believe; find the assumptions that matter; expose inconsistent stories; compare with results.</div>
+    <div class="flash" data-front="Model layout">Inputs → historicals → schedules → statements → outputs → checks. One formula per row; no hard-codes; blue inputs, black formulas.</div>
+    <div class="flash" data-front="Forecast order">Revenue → costs → working capital → capex/PP&amp;E → interest and tax → net income → payouts → cash flow → cash or revolver → checks.</div>
+    <div class="flash" data-front="Why it balances">Cash comes from the cash flow statement, built from every other balance's change. Never force it with an "other" line.</div>
+    <div class="flash" data-front="Out by a line vs twice a line">Equal to a line: missing from one statement. Twice a line: wrong sign.</div>
+    <div class="flash" data-front="Price and volume">1 + g = (1 + g_volume)(1 + g_price). 4% and 3% give 7.12%.</div>
+    <div class="flash" data-front="Base rates">High growth fades, faster for big companies. A forecast above the base rate needs a stated reason.</div>
+    <div class="flash" data-front="RPO">Contracted, unrecognised revenue, billed or not. Adobe: 56% of fiscal 2025 revenue contracted at the start.</div>
+    <div class="flash" data-front="Opex with a fixed part">Opex = F(1 + i) + v × revenue. All-variable costs remove operating leverage.</div>
+    <div class="flash" data-front="Working capital from days">AR = revenue × DSO/365; inventory and payables on COGS. Growth with constant days uses cash.</div>
+    <div class="flash" data-front="Capex consistent with growth">Capex ≈ D&amp;A + k × Δrevenue, k = PP&amp;E per $ of revenue. Costco capex/D&amp;A 2.4.</div>
+    <div class="flash" data-front="Revolver">R = max(0, R₀ + C_min − P). Draws to keep minimum cash; repaid first from surplus.</div>
+    <div class="flash" data-front="Circularity">Interest on average debt → loop. Iterate; error shrinks by λ = (r/2)(1 − τ)(1 − p) a pass. Circuit breaker.</div>
+    <div class="flash" data-front="Scenarios vs sensitivities">Scenario: a consistent story moving linked drivers. Sensitivity grid and tornado: one or two drivers at a time, ranked by effect.</div>
+    <div class="flash" data-front="AI and models">Let it draft; make the checks automatic: six identity checks, property tests, a source for every external number.</div>
+  </div>
+  <div class="callout key"><span class="callout-title">Your deliverable for this chapter</span>
+    <p>Extend the spreadsheet from ER1 (five years of your company's statements, typed in) into a forecast model:</p>
+    <ol>
+      <li><b>An inputs sheet</b> with every driver for five forecast years, each with its source (10-K item, call transcript, your reasoning) and its five-year history beside it.</li>
+      <li><b>Schedules</b> for revenue (a driver tree, not a growth rate), working capital, PP&amp;E, debt and the revolver, equity and the share count.</li>
+      <li><b>Three linked statements</b> and the <b>six checks</b> of ER2.4, summed into one cell that is zero.</li>
+      <li><b>Bear, base and bull scenarios</b> on a switch, each a written story of two or three sentences, and <b>a sensitivity table</b> for the output that matters most.</li>
+      <li>If you used AI, <b>an error log</b>: what it drafted, which check caught what.</li>
+    </ol>
+    <p>Keep it to one company and do it properly. ER3 values the company from this model.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Model Builder, plant a mystery bug five times and identify each one from the checks and the statements before revealing it.</li>
+      <li>In the Circularity Solver, find the buyback level at which the revolver is first drawn in year 1, and explain the number from the worked example.</li>
+      <li>In the Scenarios lab, find a pair of drivers whose sensitivity table shows a strong interaction, and one whose table is nearly the sum of two separate effects.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-er-02.js"></script>
+</body>
+</html>
