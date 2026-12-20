@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Observability 3 · Distributed Tracing with OpenTelemetry — The One Guide</title>
+<meta name="description" content="Distributed tracing from the span up: traces, span kinds, status, self time and the critical path read from real traces; context propagation inside a JVM and across HTTP and Kafka with W3C traceparent and baggage; instrumenting Spring Boot 4 with Micrometer Observation and the OpenTelemetry SDK, and what the semantic conventions change; head and tail sampling, measured.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="44" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Observability · Chapter 3 · The One Guide Library</span>
+      <h1>Distributed Tracing with <span class="accent">OpenTelemetry</span></h1>
+      <p class="lede">A metric tells you that checkouts got slow; a trace tells you which of the eleven things a checkout does got slow, in which service, and why. This chapter builds tracing from the ground up on three real Spring Boot services: what a span is, how a trace is stitched together across threads, HTTP calls and Kafka messages, how Spring Boot 4 and OpenTelemetry produce spans for you and when you write them yourself, and how sampling decides which traces you can still look at tomorrow.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>OB1, OB2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="52" y="66" width="116" height="10" rx="3" fill="rgba(var(--phase-rgb),.6)"/><rect x="62" y="86" width="92" height="10" rx="3" fill="rgba(var(--phase-rgb),.45)"/><rect x="70" y="106" width="78" height="10" rx="3" fill="rgba(var(--phase-rgb),.35)"/><rect x="74" y="126" width="66" height="10" rx="3" fill="rgba(var(--phase-rgb),.55)"/><rect x="146" y="146" width="20" height="10" rx="3" fill="rgba(var(--phase-rgb),.35)"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">OB3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Read a trace: span kinds, parent links, status and events, and find the critical path and self time of a slow request</li>
+      <li>Explain how trace context travels inside a JVM and why it gets lost on other threads, and fix it</li>
+      <li>Decode a W3C <code>traceparent</code>, propagate context through Kafka headers, and use baggage safely</li>
+      <li>Instrument a Spring Boot 4 service with Micrometer Observation and the OpenTelemetry API, export over OTLP, and choose between the Micrometer and OpenTelemetry semantic conventions</li>
+      <li>Choose between head and tail sampling, calculate what each keeps and costs, and configure both</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this chapter verifies its code</span>Every span, header and log line in this chapter was produced by three small Spring Boot 4.2.1 services (frontend, pricing, shipping) run in one JVM with <code>spring-boot-starter-opentelemetry</code>, which brings Micrometer Tracing 1.8.1 and the OpenTelemetry Java SDK 1.68.0. The frontend calls pricing over real HTTP and publishes to Kafka through the Kafka client's <code>MockProducer</code> (kafka-clients 4.4.0, no broker); shipping consumes those records. Spans were captured with the SDK's in-memory exporter, and OTLP export was sent to a small HTTP endpoint inside the test program. No Collector or tracing backend was run; their configuration is shown and labelled. The OpenTelemetry Java agent (2.34.0) is described, not run. Durations come from one run on a laptop and vary between runs.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="spans">
+  <div class="section-head">
+    <span class="section-num">OB3.1</span>
+    <div><h2>Spans, Traces and the Waterfall</h2><p>The data model, span kinds and status, and how to read where the time went.</p></div>
+  </div>
+
+  <p class="lead-p">A <strong>trace</strong> records one request's journey through a system. It is made of <strong>spans</strong>, each one timed unit of work: handling an HTTP request, calling another service, running a query, publishing a message. Each span names its parent, so the spans form a tree, and every span of the trace carries the same trace id. A tracing backend stores spans from every service, groups them by trace id, rebuilds the tree from the parent ids and draws it as a waterfall.</p>
+
+  <div class="defn"><span class="defn-term">Trace id, span id, parent</span><p>The <strong>trace id</strong> is 16 random bytes, written as 32 hex characters, chosen by the first service that sees the request. Each span gets its own 8-byte <strong>span id</strong> (16 hex characters) and records the span id of its <strong>parent</strong>. A span without a parent is the <strong>root span</strong>. Nothing else ties the spans together: if a service loses the trace id, its spans start a new, separate trace.</p></div>
+
+  <p>Here is one real span: the frontend's call to pricing while it handled the checkout of order 7, as the in-memory exporter recorded it (Spring Boot defaults).</p>
+  <pre data-lang="text" data-title="One span from the test run (order 7, frontend)"><code>name            http get
+kind            CLIENT
+trace id        51f07db1aa2eb1800b3719a9d1e661ff
+span id         60638d3f699ee256
+parent span id  25ef03bde305985f        (the frontend's SERVER span for GET /checkout/7)
+start, duration 4.8 ms after the trace started, 199.1 ms
+status          UNSET
+attributes      client.name=localhost  exception=none  http.url=http://localhost:6205/price/7
+                method=GET  outcome=SUCCESS  status=200  uri=/price/{id}
+resource        service.name=frontend, telemetry.sdk.name=opentelemetry, telemetry.sdk.version=1.68.0 …</code></pre>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+    <tbody>
+      <tr><td><b>name</b></td><td>A low-cardinality description of the operation: <code>GET /checkout/{id}</code>, not <code>GET /checkout/7</code>. Backends group by name, so ids in names create thousands of "operations".</td></tr>
+      <tr><td><b>kind</b></td><td>SERVER, CLIENT, PRODUCER, CONSUMER or INTERNAL (below).</td></tr>
+      <tr><td><b>start and end</b></td><td>Timestamps in nanoseconds since the epoch.</td></tr>
+      <tr><td><b>status</b></td><td>UNSET (the default), OK or ERROR, with an optional description.</td></tr>
+      <tr><td><b>attributes</b></td><td>Key-value pairs describing the operation. Their names should follow the <em>semantic conventions</em> (OB3.3), so that every tool understands <code>http.response.status_code</code>.</td></tr>
+      <tr><td><b>events</b></td><td>Timestamped annotations inside the span. An exception is recorded as an event named <code>exception</code> with <code>exception.type</code>, <code>exception.message</code> and <code>exception.stacktrace</code>.</td></tr>
+      <tr><td><b>links</b></td><td>References to spans in <em>other</em> traces, for work that has more than one cause (a batch consumer processing 50 messages from 50 traces).</td></tr>
+      <tr><td><b>resource</b></td><td>Who produced the span: <code>service.name</code>, version, host, pod. Shared by all telemetry from that process.</td></tr>
+      <tr><td><b>instrumentation scope</b></td><td>Which library created the span (the tracer's name), useful for telling automatic spans from your own.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="kinds">Span kinds</h3>
+  <p>The kind says how a span relates to other processes. It matters because backends use it to draw service maps and to measure network time: a CLIENT span in one service should have a SERVER span as its child in the next.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Kind</th><th>Meaning</th><th>In the test run</th></tr></thead>
+    <tbody>
+      <tr><td><b>SERVER</b></td><td>Handles a synchronous request from another process</td><td><code>http get /checkout/{id}</code> (frontend), <code>http get /price/{id}</code> (pricing)</td></tr>
+      <tr><td><b>CLIENT</b></td><td>Makes a synchronous request and waits for the answer</td><td><code>http get</code>, the frontend's RestClient call</td></tr>
+      <tr><td><b>PRODUCER</b></td><td>Sends a message; it does not wait for it to be processed</td><td><code>orders publish</code> to the Kafka topic <code>orders</code></td></tr>
+      <tr><td><b>CONSUMER</b></td><td>Processes a message sent by a producer</td><td><code>orders process</code> in shipping</td></tr>
+      <tr><td><b>INTERNAL</b></td><td>Work inside one process</td><td><code>price.lookup</code>, <code>db.query</code>, <code>stock.reserve</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>(A real JDBC call would be a CLIENT span to the database. The test program's <code>db.query</code> only sleeps, so it is INTERNAL, with a <code>db.system</code> attribute to show where such an attribute goes.)</p>
+
+  <h3 id="status">Status and errors</h3>
+  <p>Status is set by instrumentation, following rules from the semantic conventions. For HTTP: a <strong>server</strong> span is an error for 5xx responses but not for 4xx (a 404 is the client's mistake, and the server did its job); a <strong>client</strong> span is an error for 4xx and 5xx (the call did not get what it wanted). Order 13 in the test run fails in pricing, and the error travels up the trace:</p>
+  <pre data-lang="text" data-title="Order 13, status of each span (test run)"><code>frontend  http get /checkout/{id}  SERVER    ERROR   exception=IllegalStateException  status=500
+frontend    http get               CLIENT    ERROR   exception=InternalServerError    status=500
+pricing       http get /price/{id} SERVER    ERROR   exception=IllegalStateException  status=500
+pricing         price.lookup       INTERNAL  ERROR   event: exception "no price for order 13"
+pricing           db.query         INTERNAL  UNSET   (finished normally before the exception)</code></pre>
+  <p>Each ERROR span carries an <code>exception</code> event with the stack trace. When you open a failed trace, look for the <em>deepest</em> span with an error that is not explained by a child: here <code>price.lookup</code>. The spans above it are the error propagating, not separate failures.</p>
+
+  <h3 id="critical-path">Self time and the critical path</h3>
+  <p>A waterfall shows every span, but a slow request is slow because of the spans it had to <em>wait</em> for. Two measures answer that.</p>
+  <div class="defn"><span class="defn-term">Self time and critical path</span><p>The <strong>self time</strong> of a span is its duration minus the time covered by its children: the work it did itself. The <strong>critical path</strong> is the chain of work the root span was waiting for at each moment. Walk back from the end of the root: the child that finished last is what it was waiting for; follow it down, then continue from that child's start. Time not covered by any child belongs to the span itself. The critical path always adds up exactly to the root's duration, so it tells you how much faster the request gets if you make one thing faster.</p></div>
+
+  <div class="worked">
+    <div class="w-head">Worked example · Order 7, the slow database</div>
+    <div class="w-body">
+      <p>The frontend's root span lasted 236.2 ms. Its children were the client call to pricing (4.8 to 203.8 ms), <code>stock.reserve</code> (204.0 to 230.9 ms) and <code>orders publish</code> (231.0 to 231.3 ms). Walking back from 236.2 ms:</p>
+      <ol class="w-steps">
+        <li>231.3 to 236.2 ms: no child is running, so this is the root's own time, 4.9 ms (writing the response).</li>
+        <li><code>orders publish</code> ran from 231.0 to 231.3: 0.3 ms on the path. Then <code>stock.reserve</code>, 26.8 ms (with 0.1 and 0.2 ms of root time between them).</li>
+        <li>Before 203.8 ms the root was waiting for the client call. Inside it, pricing's server span ran from 11.0 to 202.4 ms, inside that <code>price.lookup</code>, inside that <code>db.query</code> from 13.3 to 199.8 ms: <b>186.5 ms</b>, with no children of its own.</li>
+        <li>Summing the path: db.query 186.5, stock.reserve 26.8, root 10.0, client 7.7, pricing server 4.3, price.lookup 0.5, publish 0.3 = 236.2 ms (rounded parts), the root's duration.</li>
+      </ol>
+      <p>79% of the response time was one query. Halving <code>stock.reserve</code> would save 13 ms; halving the query, 93 ms. The client span's self time, 7.7 ms, is the time between the frontend sending the request and pricing's server span starting, plus the time after it ended: network, connection handling and serialisation.</p>
+    </div>
+  </div>
+
+  <p>Order 13 shows why self time on a CLIENT span is worth reading. The client call lasted 270.3 ms, but pricing's server span only 42.0 ms; 228.3 ms of the request was spent in the client after pricing's span had ended. Something ran outside the server span: here, most likely Spring's error handling on the first error the JVM saw (the error response is rendered after the observation filter has finished), since the same failure later took a fraction of the time (in OB4's run, the second order 13 took 30 ms against 119 ms for the first). A large gap between a CLIENT span and its SERVER child is always worth investigating: it is network, queueing in front of the server, or work the server does not trace.</p>
+
+  <div class="callout warn"><span class="callout-title">Clock skew: children that start before their parents</span>Timestamps from different services come from different clocks. In the run with OpenTelemetry conventions, pricing's server span appears to start 18.4 ms after the frontend's client call began and to end 12.5 ms <em>after</em> the call had returned, which cannot happen. In another run it started 7 µs before its parent. All three services shared one JVM, but each SDK reads the wall clock when its part of a trace begins and measures durations from there, so their readings disagree slightly; across machines, clocks disagree by more. Trust durations within one service; treat sub-millisecond ordering across services with suspicion. The explorer below clips such children to their parent when it computes the critical path.</div>
+
+  <div class="demo"><div class="demo-head"><span>🧵</span><h4>Trace Waterfall Explorer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-waterfall"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB3.1</span>
+    <ol>
+      <li>In the explorer, open order 4812 (the first request). Which span has the largest share of the critical path, and why is this request slower than order 7 even though its query was faster?</li>
+      <li>A teammate names spans <code>GET /checkout/7</code>, <code>GET /checkout/8</code> and so on. What breaks, and what should the name be?</li>
+      <li>A trace shows a SERVER span in pricing with no CLIENT span above it, and the frontend's trace ends at its own SERVER span. Give two likely causes.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The frontend's own server span: 176.4 ms of its 370.7 ms is self time. The first request after start-up pays for class loading, initialising the RestClient and the Kafka producer path, and an unwarmed JIT, mostly in code that no child span covers. Pricing is also slower than for later requests (55.8 ms self). Its <code>db.query</code> (39.9 ms) is not the problem.</p>
+      <p><b>2.</b> Each order becomes its own operation, so latency per operation, service maps and span-name grouping fragment into thousands of entries, and the backend's indexes grow. Name it after the route template, <code>GET /checkout/{id}</code>, and put the id in an attribute (<code>url.path</code>) if you need it.</p>
+      <p><b>3.</b> The trace context was not sent: the frontend called pricing with an HTTP client that is not instrumented (OB3.2 shows a real case), or a proxy in between dropped the <code>traceparent</code> header. Pricing then starts a new trace. (A third cause: pricing does not accept the format the frontend sends, such as B3 versus W3C.)</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Spans and traces">
+    <div class="q" data-answer="2">
+      <div class="q-text">What ties the spans of one trace together?</div>
+      <div class="q-opts"><button class="q-opt">The same service name</button><button class="q-opt">Timestamps that overlap</button><button class="q-opt">The same trace id, and each span's parent span id</button><button class="q-opt">The same thread</button></div>
+      <div class="q-explain"><b>Ids only.</b> If the trace id is lost on the way, the spans form a separate trace.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">An HTTP server returns 404 for an unknown order. What should the SERVER span's status be?</div>
+      <div class="q-opts"><button class="q-opt">ERROR</button><button class="q-opt">UNSET: 4xx is not a server error; the calling CLIENT span is the one marked as an error</button><button class="q-opt">OK, always</button><button class="q-opt">It should not be recorded</button></div>
+      <div class="q-explain"><b>4xx is the caller's problem.</b> Server spans are errors for 5xx; client spans for 4xx and 5xx.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The critical path of a 400 ms request contains a 300 ms span. If you make that span 200 ms faster, the request becomes…</div>
+      <div class="q-opts"><button class="q-opt">At least somewhat faster, by up to 200 ms; another branch may become the critical path before the full saving is reached</button><button class="q-opt">Exactly 200 ms faster in every case</button><button class="q-opt">No faster, because spans run in parallel</button><button class="q-opt">Slower</button></div>
+      <div class="q-explain"><b>Up to the saving.</b> If a parallel branch was only slightly shorter, it takes over as the critical path.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="propagation">
+  <div class="section-head">
+    <span class="section-num">OB3.2</span>
+    <div><h2>Context Propagation</h2><p>Inside the JVM, across HTTP, through Kafka, and baggage.</p></div>
+  </div>
+
+  <p class="lead-p">A span can only name its parent if it knows which span is current. That knowledge is the <strong>trace context</strong>: the trace id, the current span id, and the sampling decision. Propagation is the job of carrying it everywhere the request goes: from one method to the next, from one thread to another, and from one process to the next in headers. Most broken traces are propagation failures.</p>
+
+  <h3 id="in-process">Inside a process: the current context</h3>
+  <p>In Java, the current context lives in a thread-local. When Spring's server instrumentation starts the span for an incoming request, it makes that span <em>current</em> on the request thread (OpenTelemetry's <code>span.makeCurrent()</code> returns a <code>Scope</code> to close afterwards). Every span started on that thread while the scope is open becomes its child, and the logging MDC gets the ids (OB4). Micrometer's Observation API and the OpenTelemetry API share this context through the bridge, which is why <code>stock.reserve</code> (an Observation) and <code>orders publish</code> (an OpenTelemetry span) are both children of the same server span.</p>
+  <p>A thread-local does not follow work to another thread. The test program opened an observation on one thread and asked five kinds of executor what they saw as the current trace:</p>
+  <pre data-lang="text" data-title="Tr3 output: the current trace on other threads"><code>request thread:                     span trace 55834eefa547a0c589a4a1dc4d0ac078, MDC traceId 55834eefa547a0c589a4a1dc4d0ac078
+plain executor:                     span trace (none), MDC traceId null
+CompletableFuture.supplyAsync:      span trace (none), MDC traceId null
+Context.taskWrapping (OTel):        span trace 55834eefa547a0c589a4a1dc4d0ac078, MDC traceId 55834eefa547a0c589a4a1dc4d0ac078
+ContextExecutorService (Micrometer):span trace 55834eefa547a0c589a4a1dc4d0ac078, MDC traceId 55834eefa547a0c589a4a1dc4d0ac078
+ThreadPoolTaskExecutor + ContextPropagatingTaskDecorator: span trace 55834eefa547a0c589a4a1dc4d0ac078, …</code></pre>
+  <p>A plain executor and <code>CompletableFuture.supplyAsync</code> (which runs on the common fork-join pool) lose the context: spans started there become new root spans, and their logs have no trace id. Each fix captures the context when the task is <em>submitted</em> and restores it while the task <em>runs</em>:</p>
+  <pre data-lang="java" data-title="Three ways to carry the context to another thread (all verified in Tr3)"><code>// OpenTelemetry: wrap any ExecutorService
+ExecutorService pool = Context.taskWrapping(Executors.newFixedThreadPool(8));
+
+// Micrometer context-propagation: also carries the MDC and other registered thread-locals
+ExecutorService pool = ContextExecutorService.wrap(Executors.newFixedThreadPool(8),
+        () -&gt; ContextSnapshotFactory.builder().build().captureAll());
+
+// Spring: a TaskDecorator on a ThreadPoolTaskExecutor
+@Bean TaskDecorator contextPropagatingTaskDecorator() { return new ContextPropagatingTaskDecorator(); }</code></pre>
+  <p>Spring Boot applies a <code>TaskDecorator</code> bean to the executor it auto-configures (the one behind <code>@Async</code>), so declaring the bean above is enough for <code>@Async</code> methods. For <code>CompletableFuture.supplyAsync</code>, always pass an executor that propagates. Reactive code (Reactor) has its own mechanism; Spring Boot's property <code>spring.reactor.context-propagation</code> (default <code>limited</code>, or <code>auto</code>) controls how much is done automatically.</p>
+
+  <h3 id="traceparent">Across processes: W3C Trace Context</h3>
+  <p>Between services the context travels in headers. The standard is <strong>W3C Trace Context</strong>, and its main header is <code>traceparent</code>. This is what pricing received for order 4812:</p>
+  <pre data-lang="text" data-title="Received by pricing (test run)"><code>traceparent: 00-9429152b4d85cddcca762bbec3b395b3-d2760e2aa9ef3804-03</code></pre>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Part</th><th>Value</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td>version</td><td><code>00</code></td><td>Format version</td></tr>
+      <tr><td>trace-id</td><td><code>9429152b…b3</code></td><td>The trace this request belongs to (32 hex characters)</td></tr>
+      <tr><td>parent-id</td><td><code>d2760e2aa9ef3804</code></td><td>The span id of the <em>caller's</em> span, here the frontend's CLIENT span; pricing's SERVER span records it as its parent</td></tr>
+      <tr><td>trace-flags</td><td><code>03</code></td><td>Bit field: <code>01</code> = sampled, <code>02</code> = the trace id is random (Trace Context Level 2). <code>03</code> = both. Unsampled requests carried <code>02</code>.</td></tr>
+    </tbody>
+  </table></div>
+  <p>A second header, <code>tracestate</code>, carries vendor-specific key-value pairs alongside (for example, OpenTelemetry's probability-sampling data under the key <code>ot</code>). An older format, <strong>B3</strong> from Zipkin, uses either one header <code>b3: {traceId}-{spanId}-{sampled}</code> or several <code>X-B3-…</code> headers. Spring Boot 4.2.1's defaults: send W3C (<code>management.tracing.propagation.produce</code> = <code>W3C</code>), accept W3C, B3 and multi-header B3 (<code>…consume</code> = <code>W3C, B3, B3_MULTI</code>). That lets a W3C service receive calls from older B3 services while it migrates.</p>
+
+  <div class="worked">
+    <div class="w-head">Worked example · A broken trace, caught in the act</div>
+    <div class="w-body">
+      <p>Boot instruments the <code>RestClient.Builder</code> it provides. The test program's frontend was changed to create its client with <code>RestClient.create(url)</code> instead, and called pricing for order 4812:</p>
+      <ol class="w-steps">
+        <li>The frontend's spans: <code>http get /checkout/{id}</code>, <code>stock.reserve</code>, <code>orders publish</code> in trace <code>d52ab235…</code>. There is <b>no CLIENT span</b>.</li>
+        <li>Pricing received <b>no traceparent</b> (it recorded <code>null</code>), so its server span started a new trace, <code>d33989d8…</code>.</li>
+        <li>In a tracing backend: two traces, the frontend's with a gap where the 60 ms pricing call was, and an orphan pricing trace. The logs agree: the frontend's lines carry <code>d52ab235…</code>, pricing's <code>d33989d8…</code>.</li>
+      </ol>
+      <p>Fix: inject <code>RestClient.Builder</code> (or <code>RestTemplateBuilder</code>, <code>WebClient.Builder</code>) and build from it. The same applies to any HTTP client you construct yourself.</p>
+    </div>
+  </div>
+
+  <h3 id="kafka">Through Kafka: headers on the record</h3>
+  <p>Messaging needs the same thing, carried in message headers. The producer <em>injects</em> the current context into the record's headers; the consumer <em>extracts</em> it and starts its span with that context as parent. The test program does both by hand with the OpenTelemetry propagator API:</p>
+  <pre data-lang="java" data-title="Shop.java (excerpt): producer and consumer"><code>// frontend: a PRODUCER span, made current, then injected into the record headers
+Span send = tracer.spanBuilder("orders publish").setSpanKind(SpanKind.PRODUCER)
+    .setAttribute("messaging.system", "kafka").setAttribute("messaging.destination.name", "orders")
+    .setAttribute("messaging.operation.type", "send").startSpan();
+try (Scope s = send.makeCurrent()) {
+    ProducerRecord&lt;String, String&gt; rec = new ProducerRecord&lt;&gt;("orders", id, payload);
+    otel.getPropagators().getTextMapPropagator().inject(Context.current(), rec.headers(), SETTER);
+    producer.send(rec);
+} finally { send.end(); }
+
+// shipping: extract, then a CONSUMER span whose parent is the producer span
+Context parent = otel.getPropagators().getTextMapPropagator().extract(Context.root(), rec.headers(), GETTER);
+Span span = tracer.spanBuilder("orders process").setParent(parent).setSpanKind(SpanKind.CONSUMER) … .startSpan();</code></pre>
+  <pre data-lang="text" data-title="The record's headers (test run)"><code>kafka record 4812 headers: traceparent=00-9429152b4d85cddcca762bbec3b395b3-4dd6b907063cf70d-03</code></pre>
+  <p>The parent id <code>4dd6b907063cf70d</code> is the <code>orders publish</code> span, and shipping's <code>orders process</code> span records it as its parent. The consumer ran half a second after the request had finished, and it is still part of the trace. In a real Spring application you would not write this code: Spring Kafka instruments <code>KafkaTemplate</code> and listener containers with observations, switched on in Boot 4.2.1 with <code>spring.kafka.template.observation-enabled=true</code> and <code>spring.kafka.listener.observation-enabled=true</code> (both <code>false</code> by default).</p>
+  <p>Parent and child is the right model for one message, one consumer. A consumer that processes a <em>batch</em> of records from many traces cannot have 50 parents; it starts its own span and adds a <strong>link</strong> to each record's context instead.</p>
+
+  <h3 id="baggage">Baggage</h3>
+  <p><strong>Baggage</strong> is application data that travels with the context, in a separate W3C header, <code>baggage: customer.tier=gold</code>. Every service downstream can read it, put it in logs, or add it to spans. In Spring Boot you name the fields to propagate and the ones to copy into the logging MDC:</p>
+  <pre data-lang="yaml" data-title="application.yaml (the OB4 runs used these properties)"><code>management:
+  tracing:
+    baggage:
+      remote-fields: customer.tier        # read from and sent in the baggage header
+      correlation:
+        fields: customer.tier             # copied into the MDC, so every log line has it</code></pre>
+  <div class="callout danger"><span class="callout-title">Baggage leaves your building</span>Baggage is sent on every outgoing call, including calls to third-party APIs, unless something strips it. Never put secrets, tokens, or personal data in it. Keep it small: it is added to every request, and servers limit header sizes.</div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB3.2</span>
+    <ol>
+      <li>Decode <code>traceparent: 00-a937185fc787113979ed6bd9182c652f-5fd6483ae50e08de-02</code>. Will the receiving service, sampling parent-based, record its spans?</li>
+      <li>An <code>@Async</code> method's logs have no trace id, but the controller's logs do. What do you add?</li>
+      <li>A batch listener receives 200 records with 200 different <code>traceparent</code> headers. How should its span relate to them?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Version 00, trace id <code>a937…652f</code>, parent span id <code>5fd6483ae50e08de</code>, flags 02: random trace id, <em>not</em> sampled. A parent-based sampler follows the parent and does not record. The context is still propagated further, and logs still carry the trace id (OB3.4 shows this in a real run).</p>
+      <p><b>2.</b> A <code>ContextPropagatingTaskDecorator</code> bean; Boot applies it to the auto-configured executor that <code>@Async</code> uses. If the method runs on your own executor, wrap that one.</p>
+      <p><b>3.</b> One CONSUMER span (in its own new trace, or under the poll loop's context) with 200 <em>links</em>, one per record context. Optionally, per-record processing spans whose parent is each record's context.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Propagation">
+    <div class="q" data-answer="3">
+      <div class="q-text">In <code>traceparent: 00-…-d2760e2aa9ef3804-03</code>, what is <code>d2760e2aa9ef3804</code>?</div>
+      <div class="q-opts"><button class="q-opt">The receiving service's span id</button><button class="q-opt">The root span's id</button><button class="q-opt">A random request id</button><button class="q-opt">The caller's span id, which becomes the parent of the receiver's span</button></div>
+      <div class="q-explain"><b>The caller's span.</b> In the run it was the frontend's CLIENT span.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why did <code>CompletableFuture.supplyAsync(task)</code> lose the trace context in the test?</div>
+      <div class="q-opts"><button class="q-opt">CompletableFuture deletes thread-locals</button><button class="q-opt">The task ran on the common fork-join pool, whose thread does not have the submitting thread's context</button><button class="q-opt">The observation had already ended</button><button class="q-opt">Sampling dropped it</button></div>
+      <div class="q-explain"><b>Different thread.</b> Pass an executor that captures and restores the context.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Which is the safest content for baggage?</div>
+      <div class="q-opts"><button class="q-opt">The user's email, for support</button><button class="q-opt">An API token, to avoid passing it separately</button><button class="q-opt">A small, non-sensitive label such as a customer tier or a tenant region</button><button class="q-opt">The request body</button></div>
+      <div class="q-explain"><b>Small and harmless.</b> Baggage goes to every downstream service, third parties included.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="instrument">
+  <div class="section-head">
+    <span class="section-num">OB3.3</span>
+    <div><h2>Instrumenting Spring Boot</h2><p>What you get for free, writing your own spans, conventions and OTLP export.</p></div>
+  </div>
+
+  <p class="lead-p">In Spring Boot 4, tracing is built on two layers. Spring's own code is instrumented with <strong>Micrometer Observation</strong>, one API that produces both metrics and spans. <strong>Micrometer Tracing</strong> turns observations into spans through a bridge, and the <strong>OpenTelemetry SDK</strong> behind the bridge records them and exports them. You can also use the OpenTelemetry API directly; both share one context.</p>
+
+  <h3 id="setup">Setting up</h3>
+  <pre data-lang="xml" data-title="pom.xml (Spring Boot 4.2.1, as in the test program)"><code>&lt;dependency&gt;
+  &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+  &lt;artifactId&gt;spring-boot-starter-opentelemetry&lt;/artifactId&gt;
+&lt;/dependency&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+  &lt;artifactId&gt;spring-boot-starter-actuator&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+  <p>The starter brings the Micrometer Tracing bridge to OpenTelemetry (<code>micrometer-tracing-bridge-otel</code>), the OpenTelemetry SDK, the OTLP exporter and Micrometer's OTLP metrics registry. That last one means it also <em>pushes metrics</em> over OTLP; if you scrape metrics with Prometheus (OB2), set <code>management.otlp.metrics.export.enabled=false</code>, as the test program did. With the starter on the classpath, Boot traces incoming HTTP requests, calls made with clients built from its <code>RestClient.Builder</code>, <code>RestTemplateBuilder</code> and <code>WebClient.Builder</code>, and anything else instrumented with observations, such as Spring Kafka once enabled.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Property (Spring Boot 4.2.1)</th><th>Default</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>management.tracing.sampling.probability</code></td><td>0.1</td><td>Head-sampling ratio (OB3.4). The test program set 1.0 to record everything.</td></tr>
+      <tr><td><code>management.opentelemetry.tracing.export.otlp.endpoint</code></td><td>none</td><td>Where to send spans, for example <code>http://otel-collector:4318/v1/traces</code></td></tr>
+      <tr><td><code>…otlp.transport</code></td><td>http</td><td>OTLP over HTTP (port 4318 by convention) or gRPC (4317)</td></tr>
+      <tr><td><code>management.opentelemetry.tracing.export.schedule-delay</code></td><td>5s</td><td>How often the batch span processor sends</td></tr>
+      <tr><td><code>…export.max-batch-size</code> / <code>max-queue-size</code></td><td>512 / 2048</td><td>Spans per export request; spans buffered before new ones are dropped</td></tr>
+      <tr><td><code>management.opentelemetry.resource-attributes.*</code></td><td>none</td><td>Extra resource attributes, for example <code>deployment.environment.name</code>; <code>service.name</code> comes from <code>spring.application.name</code></td></tr>
+      <tr><td><code>management.opentelemetry.map-environment-variables</code></td><td>true</td><td>Honour the standard <code>OTEL_*</code> environment variables</td></tr>
+      <tr><td><code>management.observations.conventions</code></td><td>micrometer</td><td>Attribute and span naming: <code>micrometer</code> or <code>opentelemetry</code> (below)</td></tr>
+      <tr><td><code>management.opentelemetry.tracing.limits.max-attributes</code></td><td>128</td><td>Attributes kept per span (also limits for events and links)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="manual">Your own spans: Observation or OpenTelemetry API</h3>
+  <p>The test program created spans both ways. An <strong>Observation</strong> is the Spring-native choice: with Boot's default handlers it becomes a span <em>and</em> a Micrometer timer (with a long-task timer while it runs), so one line gives you the trace and the metric.</p>
+  <pre data-lang="java" data-title="Shop.java (excerpt): an Observation, and nested observations"><code>Observation.createNotStarted("stock.reserve", observationRegistry)
+    .lowCardinalityKeyValue("warehouse", "north")      // becomes a span attribute and a metric tag
+    .observe(() -&gt; reserveStock(order));
+
+return Observation.createNotStarted("price.lookup", observationRegistry).observe(() -&gt; {
+    Observation.createNotStarted("db.query", observationRegistry)
+        .lowCardinalityKeyValue("db.system", "postgresql")
+        .observe(() -&gt; queryPrice(id));                // child of price.lookup
+    …
+});</code></pre>
+  <p>Use <code>lowCardinalityKeyValue</code> for values with few possibilities (they become metric tags too) and <code>highCardinalityKeyValue</code> for ids and other unbounded values (span attributes only, never metric tags, for the reasons in OB2.4). Use the <strong>OpenTelemetry API</strong> (<code>Tracer.spanBuilder</code>, as in the Kafka example) when you need what Observations do not express: a span kind such as PRODUCER, links, or events.</p>
+
+  <h3 id="semconv">Semantic conventions: two vocabularies</h3>
+  <p>OpenTelemetry's <strong>semantic conventions</strong> (version 1.45.0 as of December 2026) define names for spans and attributes, so that every backend knows that <code>http.response.status_code</code> is a status code. Spring's observations use Micrometer's own names by default. The test program ran the same three checkouts twice, the second time with <code>management.observations.conventions=opentelemetry</code>:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Span</th><th>Micrometer conventions (default)</th><th>OpenTelemetry conventions</th></tr></thead>
+    <tbody>
+      <tr><td>Frontend server span name</td><td><code>http get /checkout/{id}</code></td><td><code>GET /checkout/{id}</code></td></tr>
+      <tr><td>Server attributes</td><td><code>method</code>, <code>status</code>, <code>uri</code>, <code>outcome</code>, <code>exception</code>, <code>http.url</code></td><td><code>http.request.method</code>, <code>http.response.status_code</code>, <code>http.route</code>, <code>url.path</code>, <code>url.scheme</code>, <code>error.type</code>, <code>outcome</code></td></tr>
+      <tr><td>RestClient span</td><td><code>http get</code> with <code>method</code>, <code>status</code>, <code>uri</code>, <code>client.name</code></td><td>unchanged: <code>http get</code> with the same Micrometer attributes</td></tr>
+    </tbody>
+  </table></div>
+  <p>Two observations from the real output. First, in Boot 4.2.1 the setting changed the <em>server</em> spans but not the RestClient span, so a trace can mix both vocabularies; check your dashboards and queries against what is actually emitted. Second, the OpenTelemetry-convention server spans carried <code>error.type=none</code> on success. If your backend or Collector (OB4) expects strict OpenTelemetry names, choose <code>opentelemetry</code> and verify each span type; if your dashboards were built on Spring's names, changing the setting renames everything they query.</p>
+
+  <h3 id="otlp">Export over OTLP</h3>
+  <p>The SDK batches finished spans and sends them in the <strong>OpenTelemetry Protocol</strong>, OTLP, usually to a Collector (OB4). The test program pointed the frontend at a small HTTP endpoint inside the program and recorded what arrived:</p>
+  <pre data-lang="text" data-title="Received by the stand-in endpoint (test run, frontend only)"><code>POST /v1/traces  Content-Type: application/x-protobuf  body 719 bytes
+POST /v1/traces  Content-Type: application/x-protobuf  body 2197 bytes
+POST /v1/traces  Content-Type: application/x-protobuf  body 12508 bytes</code></pre>
+  <p>Binary protobuf over HTTP, one request per batch. The last batch held the failed checkout, whose exception events carry full stack traces; on average the frontend's ten spans cost about 1.5 KB each on the wire. If the endpoint is down, the SDK retries and then drops; its queue (2,048 spans by default) protects the application's memory. Tracing is best effort, by design.</p>
+
+  <h3 id="agent">The alternative: the OpenTelemetry Java agent</h3>
+  <p>The OpenTelemetry Java agent instruments an application without code or dependencies: it rewrites library classes at load time and covers hundreds of libraries (JDBC, Kafka, HTTP clients, gRPC, Redis…). It is configured with system properties or environment variables. Shown as configuration; not run here (agent version 2.34.0 as of December 2026):</p>
+  <pre data-lang="bash" data-title="Running with the Java agent (configuration, not run here)"><code>export OTEL_SERVICE_NAME=frontend
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+export OTEL_TRACES_SAMPLER=parentbased_traceidratio
+export OTEL_TRACES_SAMPLER_ARG=0.1
+java -javaagent:/opt/otel/opentelemetry-javaagent.jar -jar frontend.jar</code></pre>
+  <p>Choose one approach per application. The agent is the fastest way to trace many existing services, and the only way for libraries without observation support. The Spring Boot starter keeps everything in your build and your Spring configuration, works with native images, and uses Spring's own instrumentation. Running both instruments the same calls twice.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB3.3</span>
+    <ol>
+      <li>You add <code>.highCardinalityKeyValue("order.id", id)</code> and <code>.lowCardinalityKeyValue("customer.tier", tier)</code> to an observation. Where does each value end up?</li>
+      <li>Your Grafana panels query span attributes <code>http.route</code> and <code>http.response.status_code</code>, but the panels are empty for your Spring service. Why, and what are the two possible fixes?</li>
+      <li>Estimate the OTLP bandwidth of a service handling 300 requests per second with 6 spans per request, all sampled, at 1.5 KB per span. What changes with the default sampling probability?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> <code>order.id</code>: only on the span. <code>customer.tier</code>: on the span and as a tag on the observation's timer (a few values, so safe for metrics).</p>
+      <p><b>2.</b> The service uses Micrometer's conventions (<code>uri</code>, <code>status</code>). Either set <code>management.observations.conventions=opentelemetry</code> (and check which span types change, since the RestClient span did not in the run), or rename the attributes in the Collector with a transform processor (OB4.4).</p>
+      <p><b>3.</b> \(300 \times 6 \times 1.5\text{ KB} = 2.7\) MB/s, about 233 GB per day. At the default probability of 0.1, about a tenth: 0.27 MB/s, around 23 GB per day.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Instrumentation">
+    <div class="q" data-answer="0">
+      <div class="q-text">What does an Observation produce with Spring Boot's default handlers?</div>
+      <div class="q-opts"><button class="q-opt">A span and a Micrometer timer</button><button class="q-opt">Only a log line</button><button class="q-opt">Only a span</button><button class="q-opt">Only a metric</button></div>
+      <div class="q-explain"><b>Both.</b> That is the point of the Observation API: instrument once, get several signals.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What is the default value of <code>management.tracing.sampling.probability</code> in Spring Boot 4.2.1?</div>
+      <div class="q-opts"><button class="q-opt">1.0</button><button class="q-opt">0.01</button><button class="q-opt">0.1</button><button class="q-opt">0, tracing is off</button></div>
+      <div class="q-explain"><b>0.1.</b> Ten percent of traces. Developers who see "missing" traces locally have often forgotten this.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What did <code>management.observations.conventions=opentelemetry</code> change in the test run?</div>
+      <div class="q-opts"><button class="q-opt">Nothing</button><button class="q-opt">Every span, including the RestClient span</button><button class="q-opt">Only metrics</button><button class="q-opt">The server spans' names and attributes; the RestClient span kept Micrometer's naming</button></div>
+      <div class="q-explain"><b>Server spans only.</b> Verify what your version emits before relying on it.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="sampling">
+  <div class="section-head">
+    <span class="section-num">OB3.4</span>
+    <div><h2>Sampling</h2><p>Head sampling measured, tail sampling configured, and what each keeps.</p></div>
+  </div>
+
+  <p class="lead-p">A service with 200 requests per second and 8 spans per request produces \(200 \times 8 \times 86{,}400 \approx 138\) million spans a day. Storing all of them is possible and expensive, and almost nobody looks at the 99.9% of traces that were fast and successful. <strong>Sampling</strong> decides which traces to keep. Where the decision is made changes everything about what you can see afterwards.</p>
+
+  <h3 id="head">Head sampling</h3>
+  <p><strong>Head sampling</strong> decides when the trace starts, at the first service, before anything is known about how the request will go. The decision then travels in the <code>traceparent</code> flags, and every later service follows it (<strong>parent-based</strong> sampling), so traces are either complete or absent.</p>
+  <p>OpenTelemetry's ratio sampler makes the decision a function of the trace id, so it needs no shared state and gives the same answer wherever it is asked. In the Java SDK, a trace with id \(t\) is sampled at ratio \(p\) when</p>
+  $$|\,\text{int64}(\text{low 64 bits of } t)\,| \;<\; p \times (2^{63} - 1)$$
+  <p class="eq-plain">Read the last 16 hex characters of the trace id as a signed 64-bit integer; keep the trace if its absolute value is below \(p\) times the largest such integer. Since trace ids are random, this keeps a fraction \(p\) of traces.</p>
+  <p>The test program checked this rule against the SDK on 100,000 random trace ids at \(p = 0.25\): the SDK sampled 25,242 (25.24%), and the rule agreed with the SDK on all 100,000. Asking again for the same id gave the same answer, as it must: the decision depends on nothing else.</p>
+
+  <div class="worked">
+    <div class="w-head">Worked example · Boot's default, measured</div>
+    <div class="w-body">
+      <p>The frontend and pricing ran with the default <code>management.tracing.sampling.probability=0.1</code>, and the test sent 1,000 checkouts.</p>
+      <ol class="w-steps">
+        <li>The frontend exported 424 spans in <b>106 traces</b>; pricing exported 318 spans in 106 traces, and they were <b>the same 106 traces</b>. Pricing never decided for itself; it followed the flag.</li>
+        <li>Pricing saw a <code>traceparent</code> on all 1,000 calls: flags <code>03</code> on 106, <code>02</code> on 894. Unsampled requests still propagate their context.</li>
+        <li>Is 106 consistent with 10%? The number kept is binomial with \(n = 1000\), \(p = 0.1\): mean 100, standard deviation \(\sqrt{1000 \times 0.1 \times 0.9} \approx 9.5\). 106 is 0.6 standard deviations above the mean: entirely normal.</li>
+        <li>In a second run with 12 requests, 2 traces were exported, yet all 12 requests' log lines carried a trace id. Unsampled requests are still correlated in the logs (OB4); only the trace is missing.</li>
+      </ol>
+    </div>
+  </div>
+
+  <p>Head sampling is cheap and simple, and its blind spot is structural: the decision is made before the outcome is known. At 10%, nine out of ten errors and slow requests are thrown away with everything else. For a rare failure, the trace you need is probably the one you did not keep.</p>
+
+  <h3 id="tail">Tail sampling</h3>
+  <p><strong>Tail sampling</strong> decides after the trace has finished, with its outcome in view: keep every trace with an error, every trace slower than a threshold, and a small percentage of the rest. It cannot run in the services, because no single service sees the whole trace. It runs in the OpenTelemetry Collector (OB4), whose <code>tail_sampling</code> processor holds every span in memory until the trace's decision is due. Shown as configuration; not run here (Collector v0.167.0):</p>
+  <pre data-lang="yaml" data-title="Collector: tail sampling (configuration, not run here)"><code>processors:
+  tail_sampling:
+    decision_wait: 10s          # wait this long after a trace's first span (default 30s)
+    num_traces: 100000          # traces held in memory (default 50000)
+    policies:
+      - name: errors
+        type: status_code
+        status_code: {status_codes: [ERROR]}
+      - name: slow
+        type: latency
+        latency: {threshold_ms: 150}
+      - name: some-of-the-rest
+        type: probabilistic
+        probabilistic: {sampling_percentage: 5}</code></pre>
+  <p>A trace is kept if any policy says so. Two costs come with it. Memory: the Collector holds roughly (new traces per second) × <code>decision_wait</code> × (spans per trace) × (bytes per span); at 200 traces/s, 10 s, 8 spans and 1.5 KB that is about 24 MB, but at 5,000 traces/s it is 600 MB. And topology: all spans of a trace must reach the <em>same</em> Collector instance, so a scaled-out deployment needs a first layer that routes by trace id (the <code>load_balancing</code> exporter) in front of the sampling layer (OB4.4).</p>
+  <p>Head and tail sampling combine. Many systems sample at the head generously (or not at all) to bound the traffic, then tail-sample in the Collector. OpenTelemetry's newer probability-sampling scheme records the sampling probability in <code>tracestate</code> (the <code>th</code> value under the key <code>ot</code>) so that later stages can compute <em>adjusted counts</em>: how many real requests each stored trace represents. The Collector's tail sampler can read and write these values behind a feature gate.</p>
+  <div class="callout key"><span class="callout-title">Compute metrics before you sample</span>A sampled trace store cannot give you request rates or error ratios. Keep your RED metrics from unsampled data: Micrometer timers in the application (OB2), or a Collector connector that turns <em>all</em> spans into metrics before the sampler drops them (OB4.4).</div>
+
+  <div class="demo"><div class="demo-head"><span>🎯</span><h4>Sampling Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-sampling"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB3.4</span>
+    <ol>
+      <li>At a head ratio of 10%, a bug affects 0.2% of requests at 50 requests per second. How many affected traces do you keep per hour? With tail sampling that keeps all errors?</li>
+      <li>In the lab, switch to "each service flips its own coin" at 10%. What fraction of stored traces is complete, and why so few?</li>
+      <li>Your Collector tier runs 3 replicas behind a Kubernetes Service, each with <code>tail_sampling</code>. Errors are sometimes dropped although the error policy is on. Why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Affected requests per hour: \(50 \times 3600 \times 0.002 = 360\). Head 10%: about 36. Tail with an error policy: all 360 (if the bug produces ERROR spans).</p>
+      <p><b>2.</b> A trace is complete only if all its services kept their spans: \(p^3 = 0.001\) for three services, while a trace has <em>some</em> spans stored with probability \(1-(1-p)^3 \approx 0.27\). So about \(0.001/0.27 \approx 0.4\%\) of stored traces are complete. Most storage goes to fragments. Parent-based sampling avoids this.</p>
+      <p><b>3.</b> The Service spreads spans of the same trace across replicas. A replica that received only the healthy spans of a failed trace sees no error and may drop them, while another keeps the error span alone. Route by trace id with a <code>load_balancing</code> exporter layer.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Sampling">
+    <div class="q" data-answer="1">
+      <div class="q-text">With parent-based ratio sampling at 10%, why are stored traces complete?</div>
+      <div class="q-opts"><button class="q-opt">Every service samples 10% independently</button><button class="q-opt">Only the first service decides; the decision travels in the traceparent flags and every later service follows it</button><button class="q-opt">The backend repairs them</button><button class="q-opt">They are not complete</button></div>
+      <div class="q-explain"><b>One decision, propagated.</b> 106 identical traces in both services, in the measured run.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What can tail sampling do that head sampling cannot?</div>
+      <div class="q-opts"><button class="q-opt">Reduce storage</button><button class="q-opt">Run inside the application</button><button class="q-opt">Avoid memory use</button><button class="q-opt">Keep traces based on how they ended: errors, latency, attributes</button></div>
+      <div class="q-explain"><b>It sees the outcome.</b> At the cost of buffering spans in the Collector.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A sampled request's logs and an unsampled request's logs: which carry a trace id?</div>
+      <div class="q-opts"><button class="q-opt">Both</button><button class="q-opt">Only the sampled one</button><button class="q-opt">Neither</button><button class="q-opt">Only the unsampled one</button></div>
+      <div class="q-explain"><b>Both.</b> The context exists either way; sampling only decides whether spans are recorded and exported.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Critical paths, propagation bugs and sampling budgets.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A root span lasts 500 ms. Its children: A from 10 to 210 ms, B from 50 to 450 ms, C from 460 to 490 ms. Compute the root's self time and its critical path.</li>
+      <li><span class="lvl e">warm-up</span>Decode <code>00-4b4022d945c84f9e2d929b166dc08252-185a4d560b2c4098-02</code> and say what a parent-based sampler does with it.</li>
+      <li><span class="lvl m">core</span>Your traces show the frontend and the payment service in separate traces, but only for calls made from a scheduled job, not from HTTP requests. List the likely causes and how you would confirm each.</li>
+      <li><span class="lvl m">core</span>Budget: your tracing vendor charges per GB ingested; you may spend 50 GB a day. Traffic is 400 requests per second, 10 spans per request, 1.2 KB per span, 0.5% errors. Design head and tail settings that fit the budget and keep every error.</li>
+      <li><span class="lvl m">core</span>Prove that the ratio sampler is consistent: if \(p_1 &lt; p_2\), every trace sampled at \(p_1\) is also sampled at \(p_2\). Why does that matter when services use different ratios?</li>
+      <li><span class="lvl h">challenge</span>Write the critical-path algorithm in pseudocode for a span tree, handle children that overlap each other and children that extend past their parent (clock skew), and argue that the path's length equals the root's duration.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Children cover [10, 450] ∪ [460, 490], 440 + 30 = 470 ms, so self time is 30 ms. Critical path backwards from 500: root 490 to 500 (10), C 460 to 490 (30), root 450 to 460 (10), B 50 to 450 (400; it ended last among those running before 460), then A is running from 10 to 50 (40, A's part before B started), root 0 to 10 (10). Total 10 + 30 + 10 + 400 + 40 + 10 = 500 ms. A's remaining 160 ms overlapped B and are not on the path.</p>
+      <p><b>2.</b> Trace <code>4b40…8252</code>, parent span <code>185a4d560b2c4098</code>, flags 02: random id, not sampled. A parent-based sampler does not record; it still propagates the context with the same flags.</p>
+      <p><b>3.</b> A scheduled job has no incoming request, so no server span: check that the job creates an observation (or span) around its work, otherwise each outgoing call is its own root. If it does, check the client it uses (built from Boot's builder?) and whether the work hops to another executor without propagation. Confirm by logging the trace id at the start of the job and at the call site, and checking the outgoing <code>traceparent</code> header.</p>
+      <p><b>4.</b> Unsampled volume: \(400 \times 10 \times 1.2\text{ KB} \times 86{,}400 \approx 415\) GB/day. 50 GB is about 12%. Errors: \(0.005 \times 415 \approx 2.1\) GB/day if kept whole. Option: head sampling at 100% into a tail-sampling Collector with an error policy (2.1 GB), a latency policy for the slowest 1% (about 4 GB), and a probabilistic policy at 10% (about 41 GB), total about 47 GB. Head sampling alone cannot keep every error.</p>
+      <p><b>5.</b> Sampled at \(p_1\) means \(|x| &lt; p_1 M\) with \(M = 2^{63}-1\); since \(p_1 M &lt; p_2 M\), also \(|x| &lt; p_2 M\). So with different ratios, the services keep nested sets of traces: the service with the smallest ratio keeps only traces that all others keep too, and its traces are complete across those services. With independent coins this guarantee does not exist.</p>
+      <p><b>6.</b> <code>walk(span, end, lo)</code>: let \(s = \max(\text{span.start}, lo)\), \(t = \min(\text{span.end}, end)\). While \(t &gt; s\): among children starting before \(t\), choose the one whose end, clipped to \(t\), is latest; if none, stop. Record \([\text{its clipped end}, t]\) as the span's own time, recurse into it with end = its clipped end and lo = \(s\), then set \(t = \max(s, \text{child.start})\). Finally record \([s, t]\) as own time. Each step assigns a disjoint interval of \([s, t]\) either to the span or to a child's recursion, which (by induction) covers exactly its interval; so the intervals tile \([0, \text{root.end}]\) and sum to the root's duration. This is the algorithm the explorer uses.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">OpenTelemetry documentation: Traces; Context propagation; Sampling</span><span class="rl-meta">opentelemetry.io/docs/concepts</span><span class="rl-why">The concepts of this chapter from the source, with diagrams for every span kind.</span></li>
+    <li><span class="rl-title">W3C Trace Context (Level 2) and W3C Baggage</span><span class="rl-meta">w3.org/TR/trace-context-2</span><span class="rl-why">The exact header formats, including the random-trace-id flag seen as <code>02</code> in this chapter.</span></li>
+    <li><span class="rl-title">OpenTelemetry semantic conventions: HTTP spans; Messaging spans</span><span class="rl-meta">opentelemetry.io/docs/specs/semconv</span><span class="rl-why">The attribute names, status rules for client and server spans, and when to use links for batches.</span></li>
+    <li><span class="rl-title">Spring Boot reference: Observability; Tracing</span><span class="rl-meta">docs.spring.io/spring-boot</span><span class="rl-why">Every property used here, and the list of what Boot instruments.</span></li>
+    <li><span class="rl-title">Micrometer documentation: Observation API; Micrometer Tracing; Context Propagation</span><span class="rl-meta">docs.micrometer.io</span><span class="rl-why">How observations become spans and metrics, and the context-propagation library behind the executor fixes.</span></li>
+    <li><span class="rl-title">OpenTelemetry Collector: tail sampling processor README</span><span class="rl-meta">github.com/open-telemetry/opentelemetry-collector-contrib</span><span class="rl-why">All policies, the memory settings, and the scaling guidance quoted in OB3.4.</span></li>
+    <li><span class="rl-title">Benjamin H. Sigelman et al., "Dapper, a Large-Scale Distributed Systems Tracing Infrastructure"</span><span class="rl-meta">Google technical report, 2010</span><span class="rl-why">The paper behind modern tracing, including the argument for sampling.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Ids and parents, context everywhere, one decision per trace.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Trace and span">A trace = all spans with one trace id (16 bytes); each span has its own id (8 bytes) and its parent's id.</div>
+    <div class="flash" data-front="Span kinds">SERVER, CLIENT (synchronous call), PRODUCER, CONSUMER (messaging), INTERNAL.</div>
+    <div class="flash" data-front="HTTP status rules">Server span: ERROR for 5xx only. Client span: ERROR for 4xx and 5xx. Exceptions as "exception" events.</div>
+    <div class="flash" data-front="Self time">Duration minus the union of children's intervals: the work the span did itself.</div>
+    <div class="flash" data-front="Critical path">What the root was waiting for, walked back from its end; sums to the root's duration. Order 7: db.query 186.5 of 236.2 ms.</div>
+    <div class="flash" data-front="Clock skew">Spans from different services use different clocks; children can appear to start before parents.</div>
+    <div class="flash" data-front="Context in a JVM">Thread-local current context; lost on plain executors and supplyAsync. Fix: Context.taskWrapping, ContextExecutorService, ContextPropagatingTaskDecorator.</div>
+    <div class="flash" data-front="traceparent">00-{trace id}-{caller's span id}-{flags}; 01 sampled, 02 random id, 03 both.</div>
+    <div class="flash" data-front="Boot propagation defaults">Produce W3C; consume W3C, B3, B3_MULTI.</div>
+    <div class="flash" data-front="Kafka">Inject the context into record headers, extract in the consumer; batch consumers use links. Spring Kafka: observation-enabled properties (false by default).</div>
+    <div class="flash" data-front="Baggage">W3C baggage header; Boot remote-fields and correlation.fields; goes to every downstream call, so nothing sensitive.</div>
+    <div class="flash" data-front="Observation vs OTel API">Observation: span + timer, Spring-native. OTel API: span kinds, links, events.</div>
+    <div class="flash" data-front="Conventions">management.observations.conventions=opentelemetry renamed server spans (GET /checkout/{id}, http.route…); RestClient span unchanged in 4.2.1.</div>
+    <div class="flash" data-front="Head sampling">Decided at the start from the trace id; parent-based; Boot default 0.1 → 106 of 1,000 traces, identical in both services.</div>
+    <div class="flash" data-front="Tail sampling">In the Collector, after the trace ends: errors, latency, % of the rest. Costs memory; needs routing by trace id.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the explorer, compare the critical path of order 7 under both conventions, and find the span whose position shows clock skew.</li>
+      <li>In the Sampling Lab, find tail settings that keep every error and every trace over 200 ms while storing less than 8% of the span volume.</li>
+      <li>Add tracing to a Spring Boot service of your own, log the trace id, and find one place where it is lost (an executor, a client you built yourself, a scheduled job).</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-obs-03.js"></script>
+</body>
+</html>

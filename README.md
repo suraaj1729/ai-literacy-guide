@@ -46,7 +46,7 @@ Companion guides on the engineering around AI systems, written the same way (tex
 | Distributed Systems & Kafka | DS1 Failure, time and consistency · DS2 Replication and consensus (Raft) · DS3 Kafka internals · DS4 Delivery guarantees and transactions · DS5 Event-driven architecture in production |
 | Kubernetes | K1 Architecture and core objects · K2 Scheduling and resources (and the JVM in containers) · K3 Networking · K4 Stateful workloads and safe rollouts · K5 The production platform (GitOps, security, observability, GPUs and LLM serving) |
 | Spring AI in Depth | SA1 ChatClient and the model layer · SA2 Advisors, tools and MCP · SA3 RAG with Spring AI · SA4 Memory, workflows and agents · SA5 Spring AI in production |
-| Observability | OB1 Signals, SLOs and alerting · OB2 Metrics and Prometheus · OB3–OB5 coming soon (tracing with OpenTelemetry, logs and the Collector, observing LLM applications) |
+| Observability | OB1 Signals, SLOs and alerting · OB2 Metrics and Prometheus · OB3 Distributed tracing with OpenTelemetry · OB4 Logs, correlation and the Collector · OB5 coming soon (observing LLM applications) |
 
 ## Structure
 

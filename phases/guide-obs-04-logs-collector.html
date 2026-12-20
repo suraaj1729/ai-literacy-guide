@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Observability 4 · Logs, Correlation and the Collector — The One Guide</title>
+<meta name="description" content="Logs that join up with traces and metrics: structured JSON logging in Spring Boot with trace ids and baggage, where correlation breaks and how to fix it, the OpenTelemetry log data model and the Logback appender, exemplars from Prometheus to traces, and the OpenTelemetry Collector: pipelines, processors, connectors, tail sampling and deployment, with the component names of Collector v0.167.0.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="45" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Observability · Chapter 4 · The One Guide Library</span>
+      <h1>Logs, Correlation and the <span class="accent">Collector</span></h1>
+      <p class="lede">Metrics say something is wrong, traces say where, and logs say what the code was thinking at the time. They only work together if they can be joined: the same trace id in the log line, the same service name on every signal, a link from the latency graph to a real request. This chapter makes the three signals join up in Spring Boot, shows exactly where the joins break, and then builds the piece of infrastructure that sits between your services and every backend: the OpenTelemetry Collector.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>OB2, OB3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M50 80 H96 M50 110 H96 M50 140 H96" stroke="rgba(var(--phase-rgb),.5)" stroke-width="6" stroke-linecap="round"/><path d="M96 80 C120 80 118 110 140 110 M96 140 C120 140 118 110 140 110 M96 110 H140" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="3"/><rect x="140" y="96" width="30" height="28" rx="6" fill="rgba(var(--phase-rgb),.55)"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">OB4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Produce structured JSON logs in Spring Boot that carry trace ids and baggage, and close the gaps where errors are logged without them</li>
+      <li>Explain the OpenTelemetry log data model, send logs through the Logback appender, and choose between shipping stdout and exporting OTLP</li>
+      <li>Read and configure exemplars, and move from a latency graph to a trace and its logs</li>
+      <li>Design an OpenTelemetry Collector pipeline: receivers, processors in the right order, exporters with queues, and connectors</li>
+      <li>Choose agent or gateway deployments, scale tail sampling correctly, and size a Collector's memory</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this chapter verifies its code</span>Every log line, log record, exemplar and span in this chapter comes from the same Spring Boot 4.2.1 services as OB3, this time run as two separate processes (frontend and pricing) with structured logging, baggage, the OpenTelemetry Logback appender (2.34.0-alpha) and the OpenTelemetry SDK 1.68.0, and with the frontend scraped in OpenMetrics format; the Correlation Explorer replays that run. No log backend and no Collector were run. The Collector's configuration uses the component names and defaults of the Collector v0.167.0 READMEs (December 2026) and is labelled "not run"; the Collector Pipeline Lab is a simulation with its assumptions stated.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="logs">
+  <div class="section-head">
+    <span class="section-num">OB4.1</span>
+    <div><h2>Structured Logs and Correlation</h2><p>JSON lines with trace ids, and the places they go missing.</p></div>
+  </div>
+
+  <p class="lead-p">A log line written for humans (<code>pricing order 4812</code>) is easy to read and hard to search. Is 4812 an order id, a price, a port? A <strong>structured</strong> log line is a JSON object with named fields, so a log backend can index them and you can ask for "every ERROR from pricing in the last hour for customer tier gold" without regular expressions. Add the trace id as a field and every line joins up with the trace of the request that wrote it.</p>
+
+  <h3 id="structured">Structured logging in Spring Boot</h3>
+  <p>Spring Boot writes structured logs with one property: <code>logging.structured.format.console</code> (or <code>.file</code>), set to <code>ecs</code> (Elastic Common Schema), <code>logstash</code> or <code>gelf</code>. Two real lines from the test run, the first in ECS:</p>
+  <pre data-lang="json" data-title="logging.structured.format.console=ecs (frontend, real line)"><code>{"@timestamp":"2026-12-20T12:51:07.321746Z","log":{"level":"INFO","logger":"ob.Shop"},
+ "process":{"pid":16404,"thread":{"name":"http-nio-18080-exec-1"}},"service":{"name":"frontend"},
+ "message":"checkout started for order 4812","customer":{"tier":"gold"},
+ "traceId":"cf57357f72e071d94daa26525d8a5b26","spanId":"4b2aee761e8db1d5","ecs":{"version":"8.11"}}</code></pre>
+  <pre data-lang="json" data-title="logging.structured.format.console=logstash (pricing, real line)"><code>{"@timestamp":"2026-12-20T18:17:32.7688015+05:30","@version":"1","message":"pricing order 4812",
+ "logger_name":"ob.Shop","thread_name":"http-nio-auto-1-exec-1","level":"INFO","level_value":20000,
+ "traceId":"3fea023acbcc33637dc3a7840ae495f8","spanId":"a308b9fd79454186"}</code></pre>
+  <p>(Line breaks added; each is one line in the output.) Three things arrived without any code. <code>service.name</code> comes from <code>spring.application.name</code>. <code>traceId</code> and <code>spanId</code> come from the logging MDC, where Micrometer Tracing puts the current span's ids (the keys are set by <code>management.tracing.mdc.trace-id-key</code> and <code>…span-id-key</code>, default <code>traceId</code> and <code>spanId</code>). And <code>customer.tier</code> is the baggage field from OB3.2, copied into the MDC because it is listed in <code>management.tracing.baggage.correlation.fields</code>; ECS nests dotted names, so it appears as <code>"customer":{"tier":"gold"}</code>.</p>
+  <p>Without structured logging, Boot still adds the ids to its default console pattern, as <code>[traceId-spanId]</code> after the thread name:</p>
+  <pre data-lang="text" data-title="Default console format (real line)"><code>2026-12-20T18:12:21.189+05:30  INFO 25192 --- [pricing] [o-auto-1-exec-1] [9429152b4d85cddcca762bbec3b395b3-a94ca877c4ffb62d] ob.Shop : pricing order 4812</code></pre>
+  <p>Log lines from different services of one request share the trace id and differ in span id. In the test run, the frontend's "checkout started for order 4812" and pricing's "pricing order 4812" both carry <code>cf57357f…</code>, with span ids of the frontend's server span and pricing's server span. Search for the trace id and you get the request's story across services in time order.</p>
+
+  <h3 id="gaps">Where correlation breaks</h3>
+  <p>A line has a trace id only if a span was current on that thread when the line was written. The most important gap in the test run is the error itself. When pricing failed for order 13, this is what the default setup logged:</p>
+  <pre data-lang="text" data-title="An unhandled exception, logged by Tomcat (real line)"><code>2026-12-20T18:24:36.210+05:30 ERROR 26532 --- [pricing] [o-auto-1-exec-2] [                                                 ] o.a.c.c.C.[.[.[/].[dispatcherServlet] : Servlet.service() for servlet [dispatcherServlet] in context with path [] threw exception [Request processing failed: java.lang.IllegalStateException: no price for order 13] with root cause</code></pre>
+  <p>The brackets where the trace id should be are empty, and in ECS format the <code>traceId</code> field is absent. The exception escaped the controller and the observation filter, which closed the request's span before passing the exception on; Tomcat caught it and logged it outside the span. The one line you most want to find from a failed trace is the one line that cannot be found that way.</p>
+  <p>The fix is to log errors yourself, inside the request, in an exception handler. Spring MVC calls <code>@ExceptionHandler</code> methods inside the request's processing, while the span is still current. Verified in the test run:</p>
+  <pre data-lang="java" data-title="Logging errors inside the request"><code>@RestControllerAdvice
+class ErrorLogging {
+    private static final Logger log = LoggerFactory.getLogger(ErrorLogging.class);
+
+    @ExceptionHandler(IllegalStateException.class)
+    ResponseEntity&lt;String&gt; onError(IllegalStateException e) {
+        log.error("request failed: {}", e.getMessage(), e);
+        return ResponseEntity.status(500).body("failed");
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="The same failure with the handler (real line)"><code>2026-12-20T18:24:46.381+05:30 ERROR 14112 --- [pricing] [o-auto-1-exec-2] [7fed7982eeac7d07b32ef6115207b930-e3c1ffe40f1ec354] ob.Shop : request failed: no price for order 13</code></pre>
+  <p>Other common gaps, each with the cause from OB3.2: work on threads without context propagation (<code>@Async</code>, <code>CompletableFuture</code>), scheduled jobs that start no observation, Kafka listeners without observation enabled, and start-up and shutdown code. The rule: if a line could be useful during an incident, make sure it is written while a span is current.</p>
+
+  <h3 id="what-to-log">What to log, and what not</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Do</th><th>Don't</th></tr></thead>
+    <tbody>
+      <tr><td>Log decisions and state changes: "order 13 rejected: no price", "retrying payment, attempt 2 of 3"</td><td>Log every method entry and exit; traces already show the structure</td></tr>
+      <tr><td>Put variable parts in fields or parameters (<code>log.info("pricing order {}", id)</code>)</td><td>Concatenate strings into the message, which defeats grouping by message</td></tr>
+      <tr><td>Use levels consistently: ERROR needs a human, WARN is unusual but handled, INFO is a business event</td><td>Log expected conditions as ERROR, which trains everyone to ignore ERROR</td></tr>
+      <tr><td>Count things with metrics (OB2)</td><td>Log once per request to count requests; it costs far more per event</td></tr>
+      <tr><td>Treat logs as data that leaves the service</td><td>Log secrets, tokens, card numbers or personal data. The Collector can redact (OB4.4), but only what it is told to</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB4.1</span>
+    <ol>
+      <li>Your log backend groups lines by message. One service logs <code>"Fetched " + n + " rows for user " + id</code>. What happens to the grouping, and how do you fix it?</li>
+      <li>ECS output nests <code>customer.tier</code> as an object. If your backend expects a flat field named <code>customer_tier</code>, which Boot property family lets you change the JSON without code?</li>
+      <li>An exception is thrown in a <code>@KafkaListener</code>. Spring Kafka's error handler logs it. Under what condition does that line carry the trace id of the message?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Every distinct count and user produces a distinct message, so there are thousands of "groups" of one line each, and the values cannot be searched as fields. Use parameters (<code>log.info("Fetched {} rows for user {}", n, id)</code>) or, better, structured arguments so the values become fields.</p>
+      <p><b>2.</b> <code>logging.structured.json.*</code>: <code>rename</code>, <code>include</code>, <code>exclude</code> and <code>add</code> change members (for example rename <code>customer.tier</code>), and a <code>customizer</code> class can do anything else.</p>
+      <p><b>3.</b> The listener's processing must run inside a span whose parent is the record's context: enable <code>spring.kafka.listener.observation-enabled</code>, so the container creates the observation around the listener and its error handling. Without it, the line has no trace id, or the id of something unrelated.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Structured logs">
+    <div class="q" data-answer="2">
+      <div class="q-text">Where does the <code>traceId</code> field in Spring Boot's structured logs come from?</div>
+      <div class="q-opts"><button class="q-opt">The log backend adds it</button><button class="q-opt">You pass it to every log call</button><button class="q-opt">The logging MDC, where Micrometer Tracing puts the current span's ids</button><button class="q-opt">The HTTP request header, read by Logback</button></div>
+      <div class="q-explain"><b>The MDC.</b> Which is why it is missing when no span is current on the thread.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why did Tomcat's ERROR line for the failed request have no trace id?</div>
+      <div class="q-opts"><button class="q-opt">It was written after the request's span had ended, outside the observation</button><button class="q-opt">ERROR lines never carry ids</button><button class="q-opt">The request was not sampled</button><button class="q-opt">Tomcat uses a different logger</button></div>
+      <div class="q-explain"><b>Outside the span.</b> Logging in an <code>@ExceptionHandler</code> fixed it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">How do you get a baggage field such as <code>customer.tier</code> into every log line?</div>
+      <div class="q-opts"><button class="q-opt">It happens automatically for all baggage</button><button class="q-opt">Add it to every log call</button><button class="q-opt">Set it as a span attribute</button><button class="q-opt">List it in <code>management.tracing.baggage.correlation.fields</code> (and <code>remote-fields</code> to propagate it)</button></div>
+      <div class="q-explain"><b>Correlation fields</b> are copied into the MDC.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="otel-logs">
+  <div class="section-head">
+    <span class="section-num">OB4.2</span>
+    <div><h2>OpenTelemetry Logs</h2><p>The log data model, the Logback bridge, and two ways to ship.</p></div>
+  </div>
+
+  <p class="lead-p">OpenTelemetry treats logs as a third signal with its own data model, alongside spans and metrics. Unlike tracing, it does not ask you to change how you log. Your code keeps calling SLF4J and Logback; an <strong>appender</strong> bridges each log event into an OpenTelemetry <strong>log record</strong>, which the SDK batches and exports over OTLP like spans.</p>
+
+  <h3 id="model">The log record</h3>
+  <p>This is a real record produced by the frontend's WARN line for the failed order 13 (via the appender and an in-memory exporter):</p>
+  <pre data-lang="text" data-title="A log record (real, frontend)"><code>timestamp          2026-12-20T12:51:07.994995600Z
+severity           WARN  (severity number 13)
+body               pricing failed for order 13: 500 INTERNAL_SERVER_ERROR
+trace id           ca160a2763883c974c68be367e922c4c
+span id            4d26c5ff5a45ba29
+trace flags        03
+instrumentation    ob.Shop   (the logger name)
+attributes         customer.tier=silver        (from the MDC, captured by the appender)
+resource           service.name=frontend, deployment.environment.name=dev,
+                   telemetry.sdk.language=java, telemetry.sdk.name=opentelemetry, telemetry.sdk.version=1.68.0</code></pre>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><b>timestamp</b> and observed timestamp</td><td>When the event happened, and when it was seen by the pipeline (differ for logs collected from files)</td></tr>
+      <tr><td><b>severity number</b> and text</td><td>A number from 1 to 24 in six bands (TRACE 1–4, DEBUG 5–8, INFO 9–12, WARN 13–16, ERROR 17–20, FATAL 21–24), so levels from different frameworks compare; WARN = 13 above</td></tr>
+      <tr><td><b>body</b></td><td>The message (or a structured value)</td></tr>
+      <tr><td><b>trace id, span id, flags</b></td><td>First-class fields, not text in the message: the join with traces</td></tr>
+      <tr><td><b>attributes</b></td><td>Fields of this event, named with the same semantic conventions as spans (<code>exception.type</code>…)</td></tr>
+      <tr><td><b>resource, scope</b></td><td>The same resource as the service's spans and metrics, so <code>service.name</code> is identical on all three</td></tr>
+    </tbody>
+  </table></div>
+  <p>The error from the gap in OB4.1 looks like this as a record: severity ERROR, <code>exception.type</code>, <code>exception.message</code> and <code>exception.stacktrace</code> as attributes, and trace id <code>00000000000000000000000000000000</code>, span id <code>0000000000000000</code>, flags <code>00</code>. The all-zero context is OpenTelemetry's "no trace".</p>
+
+  <h3 id="appender">Wiring the Logback appender in Spring Boot</h3>
+  <p>Spring Boot 4.2.1 sets up the OpenTelemetry log pipeline for you: an <code>SdkLoggerProvider</code> with the service's resource, and OTLP export of logs when <code>management.opentelemetry.logging.export.otlp.endpoint</code> is set (batched every second by default, at most 2,048 records queued). It does not attach anything to Logback. That is two steps you do yourself: declare the appender, and give it the <code>OpenTelemetry</code> instance once the application context exists. In the test program the appender was attached in code; the equivalent configuration:</p>
+  <pre data-lang="xml" data-title="logback-spring.xml (equivalent of the test setup)"><code>&lt;configuration&gt;
+  &lt;include resource="org/springframework/boot/logging/logback/base.xml"/&gt;
+  &lt;appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender"&gt;
+    &lt;captureMdcAttributes&gt;customer.tier&lt;/captureMdcAttributes&gt;
+  &lt;/appender&gt;
+  &lt;root level="INFO"&gt;
+    &lt;appender-ref ref="CONSOLE"/&gt;
+    &lt;appender-ref ref="OTEL"/&gt;
+  &lt;/root&gt;
+&lt;/configuration&gt;</code></pre>
+  <pre data-lang="java" data-title="Connect the appender to Boot's OpenTelemetry instance"><code>@Component
+class InstallOpenTelemetryAppender implements InitializingBean {
+    private final OpenTelemetry openTelemetry;
+    InstallOpenTelemetryAppender(OpenTelemetry openTelemetry) { this.openTelemetry = openTelemetry; }
+
+    @Override public void afterPropertiesSet() {
+        OpenTelemetryAppender.install(this.openTelemetry);   // events before this point are not exported
+    }
+}</code></pre>
+  <p>The dependency is <code>io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0</code> (2.34.0-alpha in the test). In the run, the frontend exported 46 records and pricing 24 for 22 checkouts, each with the trace context of the line that produced it.</p>
+
+  <h3 id="ship">Two ways to ship logs</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>JSON to stdout, collected from the node</th><th>OTLP from the application</th></tr></thead>
+    <tbody>
+      <tr><td>How</td><td>The app writes JSON lines; Kubernetes stores them per container; a node agent (a Collector with the <code>file_log</code> receiver, or Fluent Bit) tails and forwards them</td><td>The appender sends records over OTLP to a Collector</td></tr>
+      <tr><td>If the app crashes</td><td>Lines already written are on disk and are still collected, including the crash itself</td><td>Records still in the in-memory queue are lost</td></tr>
+      <tr><td>If the pipeline is down</td><td>The app is unaffected; the agent catches up from the files (within log rotation)</td><td>The SDK retries, then drops; the app is unaffected</td></tr>
+      <tr><td>Structure</td><td>Parsed from JSON by the agent; trace ids are fields to map</td><td>Native: severity, trace context and resource are fields</td></tr>
+      <tr><td><code>kubectl logs</code></td><td>Works</td><td>Only if you also keep a console appender</td></tr>
+    </tbody>
+  </table></div>
+  <p>Many teams do both: JSON to stdout as the durable record (and for <code>kubectl logs</code>), OTLP for rich, correlated records in the observability backend. Make sure only one of them feeds each backend, or every line is stored twice.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB4.2</span>
+    <ol>
+      <li>Logback's levels are TRACE, DEBUG, INFO, WARN, ERROR. Which OpenTelemetry severity numbers would you expect the appender to use for each, given that WARN was 13?</li>
+      <li>Your OTLP log export works, but records from the first two seconds after start-up never arrive. Why?</li>
+      <li>A pod is OOM-killed. Which shipping route gives you its last log lines, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The first number of each band: TRACE 1, DEBUG 5, INFO 9, WARN 13, ERROR 17. (The real records in the run had INFO 9, WARN 13 and ERROR 17.)</p>
+      <p><b>2.</b> The appender has no <code>OpenTelemetry</code> instance until <code>install</code> runs, after the context has created the beans. Events before that are not exported (the appender has an option to buffer a number of early events and replay them on install).</p>
+      <p><b>3.</b> stdout: the lines are in the container's log file on the node before the process dies, and the node agent collects them afterwards. With OTLP, the last records are in the process's memory, batched for up to a second, and die with it.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · OpenTelemetry logs">
+    <div class="q" data-answer="1">
+      <div class="q-text">What does OpenTelemetry ask application code to change to produce logs?</div>
+      <div class="q-opts"><button class="q-opt">Replace SLF4J with the OpenTelemetry Logs API</button><button class="q-opt">Nothing: an appender bridges the existing logging framework</button><button class="q-opt">Log only JSON</button><button class="q-opt">Create a span for each log line</button></div>
+      <div class="q-explain"><b>A bridge.</b> The Logs API exists for appender authors, not for application code.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">What does Spring Boot 4.2.1 configure for OpenTelemetry logs, and what not?</div>
+      <div class="q-opts"><button class="q-opt">Nothing; it is all manual</button><button class="q-opt">Everything, including the appender</button><button class="q-opt">Only the appender</button><button class="q-opt">The logger provider and OTLP export; you add the Logback appender and call install</button></div>
+      <div class="q-explain"><b>Pipeline yes, appender no.</b></div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A log record's trace id is <code>000…0</code>. What does that mean?</div>
+      <div class="q-opts"><button class="q-opt">No span was current when the event was logged</button><button class="q-opt">The trace was not sampled</button><button class="q-opt">The id was redacted</button><button class="q-opt">The first trace of the day</button></div>
+      <div class="q-explain"><b>No context.</b> Unsampled requests still have real ids (OB3.4).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="exemplars">
+  <div class="section-head">
+    <span class="section-num">OB4.3</span>
+    <div><h2>Exemplars and Moving Between Signals</h2><p>From the latency graph to one real request, and on to its logs.</p></div>
+  </div>
+
+  <p class="lead-p">An investigation usually runs in one direction: an alert fires on a metric (OB1); the graph shows p99 latency up; you need one slow request to look at; its trace shows the slow span; its logs say why. The step that is hardest is the second one, from an aggregate to an example. <strong>Exemplars</strong> make it one click.</p>
+
+  <h3 id="exemplar-format">What an exemplar is</h3>
+  <p>An exemplar is a sample observation attached to a metric line: its value, when it happened, and the trace id of the request. Micrometer writes them on histogram buckets (and counters) when tracing is active. From the frontend's scrape in the test run:</p>
+  <pre data-lang="text" data-title="GET /actuator/prometheus, Accept: application/openmetrics-text (real lines, labels shortened)"><code>http_server_requests_seconds_bucket{…,status="200",uri="/checkout/{id}",le="0.223696211"} 19 # {span_id="bf9af8e5c7227be1",trace_id="bc0117b296094765949de8aef2afc090"} 0.2078165 1797771067.881
+http_server_requests_seconds_bucket{…,status="200",uri="/checkout/{id}",le="0.447392426"} 20 # {span_id="4b2aee761e8db1d5",trace_id="cf57357f72e071d94daa26525d8a5b26"} 0.4186949 1797771067.659</code></pre>
+  <p>After the <code>#</code>: the exemplar's labels (the trace and span ids), the observed value in seconds (0.208 s, order 7's slow query), and its timestamp. Four facts from the run shape how you use them:</p>
+  <ul>
+    <li><b>One exemplar per line, and it stays a while.</b> The Prometheus Java client, which Micrometer's registry uses, keeps one exemplar per bucket and replaces it only when the current one is older than 7 seconds; it also accepts at most one new exemplar every 90 ms (its defaults, read from the 1.10.0 library). In the run, 22 requests produced 7 bucket lines with exemplars, and the bucket that held both order 7 requests kept the first. An exemplar is a recent example, not the latest request and not the slowest.</li>
+    <li><b>OpenMetrics only.</b> The same endpoint asked for the classic text format (<code>text/plain;version=0.0.4</code>) returned no exemplars. Prometheus must scrape with OpenMetrics, which Prometheus 3 negotiates by default.</li>
+    <li><b>Sampled traces only.</b> Boot's <code>management.tracing.exemplars.include</code> defaults to <code>sampled-traces</code> (and <code>all</code> is not supported with Prometheus), so an exemplar never points at a trace that was not stored by head sampling.</li>
+    <li><b>Prometheus must store them.</b> Exemplar storage is a feature flag, <code>--enable-feature=exemplar-storage</code>; it keeps a fixed-size in-memory ring buffer, about 100 bytes per exemplar with a trace id (Prometheus documentation).</li>
+  </ul>
+  <p>Grafana draws exemplars as small diamonds on a time-series panel of the histogram, and a data link on the <code>trace_id</code> label opens the trace in the tracing data source. From the trace, a "logs for this span" link queries the log backend for the trace id. Each of those links is configuration in Grafana's data sources (not shown here, since it depends on your backends).</p>
+
+  <h3 id="same-names">One service, one name</h3>
+  <p>Joining signals also needs the same <em>names</em>. In the test run, <code>service.name=frontend</code> was on the spans' resource, in the ECS log lines and on the OpenTelemetry log records, all derived from <code>spring.application.name</code>. Metrics scraped by Prometheus are labelled with <code>job</code> and <code>instance</code> instead; add a common tag so dashboards can filter by the same name (<code>management.metrics.tags.application=${spring.application.name}</code>), and use the same <code>deployment.environment.name</code> everywhere (<code>management.opentelemetry.resource-attributes.deployment.environment.name</code>, <code>logging.structured.ecs.service.environment</code>, and a metric tag). The Collector can also add Kubernetes names to every signal at once (OB4.4).</p>
+
+  <div class="worked">
+    <div class="w-head">Worked example · Metrics → trace → logs, with the real run</div>
+    <div class="w-body">
+      <ol class="w-steps">
+        <li><b>Metric.</b> The <code>/checkout/{id}</code> histogram's bucket <code>le="0.223696211"</code> holds 19 requests, one more than the bucket below it; its exemplar is a 0.208 s request with trace id <code>bc0117b2…c090</code>.</li>
+        <li><b>Trace.</b> That trace is order 7: frontend server span 208 ms, of which the pricing call and its <code>db.query</code> are almost all.</li>
+        <li><b>Logs.</b> Searching the logs of both services for <code>traceId:"bc0117b296094765949de8aef2afc090"</code> returns three lines: the frontend's "checkout started for order 7" and "order 7 placed at price 94.90", and pricing's "pricing order 7", all with <code>customer.tier=silver</code>.</li>
+        <li><b>Back to metrics.</b> Is it only silver customers? Baggage made the tier a log field and could be a span attribute; it must not become a metric tag unless it has few values (here three, so it could).</li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="demo"><div class="demo-head"><span>🔗</span><h4>Correlation Explorer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-correlate"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB4.3</span>
+    <ol>
+      <li>In the explorer, which of the 22 requests can you reach from the metrics? What do they have in common?</li>
+      <li>Your p99 jumped for one minute, but no exemplar in the graph is slow. Give two reasons.</li>
+      <li>Head sampling is at 10%. Roughly what fraction of bucket lines can carry an exemplar at a given scrape, if each line has many requests per scrape interval?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Seven: one per bucket line that had observations (here, both order 13 failures, the first order 7, order 4812 and three fast ones). In a run this short, each is the first request in its bucket that the sampler accepted; later requests in the same bucket could not replace it within 7 seconds, and requests arriving within 90 ms of an accepted exemplar were skipped.</p>
+      <p><b>2.</b> Each bucket holds one exemplar for at least 7 seconds, so a slow request that lands in a bucket that already has a recent exemplar does not become one (and the sampler skips requests within 90 ms of the last accepted exemplar); and exemplars only come from sampled traces, so at 10% head sampling most slow requests are not eligible. Prometheus's exemplar buffer may also be too small and have overwritten them.</p>
+      <p><b>3.</b> Almost all of them: with many requests per interval, the chance that none was sampled is \(0.9^n\), tiny for large \(n\). Each line still keeps one exemplar, always from a <em>sampled</em> request.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Exemplars">
+    <div class="q" data-answer="2">
+      <div class="q-text">What does an exemplar on a histogram bucket contain?</div>
+      <div class="q-opts"><button class="q-opt">All trace ids in the bucket</button><button class="q-opt">The bucket's p99</button><button class="q-opt">One observation: trace id (and span id), value and timestamp</button><button class="q-opt">A log line</button></div>
+      <div class="q-explain"><b>One example.</b> A recent one: it is kept for at least 7 seconds before a newer request can replace it.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why did the classic text format show no exemplars in the run?</div>
+      <div class="q-opts"><button class="q-opt">Tracing was off</button><button class="q-opt">Exemplars exist only in the OpenMetrics format</button><button class="q-opt">The buckets were empty</button><button class="q-opt">Prometheus strips them</button></div>
+      <div class="q-explain"><b>OpenMetrics only.</b> Prometheus 3 asks for OpenMetrics by default.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why does Boot include only sampled traces as exemplars by default?</div>
+      <div class="q-opts"><button class="q-opt">So an exemplar never links to a trace that was not stored</button><button class="q-opt">To save CPU</button><button class="q-opt">Because unsampled requests have no trace id</button><button class="q-opt">Prometheus requires it</button></div>
+      <div class="q-explain"><b>No dead links.</b> Unsampled requests do have ids; there is just nothing to open.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="collector">
+  <div class="section-head">
+    <span class="section-num">OB4.4</span>
+    <div><h2>The OpenTelemetry Collector</h2><p>Pipelines, processors in order, connectors, and how to deploy it.</p></div>
+  </div>
+
+  <p class="lead-p">So far every service has sent its telemetry straight to "an OTLP endpoint". In practice that endpoint is almost always an <strong>OpenTelemetry Collector</strong>: a vendor-neutral process that receives telemetry in many formats, processes it, and exports it to one or more backends. It lets services speak only OTLP to something nearby, while the Collector handles batching, retries, enrichment, redaction, sampling and routing. Changing a backend becomes a Collector configuration change instead of a redeploy of every service.</p>
+
+  <h3 id="components">Components and pipelines</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Component</th><th>Role</th><th>Examples (v0.167.0 names)</th></tr></thead>
+    <tbody>
+      <tr><td><b>Receiver</b></td><td>Gets data in, pushed or pulled</td><td><code>otlp</code> (gRPC 4317, HTTP 4318), <code>prometheus</code> (scrapes like Prometheus), <code>file_log</code> (tails files)</td></tr>
+      <tr><td><b>Processor</b></td><td>Changes, filters or holds data in a pipeline, in order</td><td><code>memory_limiter</code>, <code>k8s_attributes</code>, <code>resource_detection</code>, <code>filter</code>, <code>transform</code>, <code>redaction</code>, <code>tail_sampling</code></td></tr>
+      <tr><td><b>Exporter</b></td><td>Sends data out, with a queue and retries</td><td><code>otlp_grpc</code>, <code>otlp_http</code>, <code>prometheus_remote_write</code>, <code>load_balancing</code></td></tr>
+      <tr><td><b>Connector</b></td><td>Exporter of one pipeline and receiver of another; can turn one signal into another</td><td><code>span_metrics</code> (traces → metrics), <code>forward</code></td></tr>
+      <tr><td><b>Extension</b></td><td>Capabilities outside pipelines</td><td>health check, authentication, storage for persistent queues</td></tr>
+    </tbody>
+  </table></div>
+  <p>A <strong>pipeline</strong> is one signal's path: receivers → processors (in the listed order) → exporters. You can have several per signal (<code>traces/in</code>, <code>traces/sampled</code>). The Collector is released often, and names change: in the last year the OTLP exporters were renamed <code>otlp_grpc</code> and <code>otlp_http</code> (v0.144.0), and many contrib components gained underscores (<code>k8s_attributes</code>, <code>span_metrics</code>, <code>load_balancing</code>, <code>file_log</code>). The old names (<code>otlp</code>, <code>otlphttp</code>, <code>k8sattributes</code>…) still work as deprecated aliases. Most important, in v0.167.0 (December 2026) the <code>batch</code> processor, part of almost every older configuration you will find, was <strong>deprecated</strong>: batching now belongs in each exporter's sending queue (<code>sending_queue: batch: {}</code>), or in the new <code>queue_batch</code> processor when you must batch before another processor.</p>
+
+  <h3 id="order">Processors in order</h3>
+  <ol>
+    <li><b><code>memory_limiter</code> first.</b> It checks memory every <code>check_interval</code> and, above its soft limit, refuses new data so receivers return errors that clients retry. With <code>limit_percentage: 80</code> and <code>spike_limit_percentage: 15</code> on a 512 MiB container, the hard limit is 409.6 MiB and the soft limit 332.8 MiB. Put it first so that data is refused before any work is done on it. Set the Go runtime's <code>GOMEMLIMIT</code> to about 80% of the hard limit, as the README advises.</li>
+    <li><b>Enrichment:</b> <code>k8s_attributes</code> looks up the sending pod by its connection IP and adds <code>k8s.namespace.name</code>, <code>k8s.pod.name</code>, <code>k8s.deployment.name</code>, <code>k8s.node.name</code> and more (it needs RBAC permission to read pods); <code>resource_detection</code> adds cloud and host facts.</li>
+    <li><b>Reduce and clean:</b> <code>filter</code> drops what nobody needs (health-check spans, debug logs); <code>transform</code> rewrites with OTTL statements (rename attributes from Micrometer to OpenTelemetry names, mask values); <code>redaction</code> removes attributes not on an allow-list.</li>
+    <li><b>Sampling last:</b> <code>tail_sampling</code> sees the cleaned spans, after everything that must see <em>all</em> spans has had them.</li>
+  </ol>
+  <p>Exporters then queue and retry: by default <code>sending_queue</code> is on (1,000 requests, in memory) and <code>retry_on_failure</code> retries from 5 s, backing off up to 30 s, for at most 300 s. A full queue drops new data and counts it in <code>otelcol_exporter_enqueue_failed_*</code>, a metric of the Collector's own that you should alert on. An in-memory queue is lost if the Collector dies; the sending queue can be made persistent with a storage extension.</p>
+
+  <pre data-lang="yaml" data-title="otel-collector.yaml: a gateway for traces (configuration, not run here)"><code>receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 15
+  k8s_attributes:
+    extract:
+      metadata: [k8s.namespace.name, k8s.pod.name, k8s.deployment.name, k8s.node.name]
+  filter:                                   # drop spans that match
+    error_mode: ignore
+    trace_conditions:
+      - IsMatch(span.attributes["http.route"], "^/actuator/health.*")
+  transform:
+    error_mode: ignore
+    trace_statements:
+      - delete_key(span.attributes, "user.email")
+      - set(span.attributes["payment.card"], "redacted") where span.attributes["payment.card"] != nil
+  tail_sampling:
+    decision_wait: 10s
+    policies:
+      - {name: errors, type: status_code, status_code: {status_codes: [ERROR]}}
+      - {name: slow,   type: latency,     latency: {threshold_ms: 500}}
+      - {name: rest,   type: probabilistic, probabilistic: {sampling_percentage: 10}}
+
+connectors:
+  span_metrics: {}                          # traces in, metrics out
+  forward: {}
+
+exporters:
+  otlp_grpc:
+    endpoint: tempo.observability.svc:4317
+    sending_queue:
+      batch: {}                             # replaces the deprecated batch processor
+  prometheus_remote_write:                  # Prometheus must run with --web.enable-remote-write-receiver
+    endpoint: http://prometheus.observability.svc:9090/api/v1/write
+
+service:
+  pipelines:
+    traces/in:                              # every span: clean it, count it, pass it on
+      receivers: [otlp]
+      processors: [memory_limiter, k8s_attributes, filter, transform]
+      exporters: [span_metrics, forward]
+    traces/sampled:                         # then sample and store
+      receivers: [forward]
+      processors: [tail_sampling]
+      exporters: [otlp_grpc]
+    metrics/spans:
+      receivers: [span_metrics]
+      exporters: [prometheus_remote_write]</code></pre>
+
+  <h3 id="spanmetrics">Connectors: metrics from spans</h3>
+  <p>The <code>span_metrics</code> connector turns spans into request, error and duration (RED) metrics: <code>traces.span.metrics.calls</code> and the histogram <code>traces.span.metrics.duration</code>, by <code>service.name</code>, <code>span.name</code>, <code>span.kind</code> and <code>status.code</code>, plus any dimensions you add. The default buckets run from 2 ms to 15 s, and the default unit is milliseconds (a feature gate switches to seconds, the OpenTelemetry convention). Its position matters: computed from sampled spans, a request rate would be 86% too low with the policies above. That is why the configuration splits the traces into two pipelines with the <code>forward</code> connector: <code>span_metrics</code> sees every span, and only the second pipeline samples. If your services already expose Micrometer timers to Prometheus (OB2), you may not need span metrics at all; they are most useful for services you cannot change.</p>
+
+  <h3 id="deploy">Deployment: agents and gateways</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Pattern</th><th>How it runs</th><th>Good for</th></tr></thead>
+    <tbody>
+      <tr><td><b>Agent</b></td><td>One Collector per node (DaemonSet), or a sidecar per pod; services send to localhost or the node</td><td>Collecting node-local data (container log files, host metrics, kubelet), cheap hops, adding node facts</td></tr>
+      <tr><td><b>Gateway</b></td><td>A central Deployment behind a Service, scaled horizontally</td><td>Central policy: redaction, sampling, routing, backend credentials in one place</td></tr>
+      <tr><td><b>Agent + gateway</b></td><td>Agents forward to gateways</td><td>The common production shape</td></tr>
+    </tbody>
+  </table></div>
+  <p>Tail sampling needs every span of a trace at the same instance (OB3.4). Behind an ordinary Kubernetes Service the gateway's replicas each see a random part of each trace. The fix is two layers: a first layer whose <code>load_balancing</code> exporter routes by trace id (its default <code>routing_key</code> for traces) to a second, sampling layer, found through a headless Service:</p>
+  <pre data-lang="yaml" data-title="First layer: route spans by trace id (configuration, not run here)"><code>exporters:
+  load_balancing:
+    routing_key: traceID
+    protocol:
+      otlp:
+        timeout: 1s
+    resolver:
+      k8s:
+        service: otel-sampler.observability     # the sampling layer's Service</code></pre>
+  <p>When the sampling layer scales, some trace ids move to a different instance, and traces in flight at that moment can be split. Scale it calmly, not on every spike.</p>
+
+  <div class="demo"><div class="demo-head"><span>🛠️</span><h4>Collector Pipeline Lab</h4><span class="badge">Simulation</span></div><div class="demo-body" id="demo-collector"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB4.4</span>
+    <ol>
+      <li>In the lab, with the backend down for 60 s at 5,000 spans/s: what happens with and without <code>memory_limiter</code>? Then raise the traffic to 8,000 spans/s without it.</li>
+      <li>A configuration from an old blog post has <code>processors: [batch, memory_limiter, tail_sampling]</code> and exports with <code>otlp</code>. List what you would change for Collector v0.167.0 and why.</li>
+      <li>Size the memory of a tail-sampling instance that receives 3,000 traces per second, 12 spans per trace at 1.2 KB, with <code>decision_wait: 10s</code>. What container limit do you give it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> At 5,000 spans/s: with the limiter, memory reaches the soft limit about 40 s into the outage and new data is refused for about 18 s, then the queue drains when the backend returns; nothing in the Collector is lost. Without it, the peak is about 437 MiB, below 512, so it survives by luck. At 8,000 spans/s without the limiter, the Collector passes 512 MiB, is killed, and loses everything it held (about 414,000 spans in the simulation) plus what arrived while it restarted.</p>
+      <p><b>2.</b> Put <code>memory_limiter</code> first: it must refuse data before other processors spend memory on it. Remove <code>batch</code> (deprecated in v0.167.0) and enable <code>sending_queue: batch: {}</code> on the exporter; batching before tail sampling also served no purpose. Rename <code>otlp</code> to <code>otlp_grpc</code> (the old name is a deprecated alias). Check that all spans of a trace reach this instance.</p>
+      <p><b>3.</b> Spans held: \(3000 \times 10 \times 12 = 360{,}000\), at 1.2 KB about 422 MiB of span data, plus overhead for the trace map and Go's runtime, so plan for roughly twice: about 1 GiB. With <code>memory_limiter</code> at 80/15%, the soft limit of a 1 GiB container is 666 MiB; give it 1.5 GiB to leave headroom for spikes, or spread the load over more sampling instances.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The Collector">
+    <div class="q" data-answer="3">
+      <div class="q-text">Where should <code>memory_limiter</code> go in a pipeline?</div>
+      <div class="q-opts"><button class="q-opt">Last, after sampling</button><button class="q-opt">In the exporter</button><button class="q-opt">Anywhere</button><button class="q-opt">First, so data is refused before other processors spend memory on it</button></div>
+      <div class="q-explain"><b>First.</b> It turns overload into refusals the senders can retry, instead of a crash.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">What replaces the <code>batch</code> processor, deprecated in Collector v0.167.0?</div>
+      <div class="q-opts"><button class="q-opt">Batching in each exporter's sending queue (<code>sending_queue: batch</code>), or the <code>queue_batch</code> processor</button><button class="q-opt">Nothing; batching is no longer needed</button><button class="q-opt">The <code>memory_limiter</code></button><button class="q-opt">The SDK</button></div>
+      <div class="q-explain"><b>Exporter-side batching.</b> Existing pipelines still work, with a warning at start-up.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why does the example configuration use two traces pipelines joined by <code>forward</code>?</div>
+      <div class="q-opts"><button class="q-opt">For performance only</button><button class="q-opt">Because each pipeline may have one processor</button><button class="q-opt">So span metrics are computed from every span before tail sampling drops most of them</button><button class="q-opt">To send traces twice</button></div>
+      <div class="q-explain"><b>Metrics from all spans.</b> Rates and error ratios from sampled spans would be wrong.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Correlation gaps, exemplar arithmetic and Collector design.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Read this exemplar line and say what you can conclude: <code>…_bucket{status="500",uri="/checkout/{id}",le="0.134217727"} 2 # {span_id="4d26c5ff5a45ba29",trace_id="ca160a2763883c974c68be367e922c4c"} 0.1182197 1797771068.001</code></li>
+      <li><span class="lvl e">warm-up</span>A team logs 2 KB per request at 1,500 requests per second. How many GB of logs per day? What would replacing per-request INFO lines with a counter and a sampled DEBUG line change?</li>
+      <li><span class="lvl m">core</span>List every place in a Spring Boot service where a log line can lose its trace id, and give the fix for each.</li>
+      <li><span class="lvl m">core</span>Design the Collector topology for 40 nodes: container logs from files, OTLP traces and logs from services, tail sampling, redaction of emails, and two backends (one for traces, one for logs). Name the components and the pipelines.</li>
+      <li><span class="lvl m">core</span>Your <code>span_metrics</code> request rate is 7.4 times lower than the Micrometer rate of the same endpoint. Explain the most likely cause and the fix.</li>
+      <li><span class="lvl h">challenge</span>Within a 7-second window a bucket receives \(n\) requests in random order, each sampled (head sampling) with probability \(p\); the exemplar is the first sampled request (ignore the 90 ms rate limit). Show that the probability that the exemplar is the slowest request of the window is \(\bigl(1-(1-p)^n\bigr)/n\), and discuss what that means for finding the worst requests with exemplars.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Two failed checkouts so far had a latency of at most 0.134 s (cumulative). The exemplar is one of them: a 118 ms failure at epoch 1797771068.001 (December 2026), in trace <code>ca160a27…</code>, whose frontend server span is <code>4d26c5ff…</code>. In the run, that is the first order 13. Open it to see the pricing failure.</p>
+      <p><b>2.</b> \(2\text{ KB} \times 1500 \times 86{,}400 \approx 259\) GB/day. A counter costs a few series regardless of traffic; a DEBUG line kept for, say, 1% of requests (and all errors) cuts volume about a hundredfold while keeping examples, which is what traces with exemplars give you anyway.</p>
+      <p><b>3.</b> Exceptions logged by the container outside the span: log in <code>@ExceptionHandler</code>. Other threads: propagate context (<code>ContextPropagatingTaskDecorator</code>, <code>Context.taskWrapping</code>, executors for <code>CompletableFuture</code>). Scheduled jobs: wrap the job in an observation. Kafka listeners: <code>spring.kafka.listener.observation-enabled=true</code>. Reactive code: Reactor context propagation (<code>spring.reactor.context-propagation=auto</code>). HTTP clients built by hand: build from Boot's builders. Start-up and shutdown: no request, accept it.</p>
+      <p><b>4.</b> Agents: a DaemonSet with <code>file_log</code> (container logs), <code>otlp</code> (from local services), <code>memory_limiter</code>, <code>k8s_attributes</code>; traces exported with <code>load_balancing</code> (routing by trace id) to a sampling gateway; logs exported with <code>otlp_grpc</code> to a logs gateway (or directly). Sampling gateway: <code>otlp</code> → <code>memory_limiter</code>, <code>transform</code> (delete or mask emails), <code>tail_sampling</code> → <code>otlp_grpc</code> to the traces backend, with a <code>span_metrics</code> branch before sampling if needed. Logs: <code>transform</code> for emails in bodies and attributes → the logs backend. Batching in each exporter's sending queue.</p>
+      <p><b>5.</b> \(1/7.4 \approx 13.5\%\), almost exactly the share the tail-sampling policies keep: the connector receives sampled spans. Move it to a pipeline before <code>tail_sampling</code>, with <code>forward</code> to a second pipeline that samples, as in OB4.4.</p>
+      <p><b>6.</b> The bucket has an exemplar only if at least one request was sampled: probability \(1-(1-p)^n\). Given that, the order is random and sampling ignores latency, so the first sampled request is equally likely to be any of the \(n\) requests; it is the slowest with probability \(1/n\). Multiplying: \(\bigl(1-(1-p)^n\bigr)/n\). (The same follows by summing over the slowest request's position.) For \(p = 0.1\) and \(n = 100\), that is about 1%. The probability shrinks like \(1/n\): exemplars show <em>typical</em> requests of a bucket, not the worst. Bucket boundaries help, since the slowest requests fall in the high buckets where \(n\) is small; to find the worst requests reliably, search the tracing backend by duration, or keep them with a tail-sampling latency policy.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Spring Boot reference: Logging (structured logging); Tracing (log correlation, baggage); OpenTelemetry</span><span class="rl-meta">docs.spring.io/spring-boot</span><span class="rl-why">Every logging and tracing property used in OB4.1 and OB4.2.</span></li>
+    <li><span class="rl-title">OpenTelemetry specification: Logs data model; Logs bridge API</span><span class="rl-meta">opentelemetry.io/docs/specs/otel/logs</span><span class="rl-why">The record fields, severity numbers, and why OpenTelemetry bridges rather than replaces logging libraries.</span></li>
+    <li><span class="rl-title">OpenTelemetry Java instrumentation: Logback appender</span><span class="rl-meta">github.com/open-telemetry/opentelemetry-java-instrumentation</span><span class="rl-why">Every appender option (MDC capture, code attributes, buffering events before install).</span></li>
+    <li><span class="rl-title">Prometheus documentation: Feature flags (exemplar storage); OpenMetrics specification (exemplars)</span><span class="rl-meta">prometheus.io/docs; openmetrics.io</span><span class="rl-why">How exemplars are stored and their size limits.</span></li>
+    <li><span class="rl-title">OpenTelemetry Collector: architecture and configuration; component READMEs</span><span class="rl-meta">opentelemetry.io/docs/collector; github.com/open-telemetry/opentelemetry-collector-contrib</span><span class="rl-why">The authoritative description of every component used here; read the README of the version you deploy, since names and defaults change.</span></li>
+    <li><span class="rl-title">OpenTelemetry Transformation Language (OTTL)</span><span class="rl-meta">pkg/ottl in opentelemetry-collector-contrib</span><span class="rl-why">The language of <code>filter</code> and <code>transform</code>: paths, functions and conditions.</span></li>
+    <li><span class="rl-title">Charity Majors, Liz Fong-Jones and George Miranda, Observability Engineering</span><span class="rl-meta">O'Reilly</span><span class="rl-why">The case for structured, high-cardinality events, and how teams investigate with them.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Same ids, same names, one pipeline in the middle.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Structured logs in Boot">logging.structured.format.console = ecs | logstash | gelf; service.name from spring.application.name.</div>
+    <div class="flash" data-front="Trace ids in logs">Micrometer Tracing puts traceId and spanId in the MDC; default pattern prints [traceId-spanId].</div>
+    <div class="flash" data-front="Baggage in logs">management.tracing.baggage.correlation.fields → MDC → "customer":{"tier":"gold"} in ECS.</div>
+    <div class="flash" data-front="The error gap">Tomcat logs unhandled exceptions after the span ends: no trace id. Log in @ExceptionHandler instead.</div>
+    <div class="flash" data-front="OTel log record">Timestamp, severity number (WARN 13), body, trace id, span id, flags, attributes, resource, scope.</div>
+    <div class="flash" data-front="Logback bridge">OpenTelemetryAppender in logback-spring.xml + OpenTelemetryAppender.install(openTelemetry); Boot configures provider and OTLP export.</div>
+    <div class="flash" data-front="No context">Trace id 000…0, span id 0…0, flags 00: logged with no span current.</div>
+    <div class="flash" data-front="stdout vs OTLP">stdout survives crashes and pipeline outages; OTLP has native structure. Don't feed one backend twice.</div>
+    <div class="flash" data-front="Exemplar">After # on a bucket line: trace_id, span_id, value, timestamp; one per line, kept ≥ 7 s; OpenMetrics only; sampled traces only.</div>
+    <div class="flash" data-front="Prometheus exemplars">--enable-feature=exemplar-storage; ring buffer, about 100 bytes each.</div>
+    <div class="flash" data-front="Collector components">Receivers, processors (ordered), exporters (queue + retry), connectors, extensions; pipelines per signal.</div>
+    <div class="flash" data-front="Names in v0.167.0">otlp_grpc, otlp_http, k8s_attributes, span_metrics, load_balancing, file_log; old names are deprecated aliases.</div>
+    <div class="flash" data-front="Batch processor">Deprecated in v0.167.0: use sending_queue: batch: {} on exporters, or queue_batch.</div>
+    <div class="flash" data-front="Processor order">memory_limiter → enrichment → filter / transform / redaction → tail_sampling; span_metrics before sampling.</div>
+    <div class="flash" data-front="Scaling tail sampling">Layer 1: load_balancing exporter, routing_key traceID → layer 2: tail_sampling.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Correlation Explorer, start from each exemplar and find which of them lead to a failed request, and which log line of that request has no trace id.</li>
+      <li>In the Collector Pipeline Lab, find the highest traffic that survives a 60 s backend outage without refusals, with and without tail sampling.</li>
+      <li>Switch a service of your own to ECS logs, add an <code>@ExceptionHandler</code> that logs, and check that a failed request's error line has the trace id.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-obs-04.js"></script>
+</body>
+</html>

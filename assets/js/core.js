@@ -101,10 +101,10 @@
       blurb: "Metrics, logs, traces and profiles; RED, USE and the golden signals; SLIs measured from a real service, SLOs, error budgets, and the maths of multi-window burn-rate alerts." },
     { id: 43, label: "OB2", guide: "obs", chapter: 2, file: "guide-obs-02-prometheus.html", title: "Metrics and Prometheus", short: "Prometheus", rgb: "236,72,153", icon: "📈", ready: true, sections: 4,
       blurb: "The Prometheus data model and meter types, scraping and the exposition format, PromQL in depth with a working query engine, histograms and their errors, rules, cardinality, and Micrometer." },
-    { id: 44, label: "OB3", guide: "obs", chapter: 3, file: "guide-obs-03-tracing.html", title: "Distributed Tracing with OpenTelemetry", short: "Tracing", rgb: "236,72,153", icon: "🧵", ready: false, sections: 4,
-      blurb: "Spans, context propagation across HTTP and Kafka, sampling, and the OpenTelemetry Java agent and SDK." },
-    { id: 45, label: "OB4", guide: "obs", chapter: 4, file: "guide-obs-04-logs-collector.html", title: "Logs, Correlation and the Collector", short: "Logs & Collector", rgb: "236,72,153", icon: "🪵", ready: false, sections: 4,
-      blurb: "Structured logs, trace and log correlation, exemplars, and the OpenTelemetry Collector's pipelines." },
+    { id: 44, label: "OB3", guide: "obs", chapter: 3, file: "guide-obs-03-tracing.html", title: "Distributed Tracing with OpenTelemetry", short: "Tracing", rgb: "236,72,153", icon: "🧵", ready: true, sections: 4,
+      blurb: "Spans, span kinds and status; self time and the critical path from real traces; context propagation across threads, HTTP and Kafka; Spring Boot 4 with OpenTelemetry; head and tail sampling, measured." },
+    { id: 45, label: "OB4", guide: "obs", chapter: 4, file: "guide-obs-04-logs-collector.html", title: "Logs, Correlation and the Collector", short: "Logs & Collector", rgb: "236,72,153", icon: "🪵", ready: true, sections: 4,
+      blurb: "Structured JSON logs with trace ids, OpenTelemetry logs, exemplars from metrics to traces, and the OpenTelemetry Collector: pipelines, processors, tail sampling and deployment." },
     { id: 46, label: "OB5", guide: "obs", chapter: 5, file: "guide-obs-05-llm.html", title: "Observing LLM Applications", short: "LLM apps", rgb: "236,72,153", icon: "🤖", ready: false, sections: 4,
       blurb: "GenAI semantic conventions, tokens, cost and latency per call, tracing agents and tools, and quality signals." }
   ];
