@@ -105,8 +105,8 @@
       blurb: "Spans, span kinds and status; self time and the critical path from real traces; context propagation across threads, HTTP and Kafka; Spring Boot 4 with OpenTelemetry; head and tail sampling, measured." },
     { id: 45, label: "OB4", guide: "obs", chapter: 4, file: "guide-obs-04-logs-collector.html", title: "Logs, Correlation and the Collector", short: "Logs & Collector", rgb: "236,72,153", icon: "🪵", ready: true, sections: 4,
       blurb: "Structured JSON logs with trace ids, OpenTelemetry logs, exemplars from metrics to traces, and the OpenTelemetry Collector: pipelines, processors, tail sampling and deployment." },
-    { id: 46, label: "OB5", guide: "obs", chapter: 5, file: "guide-obs-05-llm.html", title: "Observing LLM Applications", short: "LLM apps", rgb: "236,72,153", icon: "🤖", ready: false, sections: 4,
-      blurb: "GenAI semantic conventions, tokens, cost and latency per call, tracing agents and tools, and quality signals." }
+    { id: 46, label: "OB5", guide: "obs", chapter: 5, file: "guide-obs-05-llm.html", title: "Observing LLM Applications", short: "LLM apps", rgb: "236,72,153", icon: "🤖", ready: true, sections: 4,
+      blurb: "The OpenTelemetry GenAI conventions and what Spring AI records; the cost of every call with prompt caching, spend alerts and time to first token; tracing agents, tools and RAG; quality signals from finish reasons, feedback and judged samples." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],

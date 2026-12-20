@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Observability 5 · Observing LLM Applications — The One Guide</title>
+<meta name="description" content="Observability for applications that call large language models: the OpenTelemetry GenAI semantic conventions and what Spring AI 2.1.1 actually records, token counts and the cost of every call including prompt caching, spend budgets with burn-rate alerts, time to first token for streams, tracing agents, tools and retrieval, sampling LLM traces, and quality signals from finish reasons, user feedback and judged samples.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="46" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Observability · Chapter 5 · The One Guide Library</span>
+      <h1>Observing <span class="accent">LLM Applications</span></h1>
+      <p class="lede">A model call is the slowest, most expensive and least predictable dependency your service has. It returns HTTP 200 with an answer cut off halfway, costs four times more because a cache stopped hitting, and gets worse after a prompt change without a single error. This chapter applies everything from OB1 to OB4 to that dependency: what a trace of a model call should contain, what Spring AI records and what it leaves out, how to price every call and alert on spend, how to measure what users actually wait for, and how to watch the quality of answers, not just their speed.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~5 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>4</b> sections</span>
+        <span class="meta-chip">🎮 <b>2</b> interactive demos</span>
+        <span class="meta-chip">🧪 <b>4</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>OB1–OB4, SA5</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="52" y="70" width="40" height="10" rx="3" fill="rgba(var(--phase-rgb),.35)"/><rect x="66" y="88" width="80" height="10" rx="3" fill="rgba(var(--phase-rgb),.6)"/><rect x="80" y="106" width="22" height="10" rx="3" fill="rgba(var(--phase-rgb),.45)"/><rect x="104" y="124" width="62" height="10" rx="3" fill="rgba(var(--phase-rgb),.6)"/><path d="M60 156 L84 146 L108 150 L132 132 L160 138" fill="none" stroke="rgba(var(--phase-rgb),.55)" stroke-width="3" stroke-linecap="round"/><circle cx="110" cy="10" r="5" fill="rgb(var(--phase-rgb))"/></svg>
+      <span class="num">OB5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Read a trace of an LLM request and map its spans and attributes to the OpenTelemetry GenAI semantic conventions, including where Spring AI 2.1.1 differs</li>
+      <li>Compute the cost of every model call from its token counts, including cache reads and writes, and alert on a spend budget with burn rates</li>
+      <li>Measure time to first token correctly for streamed answers, and record latency histograms that can be aggregated</li>
+      <li>Diagnose agents, tool loops, retrieval, retries and truncation from traces, and design a sampling policy for LLM traces</li>
+      <li>Build quality signals from finish reasons, user feedback linked to traces and judged samples, and size the sample you need to detect a regression</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">How this chapter verifies its code</span>Every span, attribute, metric line and log record shown here comes from a Spring Boot 4.2.1 application on Spring AI 2.1.1 with the OpenTelemetry SDK 1.68.0 and in-memory exporters. The application is a support assistant with retrieval over 16 help articles (local ONNX embeddings), chat memory and two tools, and it calls a scripted stand-in for the Claude Messages API on localhost, as in the Spring AI guide. The stand-in's reply delays were chosen by the script and are not Claude's latencies; its token counts were scripted too. Costs apply Claude list prices to those counts. No real model, tracing backend or Collector was run; Collector configuration is labelled "not run". The GenAI conventions are quoted from their v0.1.0 release (21 November 2026). The Spend &amp; Quality Monitor is a simulation with its assumptions stated.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="semconv">
+  <div class="section-head">
+    <span class="section-num">OB5.1</span>
+    <div><h2>GenAI Semantic Conventions</h2><p>What a trace of a model call should say, and what Spring AI says.</p></div>
+  </div>
+
+  <p class="lead-p">OB3 showed why names matter: a span called <code>http get /checkout/{id}</code> with <code>http.route</code> and <code>http.response.status_code</code> can be understood by any backend, because the OpenTelemetry semantic conventions define those names. Model calls need the same, and more. An HTTP span cannot tell you which model answered, how many tokens it read and wrote, whether part of the prompt came from a cache, or why the answer stopped. Those are the facts that decide cost, latency and quality, so they get their own conventions.</p>
+
+  <h3 id="why-llm">Why model calls need their own signals</h3>
+  <p>Four properties make an LLM dependency different from a database or a payment API:</p>
+  <ul>
+    <li><b>Success is not correctness.</b> A truncated answer, a refusal or a confident wrong answer all arrive as HTTP 200. The status code says almost nothing about the outcome.</li>
+    <li><b>Cost is per call and varies by a factor of ten or more.</b> It depends on input and output tokens, on the model, and on how much of the input was cached. Two calls with the same latency can differ in cost by 4×.</li>
+    <li><b>Latency is long and has structure.</b> Seconds, not milliseconds; split into the wait for the first token and the time to generate the rest; multiplied by the number of model calls an agent makes.</li>
+    <li><b>One user request is many model calls.</b> Tool loops, retrieval and sub-agents turn one request into a tree of calls. Counting user requests tells you little about load or spend.</li>
+  </ul>
+
+  <h3 id="conventions">The GenAI conventions in December 2026</h3>
+  <p>The OpenTelemetry semantic conventions for generative AI started in the main <code>semantic-conventions</code> repository. In 2026 they moved to their own repository, <code>open-telemetry/semantic-conventions-genai</code>, whose first release, <b>v0.1.0</b>, was published on 21 November 2026 and depends on semantic conventions v1.45.0. Since v1.46.0 (14 December 2026) the GenAI pages in the main repository are only pointers to the new one. Every GenAI attribute, span and metric is still marked <b>Development</b>: names can and do change between releases. The v0.1.0 release notes list, among many others, these breaking changes:</p>
+  <ul>
+    <li>the <code>gen_ai.client.token.usage</code> histogram (with a <code>gen_ai.token.type</code> attribute) is replaced by <code>gen_ai.client.inference.operation.input_tokens</code> and <code>…output_tokens</code> histograms, plus counters <code>gen_ai.client.inference.usage.*</code>;</li>
+    <li>model calls are no longer reported on <code>gen_ai.client.operation.duration</code> but on <code>gen_ai.client.inference.duration</code>; tools, embeddings and agents get their own duration metrics;</li>
+    <li><code>gen_ai.usage.cache_creation.input_tokens</code> is renamed <code>gen_ai.usage.cache_write.input_tokens</code>.</li>
+  </ul>
+  <p>An instrumentation library written against last year's conventions therefore emits last year's names. That is normal, and the rest of this section shows how to live with it: know what your library emits, map it where you need the new names, and pin dashboards to what is actually stored.</p>
+
+  <h3 id="span-types">Span types</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Operation</th><th>Span name</th><th>Kind</th><th>What it covers</th></tr></thead>
+    <tbody>
+      <tr><td>Inference (<code>chat</code>, <code>generate_content</code>, …)</td><td><code>chat claude-opus-5-5</code><br><small>{operation} {model}</small></td><td>CLIENT</td><td>One logical model call, including the client's retries</td></tr>
+      <tr><td><code>embeddings</code></td><td><code>embeddings {model}</code></td><td>CLIENT</td><td>One embeddings request</td></tr>
+      <tr><td><code>execute_tool</code></td><td><code>execute_tool findOrder</code></td><td>INTERNAL</td><td>One tool execution requested by the model</td></tr>
+      <tr><td><code>retrieval</code></td><td><code>retrieval</code></td><td>INTERNAL</td><td>Retrieval done by a framework or application (search calls themselves follow database conventions)</td></tr>
+      <tr><td><code>invoke_agent</code></td><td><code>invoke_agent {agent}</code></td><td>CLIENT for a remote agent, INTERNAL in-process</td><td>One run of an agent, with all its model and tool calls inside</td></tr>
+      <tr><td><code>plan</code>, memory operations, <code>create_agent</code></td><td>…</td><td>…</td><td>Planning steps, memory store operations, agent creation</td></tr>
+    </tbody>
+  </table></div>
+  <p>Span kind matters for analysis: a backend that builds service maps or computes "time spent in dependencies" looks for CLIENT spans. The conventions recommend CLIENT for a model reached over a network and allow INTERNAL only for a model running in the same process.</p>
+
+  <h3 id="inference-attrs">The attributes of a model call</h3>
+  <p>The inference span carries the most information. A selection, with the requirement levels of v0.1.0:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Attribute</th><th>Level</th><th>Example</th></tr></thead>
+    <tbody>
+      <tr><td><code>gen_ai.operation.name</code></td><td>Required</td><td><code>chat</code></td></tr>
+      <tr><td><code>gen_ai.provider.name</code></td><td>Required</td><td><code>anthropic</code></td></tr>
+      <tr><td><code>gen_ai.request.model</code></td><td>Conditionally required (if available)</td><td><code>claude-opus-5-5</code></td></tr>
+      <tr><td><code>error.type</code></td><td>Conditionally required (on failure)</td><td><code>invalid_request_error</code></td></tr>
+      <tr><td><code>gen_ai.conversation.id</code></td><td>Conditionally required (when a real id is available; never a generated one)</td><td><code>c-101</code></td></tr>
+      <tr><td><code>gen_ai.request.max_tokens</code>, <code>…temperature</code>, <code>…reasoning.level</code></td><td>Recommended</td><td><code>1024</code></td></tr>
+      <tr><td><code>gen_ai.response.id</code>, <code>gen_ai.response.model</code></td><td>Recommended</td><td><code>msg_…</code></td></tr>
+      <tr><td><code>gen_ai.response.finish_reasons</code></td><td>Recommended</td><td><code>["max_tokens"]</code></td></tr>
+      <tr><td><code>gen_ai.usage.input_tokens</code>, <code>…output_tokens</code></td><td>Recommended</td><td><code>2510</code>, <code>96</code></td></tr>
+      <tr><td><code>gen_ai.usage.cache_read.input_tokens</code>, <code>…cache_write.input_tokens</code></td><td>Recommended when non-zero</td><td><code>2300</code></td></tr>
+      <tr><td><code>gen_ai.response.time_to_first_chunk</code></td><td>Recommended for streams</td><td><code>0.42</code> (seconds)</td></tr>
+      <tr><td><code>gen_ai.input.messages</code>, <code>gen_ai.output.messages</code>, <code>gen_ai.system_instructions</code></td><td>Opt-in</td><td>structured message content</td></tr>
+    </tbody>
+  </table></div>
+  <p>Two details decide whether your numbers are right. First, <b><code>gen_ai.usage.input_tokens</code> is the total input, cached tokens included</b>. Anthropic's API reports <code>input_tokens</code> without the cached ones, so the Anthropic page of the conventions says to compute \(\text{input\_tokens} + \text{cache\_read\_input\_tokens} + \text{cache\_write\_input\_tokens}\). Second, the attributes that sampling may need (operation, provider, model, server address and port) should be set when the span starts, so that a sampler can see them.</p>
+
+  <h3 id="spring-ai-trace">What Spring AI 2.1.1 records</h3>
+  <p>SA5.1 listed Spring AI's observations. Here they are as exported OpenTelemetry spans: one real request, "My jacket from order 4812 arrived faulty. Can I return it?", which made three model calls and two tool calls. Times are milliseconds from the start of the request; the model stand-in was told to take 1.1 s, 0.9 s and 3.1 s.</p>
+  <pre data-lang="text" data-title="Trace of one request (real; 21 spans)"><code>   start  duration
+     0.0   8,340.7  http post /support/{conversation}        SERVER
+   169.4   8,133.2    spring_ai chat_client                   INTERNAL  conversation c-101
+   181.0   8,120.0      message_chat_memory                   INTERNAL
+   186.8   8,109.6        tool _calling                       INTERNAL  (the tool loop)
+   189.2   3,580.8          question_answer                   INTERNAL  (RAG advisor)
+   190.4      12.9            embedding                       INTERNAL  (the question, ONNX)
+   278.8   3,486.6            call                            INTERNAL
+   476.7   3,281.8              chat claude-opus-5-5          INTERNAL  in 1,840 out 58  tool_use
+ 2,024.5   1,368.6                POST                        CLIENT    200
+ 3,804.7      87.7          execute_tool findOrder            INTERNAL
+ 3,899.1   1,077.3          question_answer                   INTERNAL
+ 3,899.6      12.7            embedding                       INTERNAL
+ 3,943.3   1,031.0              chat claude-opus-5-5          INTERNAL  in 2,010 out 44  tool_use
+ 4,978.1     132.4          execute_tool createReturnLabel    INTERNAL
+ 5,110.9   3,183.6          question_answer                   INTERNAL
+ 5,132.3   3,160.6              chat claude-opus-5-5          INTERNAL  in 2,160 out 172 end_turn
+   …  (the later call advisor spans and POST children are omitted here)</code></pre>
+  <p>And the attributes of the first <code>chat</code> span, exactly as exported:</p>
+  <pre data-lang="text" data-title="Attributes of chat claude-opus-5-5 (real)"><code>gen_ai.operation.name                    chat
+gen_ai.system                            anthropic
+gen_ai.request.model                     claude-opus-5-5
+gen_ai.request.max_tokens                1024
+gen_ai.response.model                    claude-opus-5-5
+gen_ai.response.id                       msg_1
+gen_ai.response.finish_reasons           ["tool_use"]
+gen_ai.usage.input_tokens                1840
+gen_ai.usage.output_tokens               58
+gen_ai.usage.total_tokens                1898
+gen_ai.usage.cache_read.input_tokens     0
+gen_ai.usage.cache_creation.input_tokens 0
+spring.ai.model.request.tool.names       ["findOrder", "createReturnLabel"]</code></pre>
+  <p>Compared with v0.1.0 of the conventions:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Spring AI 2.1.1</th><th>GenAI conventions v0.1.0</th></tr></thead>
+    <tbody>
+      <tr><td>chat span kind INTERNAL</td><td>CLIENT for a remote model. The okhttp child span is CLIENT, so service maps still see the dependency, but "time in the model" must be read from the chat span</td></tr>
+      <tr><td><code>gen_ai.system</code></td><td><code>gen_ai.provider.name</code> (Required)</td></tr>
+      <tr><td><code>gen_ai.usage.cache_creation.input_tokens</code></td><td><code>gen_ai.usage.cache_write.input_tokens</code></td></tr>
+      <tr><td><code>gen_ai.usage.input_tokens</code> includes cached tokens (measured below: 210 + 2,300 = 2,510)</td><td>The same: correct</td></tr>
+      <tr><td><code>gen_ai.usage.total_tokens</code></td><td>Not defined</td></tr>
+      <tr><td>conversation id only on the ChatClient span, as <code>spring.ai.chat.client.conversation.id</code></td><td><code>gen_ai.conversation.id</code> on inference and tool spans</td></tr>
+      <tr><td>no <code>error.type</code> attribute on a failed call (the metric tag <code>error</code> has the exception's simple name)</td><td><code>error.type</code> on the span</td></tr>
+      <tr><td>tool spans: <code>spring.ai.tool.definition.name</code>, <code>spring.ai.tool.call.id</code></td><td><code>gen_ai.tool.name</code>, <code>gen_ai.tool.call.id</code></td></tr>
+      <tr><td>retrieval as an advisor span <code>question_answer</code>; the local embedding as <code>embedding</code>, model <code>none</code>, 0 tokens</td><td><code>retrieval</code> span; <code>embeddings {model}</code></td></tr>
+      <tr><td>metrics: <code>gen_ai.client.operation</code> timer, <code>gen_ai.client.token.usage</code> counter with <code>gen_ai.token.type</code> input/output/total</td><td><code>gen_ai.client.inference.duration</code> histogram, token histograms and counters with different names</td></tr>
+    </tbody>
+  </table></div>
+  <p>None of this is a bug in Spring AI; it follows an earlier version of the conventions, which is what most instrumentation does at any moment. The practical consequences are concrete, though: a backend view that looks for <code>gen_ai.provider.name</code> will show nothing; a dashboard built on <code>gen_ai_client_token_usage_total</code> will break when you upgrade to a version that emits the new metrics; and a query for "failed model calls by error type" needs the metric, not the span.</p>
+  <p>The span tree also shows something about the application rather than the library. <b>The first model call spent 1.5 s before its HTTP request started</b> (chat span at 476.7 ms, POST at 2,024.5 ms): the first call after start-up initialises the HTTP client and its connection. The later calls start their POST within about 100 ms. A warm-up call at start-up, or a readiness check that makes one, keeps that second and a half away from the first user.</p>
+
+  <h3 id="closing-gaps">Closing the gaps</h3>
+  <p>You can add missing attributes in the application, where you know the most, or rename them in the Collector, where you can fix every service at once. In the application, a Micrometer <code>ObservationFilter</code> runs when an observation stops, after Spring AI has added its key values and before the span ends. This one, from the test application, adds the provider name, the new cache-write name and an estimated cost to every chat span:</p>
+  <pre data-lang="java" data-title="An ObservationFilter for chat spans (run)"><code>static final double IN = 4.00, OUT = 20.00, CACHE_READ = 0.20, CACHE_WRITE = 5.00;   // Opus 5.5, $ per million
+
+@Bean ObservationFilter genAiFilter() {
+    return c -&gt; {
+        if (c instanceof ChatModelObservationContext) {
+            long input = num(c, "gen_ai.usage.input_tokens"), output = num(c, "gen_ai.usage.output_tokens");
+            long read = num(c, "gen_ai.usage.cache_read.input_tokens"), write = num(c, "gen_ai.usage.cache_creation.input_tokens");
+            long uncached = input - read - write;   // Spring AI's input_tokens already includes the cached tokens
+            double usd = (uncached * IN + write * CACHE_WRITE + read * CACHE_READ + output * OUT) / 1_000_000;
+            c.addLowCardinalityKeyValue(KeyValue.of("gen_ai.provider.name", "anthropic"));
+            if (write &gt; 0) c.addHighCardinalityKeyValue(KeyValue.of("gen_ai.usage.cache_write.input_tokens", Long.toString(write)));
+            c.addHighCardinalityKeyValue(KeyValue.of("app.llm.cost_usd", String.format(Locale.ROOT, "%.6f", usd)));
+        }
+        return c;
+    };
+}
+// num(c, key) reads a key value (high or low cardinality) as a long, 0 if absent</code></pre>
+  <p>A low-cardinality key value becomes a span attribute <em>and</em> a metric tag; a high-cardinality one only a span attribute. That is why the provider (one value) is low and the cost (a different number on every call) is high. After the filter, the three chat spans of the request above carried <code>gen_ai.provider.name=anthropic</code> and <code>app.llm.cost_usd</code> of 0.008520, 0.008920 and 0.012080.</p>
+  <p>In the Collector, the <code>transform</code> processor from OB4.4 can rename attributes for every service, whatever library they use:</p>
+  <pre data-lang="yaml" data-title="Collector: map older GenAI names to v0.1.0 (not run)"><code>processors:
+  transform/genai:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["gen_ai.provider.name"], span.attributes["gen_ai.system"]) where span.attributes["gen_ai.system"] != nil and span.attributes["gen_ai.provider.name"] == nil
+      - delete_key(span.attributes, "gen_ai.system")
+      - set(span.attributes["gen_ai.usage.cache_write.input_tokens"], span.attributes["gen_ai.usage.cache_creation.input_tokens"]) where span.attributes["gen_ai.usage.cache_creation.input_tokens"] != nil
+      - delete_key(span.attributes, "gen_ai.usage.cache_creation.input_tokens")</code></pre>
+  <p>Renaming in the pipeline is convenient but hides the source: when the library is upgraded and starts emitting the new names itself, the rules become no-ops and can be removed. Keep them in one place, with a comment saying which library version needs them.</p>
+
+  <h3 id="content">Prompts, completions and tool content</h3>
+  <p>The content of a conversation (the system prompt, the user's messages, retrieved documents, tool arguments and results, the answer) is the most useful thing to have when debugging an LLM feature and the most dangerous thing to put in telemetry. The conventions are explicit: instrumentation <b>should not capture content by default</b> and must offer an opt-in. They name the switch <code>OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT</code> with the values <code>NO_CONTENT</code> (default), <code>SPAN_ONLY</code>, <code>EVENT_ONLY</code> and <code>SPAN_AND_EVENT</code>, and describe three patterns: record nothing; record content on spans (pre-production, or where the telemetry store may hold such data); or store content externally and record only references (<code>gen_ai.input.messages_ref</code> and friends) in production.</p>
+  <p>Spring AI has its own switches, all off by default:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Property (default false)</th><th>What it did in the test run</th></tr></thead>
+    <tbody>
+      <tr><td><code>spring.ai.chat.observations.log-prompt</code>, <code>…log-completion</code></td><td>Log the full prompt and completion of every model call at INFO, with the trace and span ids in the log line. The logged prompt included the retrieved help articles and the RAG template's instructions</td></tr>
+      <tr><td><code>spring.ai.chat.client.observations.log-prompt</code>, <code>…log-completion</code></td><td>The same for each ChatClient call</td></tr>
+      <tr><td><code>spring.ai.tools.observations.include-content</code></td><td>Add <code>spring.ai.tool.call.arguments</code> (<code>{"orderId":"4812"}</code>) and <code>spring.ai.tool.call.result</code> (the order record) as attributes of the tool spans</td></tr>
+      <tr><td><code>spring.ai.chat.observations.include-error-logging</code></td><td>(Not used here) log errors of chat observations</td></tr>
+    </tbody>
+  </table></div>
+  <p>Each switch logs a WARN at start-up, for example <code>You have enabled the inclusion of the tool call arguments and result in the observations, with the risk of exposing sensitive or private information. Please, be careful!</code> Note where the content goes: prompts and completions to <b>logs</b>, tool content to <b>span attributes</b>. Two different pipelines, retention policies and sets of people with access now hold customer data. Turn these on locally or in a test environment; in production, prefer a dedicated transcript store with its own access control, linked to traces by id (OB5.4).</p>
+  <p>One more thing crosses a boundary without being asked. The HTTP client is instrumented, so <b>every request to the model provider carried a <code>traceparent</code> header</b>, for example <code>00-52b5855ce1d600837562e443b83f746f-4a48c4078e4fbd9b-03</code>. That is harmless (a random id, no content), and useful if a provider ever supports trace continuation, but it is worth knowing that your trace ids leave your network.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB5.1</span>
+    <ol>
+      <li>A teammate builds a backend dashboard "Model calls by provider" on the attribute <code>gen_ai.provider.name</code>. It is empty for your Spring AI services. Give two ways to fix it and the trade-off between them.</li>
+      <li>A chat span shows <code>gen_ai.usage.input_tokens = 2510</code> and <code>gen_ai.usage.cache_read.input_tokens = 2300</code>. How many input tokens did Anthropic report in its <code>input_tokens</code> field, and how many tokens were processed without the cache?</li>
+      <li>Why should <code>gen_ai.request.model</code> be set when the span starts rather than when it ends?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> In each application, an <code>ObservationFilter</code> that adds <code>gen_ai.provider.name</code> (precise, but every service must deploy it); or in the Collector, a <code>transform</code> statement copying <code>gen_ai.system</code> (one change for all services, but the telemetry no longer shows what the library emitted, and the rule must be maintained until the library catches up). Changing the dashboard to read <code>gen_ai.system</code> is a third, short-term option.</p>
+      <p><b>2.</b> Anthropic reported 210 (it excludes cached tokens); Spring AI added the 2,300 read from the cache. 210 tokens were processed at the full input price.</p>
+      <p><b>3.</b> Samplers decide when a span starts. Attributes set later are invisible to a head sampler, so a rule such as "sample all calls to the expensive model" cannot work unless the model is known at start.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · GenAI conventions">
+    <div class="q" data-answer="1">
+      <div class="q-text">What is the stability status of the GenAI semantic conventions in v0.1.0?</div>
+      <div class="q-opts"><button class="q-opt">Stable</button><button class="q-opt">Development: names may still change</button><button class="q-opt">Deprecated</button><button class="q-opt">Release candidate</button></div>
+      <div class="q-explain"><b>Development.</b> v0.1.0 itself renamed metrics and attributes, so pin dashboards to what your instrumentation emits.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">For an Anthropic call, what should <code>gen_ai.usage.input_tokens</code> contain?</div>
+      <div class="q-opts"><button class="q-opt">Anthropic's <code>input_tokens</code> unchanged</button><button class="q-opt">Only the cached tokens</button><button class="q-opt">Input plus output tokens</button><button class="q-opt">Anthropic's <code>input_tokens</code> plus cache reads plus cache writes</button></div>
+      <div class="q-explain"><b>The total input.</b> Spring AI 2.1.1 already reports it this way (210 + 2,300 = 2,510 in the run).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">With <code>spring.ai.tools.observations.include-content=true</code>, where did the tool arguments and results appear?</div>
+      <div class="q-opts"><button class="q-opt">As attributes of the <code>execute_tool</code> spans</button><button class="q-opt">In the application log</button><button class="q-opt">As metric tags</button><button class="q-opt">Nowhere; the property only logs a warning</button></div>
+      <div class="q-explain"><b>Span attributes</b> <code>spring.ai.tool.call.arguments</code> and <code>…result</code>. Prompts and completions, by contrast, went to the log.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cost">
+  <div class="section-head">
+    <span class="section-num">OB5.2</span>
+    <div><h2>Tokens, Cost and Latency</h2><p>Pricing every call, alerting on spend, and measuring what users wait for.</p></div>
+  </div>
+
+  <p class="lead-p">For most services, cost is a monthly invoice for machines. For an LLM feature it is a function of every single request, and it can double overnight without any change in traffic. That makes cost an operational signal, observed and alerted on like latency and errors.</p>
+
+  <h3 id="cost-per-call">The cost of one call</h3>
+  <p>With \(U\) uncached input tokens, \(R\) tokens read from the cache, \(W\) tokens written to it and \(O\) output tokens, and prices per million tokens \(p_\text{in}, p_\text{read}, p_\text{write}, p_\text{out}\):</p>
+  \[ \text{cost} = \frac{U\,p_\text{in} + R\,p_\text{read} + W\,p_\text{write} + O\,p_\text{out}}{10^6}, \qquad U = \text{input\_tokens} - R - W \]
+  <p>where <code>input_tokens</code> is the total that Spring AI reports. For Claude Opus 5.5 the prices are $4 / $20 per million input / output tokens, $5 for a 5-minute cache write and $0.20 for a cache read (SA5.3). The request of OB5.1, as recorded with the filter above:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Model call</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead>
+    <tbody>
+      <tr><td>1 (asks for findOrder)</td><td>1,840</td><td>58</td><td>\(1840 \times 4 + 58 \times 20 = 8{,}520\) µ$ = $0.008520</td></tr>
+      <tr><td>2 (asks for createReturnLabel)</td><td>2,010</td><td>44</td><td>$0.008920</td></tr>
+      <tr><td>3 (final answer)</td><td>2,160</td><td>172</td><td>$0.012080</td></tr>
+      <tr><td><b>The user's request</b></td><td>6,010</td><td>274</td><td><b>$0.029520</b></td></tr>
+    </tbody>
+  </table></div>
+  <p>Two things stand out. Input dominates the cost even though output is five times more expensive per token, because every round re-sends the whole conversation. And the request cost three times what one model call costs: in an agent, the user request, not the model call, is the unit to price.</p>
+  <p>With caching, the same formula gives very different numbers. Two real calls in one conversation, the first writing a 1,500-token prefix to the cache and the second reading it:</p>
+  <pre data-lang="text" data-title="Usage attributes and cost of two calls (real)"><code>write: input_tokens=1800 cache_write=1500 cache_read=0    output=12  cost_usd=0.008940   (300×4 + 1500×5 + 12×20)
+read:  input_tokens=1820 cache_write=0    cache_read=1500 output=9   cost_usd=0.001760   (320×4 + 1500×0.20 + 9×20)</code></pre>
+  <p>Almost the same input token count, a five-fold difference in cost. A formula that ignores the cache columns gets both wrong.</p>
+
+  <h3 id="cost-metrics">Cost from metrics</h3>
+  <p>Spans give the cost of one request; dashboards and alerts need metrics, which see every call regardless of trace sampling. Spring AI's token counter is <code>gen_ai.client.token.usage</code> with a <code>gen_ai.token.type</code> tag. After the six requests of the trace lab below, it read:</p>
+  <pre data-lang="text" data-title="Prometheus scrape (real)"><code>gen_ai_client_token_usage_total{gen_ai_operation_name="chat",…,gen_ai_token_type="input"}  11420.0
+gen_ai_client_token_usage_total{gen_ai_operation_name="chat",…,gen_ai_token_type="output"} 1486.0
+gen_ai_client_token_usage_total{gen_ai_operation_name="chat",…,gen_ai_token_type="total"}  12906.0</code></pre>
+  <p>The counter has no cache dimension. Pricing all 11,420 input tokens at $4 gives \(11{,}420 \times 4 + 1{,}486 \times 20 = 75{,}400\) µ$ = $0.0754; the true cost, with 2,300 of those tokens read from the cache, is $0.0667. That is 13% too high here, and for a cache-heavy workload far worse: the cached follow-up call alone is $0.0120 by the naive formula and $0.0032 in reality, 3.7 times less. The fix is to count what you price. In the test application, an <code>ObservationHandler</code> on the chat observations records the tokens by type, the cost, and the finish reason:</p>
+  <pre data-lang="java" data-title="Counters for tokens by type, cost and finish reason (run)"><code>public void onStop(Observation.Context c) {
+    if (c instanceof ChatModelObservationContext) {
+        String model = c.getLowCardinalityKeyValue("gen_ai.request.model").getValue();
+        long input = num(c, "gen_ai.usage.input_tokens"), output = num(c, "gen_ai.usage.output_tokens");
+        long read = num(c, "gen_ai.usage.cache_read.input_tokens"), write = num(c, "gen_ai.usage.cache_creation.input_tokens");
+        meters.counter("app.llm.tokens", "gen_ai.request.model", model, "type", "input_uncached").increment(input - read - write);
+        meters.counter("app.llm.tokens", "gen_ai.request.model", model, "type", "cache_read").increment(read);
+        meters.counter("app.llm.tokens", "gen_ai.request.model", model, "type", "cache_write").increment(write);
+        meters.counter("app.llm.tokens", "gen_ai.request.model", model, "type", "output").increment(output);
+        String reason = c.getHighCardinalityKeyValue("gen_ai.response.finish_reasons").getValue().replaceAll("[\\[\\]\" ]", "");
+        meters.counter("app.llm.responses", "gen_ai.request.model", model, "finish_reason", reason).increment();
+        meters.counter("app.llm.cost", "gen_ai.request.model", model)
+              .increment(((input - read - write) * IN + write * CACHE_WRITE + read * CACHE_READ + output * OUT) / 1_000_000);
+    }
+}</code></pre>
+  <pre data-lang="text" data-title="The new counters after the request of OB5.1 (real)"><code>app_llm_cost_total{gen_ai_request_model="claude-opus-5-5"} 0.02952
+app_llm_tokens_total{gen_ai_request_model="claude-opus-5-5",type="cache_read"} 0.0
+app_llm_tokens_total{gen_ai_request_model="claude-opus-5-5",type="cache_write"} 0.0
+app_llm_tokens_total{gen_ai_request_model="claude-opus-5-5",type="input_uncached"} 6010.0
+app_llm_tokens_total{gen_ai_request_model="claude-opus-5-5",type="output"} 274.0</code></pre>
+  <p>Prices belong in configuration, not code, and they change; a counter of dollars computed with old prices stays wrong forever, while token counters by type can be re-priced in a query. Keep both: the token counters as the record, the cost counter for simple alerts. All tags are low-cardinality: model, token type, finish reason. Never the user or the conversation.</p>
+  <p>Questions these metrics answer, in PromQL (OB2):</p>
+  <pre data-lang="promql" data-title="Cost and usage queries"><code># Spend in the last 24 hours, by model
+sum by (gen_ai_request_model) (increase(app_llm_cost_total[1d]))
+
+# Cache hit ratio of input tokens (0 to 1)
+sum(rate(app_llm_tokens_total{type="cache_read"}[1h]))
+  / sum(rate(app_llm_tokens_total{type=~"input_uncached|cache_read|cache_write"}[1h]))
+
+# Model calls per ChatClient call (agents, tool loops)
+sum(rate(gen_ai_client_operation_seconds_count{gen_ai_operation_name="chat"}[1h]))
+  / sum(rate(spring_ai_chat_client_seconds_count[1h]))
+
+# Share of answers cut off by max_tokens
+sum(rate(app_llm_responses_total{finish_reason="max_tokens"}[1h])) / sum(rate(app_llm_responses_total[1h]))</code></pre>
+
+  <h3 id="spend-alerts">Spend budgets and burn-rate alerts</h3>
+  <p>A daily budget \(B\) is an error budget measured in dollars, and OB1's burn-rate method carries over unchanged. Spending at the steady rate of \(B\) per day is a burn rate of 1. The burn rate over a window is the spend rate in that window divided by the budget rate:</p>
+  \[ \text{burn}_{w} = \frac{\text{spend in window } w}{B \cdot w / 24\,\text{h}} \]
+  <p>A fast alert pages when a short window shows a high burn (the budget would be gone in hours); a slow alert opens a ticket when a long window shows a moderate one. With a $600 daily budget:</p>
+  <pre data-lang="yaml" data-title="Prometheus alerting rules for a $600/day budget (not run)"><code>groups:
+  - name: llm-spend
+    rules:
+      - alert: LlmSpendFastBurn
+        expr: |
+          (sum(rate(app_llm_cost_total[1h])) * 86400 / 600 &gt; 4)
+          and
+          (sum(rate(app_llm_cost_total[5m])) * 86400 / 600 &gt; 4)
+        labels: {severity: page}
+      - alert: LlmSpendSlowBurn
+        expr: |
+          (sum(rate(app_llm_cost_total[6h])) * 86400 / 600 &gt; 1.5)
+          and
+          (sum(rate(app_llm_cost_total[30m])) * 86400 / 600 &gt; 1.5)
+        labels: {severity: ticket}</code></pre>
+  <p><code>rate(…)</code> is dollars per second, so multiplying by 86,400 gives dollars per day. One difference from OB1: traffic is not flat. If the busiest hour carries twice the average traffic, a healthy day already burns at 2 in that hour, so the thresholds must sit above the normal daily peak. The Spend &amp; Quality Monitor in OB5.4 shows this: on its healthy day the 1-hour burn peaks at 1.37; a broken cache alone raises the peak to 3.3, and together with a prompt change that lengthens answers it passes 4.</p>
+
+  <h3 id="latency">Where the time goes</h3>
+  <p>In the request of OB5.1, the three model calls took 90% of the 8.3 seconds; the two tools 220 ms, the three embeddings 36 ms, the framework the rest. That proportion is typical: in an LLM feature, the model is the latency. What you can change is the number of model calls, the length of what they generate, and what the user sees while they wait.</p>
+  <p>The latency of a single generation splits into two parts, with different causes:</p>
+  \[ t_\text{call} \approx t_\text{first token} + n_\text{out} \cdot t_\text{per output token} \]
+  <p>The time to the first token covers the network, queueing at the provider and reading the input (longer for long prompts, shorter when the prefix is cached). The rest grows with the number of output tokens. This is a model of what happens, not a measurement: the stand-in's delays in this chapter were chosen by the script. The conventions define metrics for both parts, <code>gen_ai.client.inference.time_to_first_chunk</code> and <code>gen_ai.client.inference.time_per_output_chunk</code> (streams only), with explicit bucket boundaries of 0.01, 0.02, 0.04, … 81.92 seconds (each twice the previous). For a user, the first token is what matters: once text starts appearing, a ten-second answer feels responsive.</p>
+
+  <h3 id="streaming">Measuring a stream</h3>
+  <p>Spring AI 2.1.1 records no time to first token. For a streamed call, its chat span lasts until the stream ends (2,780 ms in the streamed request of the lab), while the HTTP span ends when the response headers arrive (815 ms, the stand-in's wait before streaming). You can measure the first chunk yourself where the stream leaves your code:</p>
+  <pre data-lang="java" data-title="Time to first chunk, measured in the controller (run)"><code>Timer ttfc = Timer.builder("app.chat.time_to_first_chunk")
+    .serviceLevelObjectives(/* 0.01 s, 0.02 s, … 81.92 s: the GenAI bucket boundaries */)
+    .register(meters);
+
+@PostMapping(path = "/v3/support/{conversation}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+public Flux&lt;String&gt; stream(@PathVariable String conversation, @RequestBody String question) {
+    long t0 = System.nanoTime(); AtomicBoolean first = new AtomicBoolean();
+    return chat.prompt().user(question).advisors(a -&gt; a.param(ChatMemory.CONVERSATION_ID, conversation))
+        .stream().content()
+        .doOnNext(chunk -&gt; { if (first.compareAndSet(false, true)) ttfc.record(System.nanoTime() - t0, TimeUnit.NANOSECONDS); });
+}</code></pre>
+  <p>Note the <code>produces</code> attribute. The test ran the same Flux twice, once returned from a plain <code>@PostMapping</code> and once as <code>text/event-stream</code>, with the model stand-in waiting before it streamed 30 chunks 40 ms apart, and measured when the client received data:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Endpoint</th><th>Model wait</th><th>First chunk in the controller</th><th>First data at the client</th><th>Last data at the client</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="3">plain <code>Flux&lt;String&gt;</code> (text/plain)</td><td>400 ms</td><td>434 ms</td><td>2,177 ms</td><td>2,177 ms</td></tr>
+      <tr><td>900 ms</td><td>952 ms</td><td>2,416 ms</td><td>2,416 ms</td></tr>
+      <tr><td>2,600 ms</td><td>2,662 ms</td><td>4,130 ms</td><td>4,130 ms</td></tr>
+      <tr><td rowspan="3"><code>produces = TEXT_EVENT_STREAM_VALUE</code></td><td>400 ms</td><td>422 ms</td><td>443 ms</td><td>1,897 ms</td></tr>
+      <tr><td>900 ms</td><td>936 ms</td><td>950 ms</td><td>2,380 ms</td></tr>
+      <tr><td>2,600 ms</td><td>2,637 ms</td><td>2,650 ms</td><td>4,084 ms</td></tr>
+    </tbody>
+  </table></div>
+  <p>Without the streaming media type, Spring MVC collected the whole Flux and sent it in one piece at the end. The server-side metric said the first chunk was ready after 434 ms; the user saw nothing for 2.2 seconds. With server-sent events, the first data reached the client within 20 ms of the controller. The lesson generalises: <b>measure latency as close to the user as you can</b>, and when you measure on the server, check once, end to end, that the server's number is what the client experiences. Real-user monitoring in the browser, or a synthetic client like the one in this test, closes that gap.</p>
+
+  <h3 id="histograms">Histograms you can aggregate</h3>
+  <p>By default, Micrometer publishes Spring AI's timers to Prometheus as <em>summaries</em>: a count, a sum and a max, no buckets.</p>
+  <pre data-lang="text" data-title="Default scrape of the model-call timer (real)"><code># TYPE gen_ai_client_operation_seconds summary
+gen_ai_client_operation_seconds_count{error="none",gen_ai_operation_name="chat",…} 7
+gen_ai_client_operation_seconds_sum{error="none",gen_ai_operation_name="chat",…} 18.8643569</code></pre>
+  <p>From that you get an average, never a percentile, and certainly not one aggregated across instances (OB2.3). One property turns the timer into a histogram, here with the GenAI bucket boundaries:</p>
+  <pre data-lang="properties" data-title="application.properties (run)"><code>management.metrics.distribution.slo.gen_ai.client.operation=10ms,20ms,40ms,80ms,160ms,320ms,640ms,1280ms,2560ms,5120ms,10240ms,20480ms,40960ms,81920ms</code></pre>
+  <pre data-lang="text" data-title="The same timer with buckets (real, 13 calls)"><code>gen_ai_client_operation_seconds_bucket{error="none",…,le="0.32"} 3
+gen_ai_client_operation_seconds_bucket{error="none",…,le="0.64"} 4
+gen_ai_client_operation_seconds_bucket{error="none",…,le="1.28"} 5
+gen_ai_client_operation_seconds_bucket{error="none",…,le="2.56"} 11
+gen_ai_client_operation_seconds_bucket{error="none",…,le="5.12"} 13</code></pre>
+  <p>Now <code>histogram_quantile(0.95, sum by (le) (rate(gen_ai_client_operation_seconds_bucket[5m])))</code> works across all instances. Doubling buckets suit LLM latencies, which span four orders of magnitude; the relative error of a quantile is at most a factor of two within a bucket, and much less in practice with interpolation.</p>
+
+  <h3 id="llm-slos">SLOs for an LLM feature</h3>
+  <p>OB1's method applies; only the SLIs are new. A reasonable starting set for a chat assistant:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>SLI</th><th>Good event</th><th>Example objective</th></tr></thead>
+    <tbody>
+      <tr><td>Responsiveness</td><td>first chunk reaches the client within 2 s</td><td>95% of streamed answers, 28 days</td></tr>
+      <tr><td>Completion</td><td>full answer within 30 s</td><td>99%</td></tr>
+      <tr><td>Availability</td><td>request ends without an error response</td><td>99.5% (model providers have outages: fallbacks, SA5.2)</td></tr>
+      <tr><td>Completeness</td><td>finish reason is not <code>max_tokens</code></td><td>99%</td></tr>
+      <tr><td>Quality</td><td>a judged answer passes (OB5.4)</td><td>90%, measured on a sample</td></tr>
+      <tr><td>Spend</td><td>daily spend within budget</td><td>burn-rate alerts above</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="exercise"><span class="ex-title">Exercise OB5.2</span>
+    <ol>
+      <li>A call reports <code>input_tokens=6200</code> (Spring AI's total), <code>cache_read=5800</code>, <code>cache_write=0</code>, <code>output=150</code>. What does it cost on Opus 5.5, and what does the naive formula say?</li>
+      <li>Your dashboard's "p95 model latency" panel uses <code>gen_ai_client_operation_seconds_max</code>. What does that panel actually show?</li>
+      <li>Your server-side time-to-first-chunk p95 is 0.6 s, but users complain that answers "take forever to start". Name two causes to check.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Uncached 400: \(400 \times 4 + 5800 \times 0.20 + 150 \times 20 = 1600 + 1160 + 3000 = 5{,}760\) µ$ = $0.00576. Naive: \(6200 \times 4 + 3000 = 27{,}800\) µ$ = $0.0278, 4.8 times too much.</p>
+      <p><b>2.</b> The maximum over the meter's recent window (Micrometer's max decays over a few minutes), per instance. Not a percentile, and not comparable across instances. Enable buckets and use <code>histogram_quantile</code>.</p>
+      <p><b>3.</b> Buffering between the server and the user: an endpoint not producing <code>text/event-stream</code> (as measured above), a proxy or gateway buffering responses, or compression that waits for a full block. And work before the stream starts that the metric does not cover: the timer above starts in the controller, after authentication, filters and any queueing in front of the service.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Tokens, cost and latency">
+    <div class="q" data-answer="2">
+      <div class="q-text">Why is Spring AI's <code>gen_ai.client.token.usage</code> counter not enough to compute cost?</div>
+      <div class="q-opts"><button class="q-opt">It counts characters, not tokens</button><button class="q-opt">It is only updated for streamed calls</button><button class="q-opt">Its input count includes cache reads and writes, which have different prices, and it has no cache dimension</button><button class="q-opt">It does not count output tokens</button></div>
+      <div class="q-explain"><b>No cache dimension.</b> In the run, naive pricing was 13% high overall and 3.7× for a cached call.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the streaming test, why did the client see the first data after 2.2 s while the controller had it after 0.43 s?</div>
+      <div class="q-opts"><button class="q-opt">The endpoint did not produce text/event-stream, so the whole Flux was sent at the end</button><button class="q-opt">The model was slow</button><button class="q-opt">The network added 1.8 s</button><button class="q-opt">Spring AI retried the call</button></div>
+      <div class="q-explain"><b>Buffering.</b> With <code>produces = TEXT_EVENT_STREAM_VALUE</code> the gap was about 20 ms.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A daily budget is $600. Over the last hour you spent $60. What is the 1-hour burn rate?</div>
+      <div class="q-opts"><button class="q-opt">0.1</button><button class="q-opt">1</button><button class="q-opt">10</button><button class="q-opt">2.4</button></div>
+      <div class="q-explain"><b>2.4.</b> The budget rate is $25 an hour: \(60 / (600 \times 1/24) = 2.4\). Whether that alerts depends on how busy this hour normally is.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="agents">
+  <div class="section-head">
+    <span class="section-num">OB5.3</span>
+    <div><h2>Tracing Agents, Tools and RAG</h2><p>One request, many model calls: reading the trace of an agent.</p></div>
+  </div>
+
+  <p class="lead-p">An agent is a loop: call the model, run the tools it asks for, call it again with the results, until it answers. Each lap costs a model call, adds to the context, and adds seconds. Metrics tell you how many laps requests take on average; a trace shows you one request's laps, what each one read and wrote, and where it went wrong. This section reads the six real traces of the test application.</p>
+
+  <h3 id="agent-trace">The trace of one support request</h3>
+  <p>The tree in OB5.1 is the structure of a Spring AI tool loop (SA2, SA4), now visible as spans. Inside the ChatClient span, the advisors are nested in order: the memory advisor loads the conversation, the Tool Calling Advisor runs the loop, and each lap passes through the RAG advisor and the <code>call</code> advisor to the model. Between laps, the <code>execute_tool</code> spans show which tool ran and for how long. Reading a trace like this answers the questions that matter for an agent: how many laps, which tools, how much context each lap sent, and which lap was slow.</p>
+
+  <div class="demo"><div class="demo-head"><span>🔎</span><h4>LLM Trace Explorer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-llmtrace"></div></div>
+
+  <h3 id="rag-in-loop">A retrieval inside the tool loop</h3>
+  <p>The trace shows three <code>question_answer</code> spans, each with an <code>embedding</code> child: the RAG advisor searched the knowledge base on every lap. Its default order is 0, which places it <em>inside</em> the Tool Calling Advisor (order <code>HIGHEST_PRECEDENCE + 300</code>), so every model call is preceded by a retrieval. The test ran the same request again with the advisor moved outside the loop:</p>
+  <pre data-lang="java" data-title="Order the RAG advisor outside the tool loop (run)"><code>QuestionAnswerAdvisor.builder(kb)
+    .searchRequest(SearchRequest.builder().topK(2).build())
+    .order(Ordered.HIGHEST_PRECEDENCE + 250)   // after memory (+200), before the tool loop (+300)
+    .build()</code></pre>
+  <pre data-lang="text" data-title="Same request, two advisor orders (real)"><code>order 0 (default)          21 spans, 3 question_answer, 3 embedding, 3 chat
+                           advisors: MessageChatMemoryAdvisor, Tool Calling Advisor, QuestionAnswerAdvisor, call
+HIGHEST_PRECEDENCE + 250   17 spans, 1 question_answer, 1 embedding, 3 chat
+                           advisors: MessageChatMemoryAdvisor, QuestionAnswerAdvisor, Tool Calling Advisor, call
+model requests in both runs: 1,399, 1,704 and 1,944 bytes, identical</code></pre>
+  <p>Here the extra retrievals did not change what the model saw: the question was the same on every lap, so the same two articles came back. They cost two extra searches per request (about 15 ms each against an in-memory store, more against a remote vector database). With a retriever whose query changes between laps, they would also change the prompt and defeat the prompt cache. Without the trace, nobody would have noticed either way: the answer was correct.</p>
+
+  <h3 id="failures">Failures, retries and truncation in a trace</h3>
+  <p><b>Retries.</b> In the rate-limited request, the chat span has two HTTP children: a POST answered 429 in 8.8 ms, then, after the one second the <code>retry-after</code> header asked for, a successful POST. The chat span covers both, as the conventions require ("a GenAI span should cover the duration of the operation as observed by the caller, including any retries"). Nothing on the chat span says a retry happened; the HTTP spans do, and the requests carried <code>x-stainless-retry-count: 0</code> and <code>1</code>. Count retries from the HTTP client's metrics (status 429 and 529 by provider), not from the model spans.</p>
+  <p><b>Errors.</b> A 400 from the API failed the request, and seven spans ended with status ERROR: the chat span, the <code>call</code> advisor, the RAG advisor, the tool loop, the memory advisor, the ChatClient span and the server span. Each of the seven carries an <code>exception</code> event with the full stack trace, 8,403 characters each: about 59 KB of identical stack traces for one failed request. At a few failures per second that becomes a noticeable share of trace storage. A Collector statement can trim span events everywhere (not run):</p>
+  <pre data-lang="yaml" data-title="Collector: cap span event attributes at 2 KB (not run)"><code>processors:
+  transform/events:
+    error_mode: ignore
+    trace_statements:
+      - truncate_all(spanevent.attributes, 2048)</code></pre>
+  <p><b>Truncation.</b> The truncated request is the most instructive trace of the six: HTTP 200, status UNSET everywhere, no exception, and an answer that stops mid-sentence. Only the chat span's attributes reveal it: <code>gen_ai.response.finish_reasons=["max_tokens"]</code> and <code>gen_ai.usage.output_tokens=1024</code>, equal to the request's <code>max_tokens</code>. The finish-reason counter of OB5.2 turns this into a metric: after a test run with one truncated answer it read <code>app_llm_responses_total{finish_reason="max_tokens"} 1.0</code> next to 10 <code>end_turn</code> and 2 <code>tool_use</code>.</p>
+
+  <h3 id="agent-metrics">Agent metrics: calls per request</h3>
+  <p>The number of model calls per user request is the multiplier on cost and latency, and the first number that moves when an agent starts looping. The conventions define <code>gen_ai.invoke_agent.inference_calls</code> and <code>gen_ai.invoke_agent.tool_calls</code>, histograms with buckets 1, 2, 4, … 128, counting each logical call once regardless of retries. Spring AI does not record them; the handler of OB5.2 also counts the chat observations under each ChatClient observation (by walking up the parent chain) and records the count when the ChatClient observation stops:</p>
+  <pre data-lang="text" data-title="Model calls per ChatClient call (real)"><code>app_chat_inference_calls__inference_call__bucket{le="1.0"} 10
+app_chat_inference_calls__inference_call__bucket{le="2.0"} 10
+app_chat_inference_calls__inference_call__bucket{le="4.0"} 11
+app_chat_inference_calls__inference_call__count 11
+app_chat_inference_calls__inference_call__sum 9.0</code></pre>
+  <p>Two lessons from this output. The odd name comes from the base unit: Micrometer's Prometheus naming turned the UCUM unit <code>{inference_call}</code> into <code>__inference_call__</code>; leave the base unit out. And the sum is 9 where the model calls were 13 (one request with three, ten with one): for streamed requests the ChatClient observation can stop before the model observation, and then the count is 0. That happened to four of the seven streams in this run and to one of seven in an earlier run. Count streaming calls differently, for example per conversation turn in your own code.</p>
+
+  <h3 id="sampling-llm">Sampling LLM traces</h3>
+  <p>A trace of an agent request is large (21 spans here, hundreds for a long agent run, more with content capture) and most of them are uninteresting. Head sampling at 10% keeps a random tenth and loses 90% of the rare, valuable ones: the failed, the truncated, the expensive. Tail sampling (OB3.4, OB4.4) can keep those by what happened, using the attributes the model spans carry (not run):</p>
+  <pre data-lang="yaml" data-title="Tail sampling policies for LLM traces (not run)"><code>processors:
+  tail_sampling:
+    decision_wait: 60s            # agent requests can take tens of seconds
+    policies:
+      - {name: errors,    type: status_code, status_code: {status_codes: [ERROR]}}
+      - {name: slow,      type: latency, latency: {threshold_ms: 20000}}
+      - name: truncated
+        type: string_attribute
+        string_attribute: {key: gen_ai.response.finish_reasons, values: [".*max_tokens.*"], enabled_regex_matching: true}
+      - name: expensive
+        type: ottl_condition
+        ottl_condition: {error_mode: ignore, span: ['Double(span.attributes["app.llm.cost_usd"]) &gt; 0.05']}
+      - {name: baseline,  type: probabilistic, probabilistic: {sampling_percentage: 5}}</code></pre>
+  <p>Two details from earlier chapters apply with extra force. <code>decision_wait</code> must exceed the longest request, or the decision is made before the last model call's span arrives. And sampled traces are a biased sample: never compute token totals or cost from stored spans, which the conventions also warn against. Use the metrics, which see every call. If you sum token attributes over the spans of one trace, sum only the model (inference) spans: agent and gateway spans may report the same tokens again.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB5.3</span>
+    <ol>
+      <li>An agent's p95 latency doubled after a release, while p95 model-call latency is unchanged. Which metric do you look at next, and what in a trace would confirm the cause?</li>
+      <li>Why does a <code>max_tokens</code> truncation never show up in an error-rate SLO?</li>
+      <li>Your tail-sampling policy keeps traces whose cost exceeds $0.05. Where must the cost attribute be computed for the policy to work, and which span carries it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Model calls per request (<code>app_chat_inference_calls</code>, or the ratio of chat to ChatClient observations). A trace showing more laps, the same tool called repeatedly, or a tool span ending in error followed by another model call would confirm an agent loop or a failing tool.</p>
+      <p><b>2.</b> Because nothing fails: HTTP 200, no exception, status UNSET. It needs its own SLI (finish reasons).</p>
+      <p><b>3.</b> In the application (for example the <code>ObservationFilter</code> of OB5.1), so the chat spans arrive at the Collector with <code>app.llm.cost_usd</code>. The policy matches if any span of the trace satisfies the condition, here a single expensive model call. For "requests costing more than $0.05 in total" you would need the total on one span, for example the root span, computed in the application.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Tracing agents">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why did the RAG advisor run three times in one request?</div>
+      <div class="q-opts"><button class="q-opt">The model asked for three searches</button><button class="q-opt">At order 0 it sits inside the Tool Calling Advisor's loop, so it runs before every model call</button><button class="q-opt">Memory replayed earlier searches</button><button class="q-opt">The embedding failed twice</button></div>
+      <div class="q-explain"><b>Advisor order.</b> At <code>HIGHEST_PRECEDENCE + 250</code> it ran once: 17 spans instead of 21.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A model call was rate-limited once and then succeeded. What does its trace show?</div>
+      <div class="q-opts"><button class="q-opt">Two chat spans</button><button class="q-opt">One chat span with status ERROR</button><button class="q-opt">One chat span with two HTTP child spans, a 429 and a 200</button><button class="q-opt">No spans for the 429</button></div>
+      <div class="q-explain"><b>One logical call, two attempts.</b> The chat span covers the retry.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why compute token totals from metrics rather than from stored spans?</div>
+      <div class="q-opts"><button class="q-opt">Stored spans are a sample (and may double-count across span types); metrics see every call</button><button class="q-opt">Spans do not carry token counts</button><button class="q-opt">Metrics are more precise per call</button><button class="q-opt">Backends cannot sum span attributes</button></div>
+      <div class="q-explain"><b>Sampling bias.</b> Especially with tail sampling, which keeps the expensive traces on purpose.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="quality">
+  <div class="section-head">
+    <span class="section-num">OB5.4</span>
+    <div><h2>Quality Signals</h2><p>Is the answer any good? Signals from cheap to expensive.</p></div>
+  </div>
+
+  <p class="lead-p">Everything so far measures whether an answer arrived, how fast and at what cost. None of it says whether the answer was right. Quality cannot be read from a status code, but it is not unobservable either: there is a ladder of signals, from free and coarse to expensive and precise, and a production LLM feature needs several rungs of it.</p>
+
+  <h3 id="signal-ladder">The ladder of quality signals</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Signal</th><th>Source</th><th>Cost</th><th>Catches</th></tr></thead>
+    <tbody>
+      <tr><td>Finish reasons (<code>max_tokens</code>, refusals), empty answers</td><td>model spans and metrics</td><td>free</td><td>truncation, refusals, broken prompts</td></tr>
+      <tr><td>Tool errors, retries, fallbacks, calls per request</td><td>tool and HTTP metrics, OB5.3</td><td>free</td><td>broken tools, agent loops, provider trouble</td></tr>
+      <tr><td>Retrieval signals: no documents found, low similarity scores</td><td>your RAG code</td><td>free</td><td>questions the knowledge base cannot answer</td></tr>
+      <tr><td>User feedback: thumbs, edits, "regenerate", escalation to a human</td><td>the UI, linked by trace id</td><td>free, sparse, biased</td><td>answers users dislike</td></tr>
+      <tr><td>Judged sample: a model (or a person) grades a sample of answers against criteria</td><td>an evaluation job</td><td>per judgement</td><td>wrong, unhelpful or unsafe answers</td></tr>
+      <tr><td>Offline evaluation set (SA5.4)</td><td>CI pipeline</td><td>per release</td><td>regressions before release</td></tr>
+    </tbody>
+  </table></div>
+  <p>The cheap rungs are fast and complete (every request) but coarse; the expensive ones are precise but sampled and slower. A prompt change that makes answers longer shows up in the finish-reason metric within minutes; a prompt change that makes answers subtly wrong shows up only in judged samples, hours later. You want both.</p>
+
+  <h3 id="feedback">User feedback, joined to the trace</h3>
+  <p>A thumbs-down is only useful if you can find the request it is about: the prompt, the retrieved documents, the model calls. The conventions provide an event for exactly this, <code>gen_ai.evaluation.result</code>, "parented to the GenAI operation span being evaluated when possible". The test application returns the trace and span ids with each answer, and records feedback as that event, attached to the answer's trace:</p>
+  <pre data-lang="java" data-title="Feedback as a gen_ai.evaluation.result event (run)"><code>@PostMapping("/v2/support/{conversation}")
+public ResponseEntity&lt;String&gt; support(@PathVariable String conversation, @RequestBody String question) {
+    var span = tracer.currentSpan();
+    String answer = chat.prompt().user(question).advisors(a -&gt; a.param(ChatMemory.CONVERSATION_ID, conversation)).call().content();
+    return ResponseEntity.ok().header("x-trace-id", span.context().traceId()).header("x-span-id", span.context().spanId()).body(answer);
+}
+
+@PostMapping("/v2/feedback/{traceId}/{spanId}")
+public void feedback(@PathVariable String traceId, @PathVariable String spanId,
+                     @RequestParam String label, @RequestParam(required = false) String comment) {
+    SpanContext answer = SpanContext.createFromRemoteParent(traceId, spanId, TraceFlags.getSampled(), TraceState.getDefault());
+    var b = otel.getLogsBridge().get("support.feedback").logRecordBuilder()
+        .setContext(Context.root().with(Span.wrap(answer)))
+        .setEventName("gen_ai.evaluation.result")
+        .setAttribute(stringKey("gen_ai.evaluation.name"), "user_feedback")
+        .setAttribute(stringKey("gen_ai.evaluation.score.label"), label)
+        .setAttribute(doubleKey("gen_ai.evaluation.score.value"), label.equals("thumbs_up") ? 1.0 : 0.0);
+    if (comment != null) b.setAttribute(stringKey("gen_ai.evaluation.explanation"), comment);
+    b.emit();
+}</code></pre>
+  <pre data-lang="text" data-title="The exported log record (real)"><code>eventName=gen_ai.evaluation.result traceId=8503e35a95e24f8865f0fe0eb928a728 spanId=1609e904c64d0c8d
+attributes [gen_ai.evaluation.explanation=wrong label carrier, gen_ai.evaluation.name=user_feedback,
+            gen_ai.evaluation.score.label=thumbs_down, gen_ai.evaluation.score.value=0.0]</code></pre>
+  <p>The feedback arrives seconds or minutes after the answer, in a different HTTP request, yet the event carries the answer's trace and span id, so a backend shows it on the answer's trace (OB4.2). Two cautions. The ids come back from the client, so validate them (format, and that the trace belongs to this user's conversation) before trusting them. And here the span id is the server span's; to attach the event to the model span itself, as the conventions prefer, the application would need that span's id, which the ChatClient API does not hand back.</p>
+  <p>Feedback is sparse (a few percent of users click anything) and biased (unhappy users click more), so treat it as a trend and a source of examples, not as a measurement of quality. Count it as a metric too, for example <code>app.feedback{label}</code>, so that a rise in thumbs-down can alert.</p>
+
+  <h3 id="judges">Judging a sample online</h3>
+  <p>A judge is a model prompted to grade an answer against explicit criteria (does it answer the question, is it supported by the retrieved documents, does it follow policy), returning a label and an explanation. SA5.4 used Spring AI's evaluators offline; online, an evaluation job takes a random sample of production answers, judges them, and records each result as a <code>gen_ai.evaluation.result</code> event on the answer's trace and as a counter <code>app.judged{label}</code>. Three practical points:</p>
+  <ul>
+    <li><b>Cost.</b> With Claude Haiku 5.5 as judge ($0.10 / $0.50 per million), a judgement of about 2,500 input and 150 output tokens costs \((2500 \times 0.10 + 150 \times 0.50)/10^6 = \$0.000325\). Judging 2% of 46,000 daily answers is about 920 judgements, $0.30 a day: negligible next to the feature's own spend.</li>
+    <li><b>Validity.</b> A judge is itself a model with biases (towards longer answers, towards its own style). Check it against human labels on a few hundred answers before trusting it, and re-check when you change the judge prompt or model.</li>
+    <li><b>Privacy.</b> Judging means copying real conversations into another process and often another store. That is the transcript store of OB5.1, with the same rules: purpose, consent, masking, access, retention.</li>
+  </ul>
+
+  <h3 id="sample-size">How many judged answers you need</h3>
+  <p>A judged pass rate is an estimate from a sample. With \(n\) judged answers of which \(k\) passed, \(\hat p = k/n\) has standard error \(\sqrt{p(1-p)/n}\). For alerting, the useful question is: when the true pass rate has dropped below the target \(T\), how many judgements before the evidence is clear? Requiring the upper end of a 95% interval to lie below \(T\):</p>
+  \[ \hat p + 1.96\sqrt{\frac{\hat p(1-\hat p)}{n}} &lt; T \quad\Longrightarrow\quad n &gt; \frac{1.96^2\,\hat p(1-\hat p)}{(T-\hat p)^2} \]
+  <p><b>Worked example.</b> Target 90%; after a bad prompt change the true pass rate is 84%. Then \(n &gt; 3.84 \times 0.84 \times 0.16 / 0.06^2 = 0.516 / 0.0036 \approx 143.4\): about 144 judged answers in the window. At 60 requests a minute and 2% judged, that is 72 judgements an hour, so two hours of traffic; at 0.5% it is eight hours, at 10% under half an hour. The closer the true rate is to the target, the faster \(n\) grows (with \((T-\hat p)^2\) in the denominator, half the gap needs four times the sample). For small \(n\) and rates near 0 or 1, the normal approximation is poor; the lab uses the <b>Wilson score interval</b>, which behaves well there:</p>
+  \[ \frac{\hat p + \frac{z^2}{2n} \pm z\sqrt{\frac{\hat p(1-\hat p)}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad z = 1.96 \]
+
+  <div class="demo"><div class="demo-head"><span>📉</span><h4>Spend &amp; Quality Monitor</h4><span class="badge">Simulation</span></div><div class="demo-body" id="demo-spend"></div></div>
+
+  <h3 id="quality-slos">Quality SLOs and their alerts</h3>
+  <p>Quality SLIs fit OB1's framework if each one defines a good event and a valid event: an answer not truncated, out of all answers; a judged answer that passed, out of judged answers. Burn-rate alerts then work as before, with one adjustment for judged SLIs: their event counts are small (the sample), so short windows are noisy. Use longer windows, or require the interval to clear the target as above, and accept that quality alerts are measured in hours while truncation alerts are measured in minutes.</p>
+  <pre data-lang="yaml" data-title="Alerting rules for two quality SLIs (not run)"><code>groups:
+  - name: llm-quality
+    rules:
+      - alert: LlmTruncationHigh        # completeness SLO 99%: burn 10 over 1 h and 5 min
+        expr: |
+          (sum(rate(app_llm_responses_total{finish_reason="max_tokens"}[1h])) / sum(rate(app_llm_responses_total[1h])) &gt; 10 * 0.01)
+          and
+          (sum(rate(app_llm_responses_total{finish_reason="max_tokens"}[5m])) / sum(rate(app_llm_responses_total[5m])) &gt; 10 * 0.01)
+      - alert: LlmJudgedPassRateLow     # quality SLO 90%, judged sample, 6 h window, at least 150 judgements
+        expr: |
+          (sum(increase(app_judged_total{label="fail"}[6h])) / sum(increase(app_judged_total[6h])) &gt; 0.10)
+          and sum(increase(app_judged_total[6h])) &gt;= 150</code></pre>
+
+  <h3 id="drift">Drift, and what else to watch</h3>
+  <p>The world changes under an LLM feature even when your code does not: users ask about a new product, the provider updates a model version behind an alias, the knowledge base goes stale. Signals for that kind of drift: the distribution of retrieval similarity scores (falling scores mean questions the documents do not cover); the share of questions with no relevant document; topic labels from a cheap classifier, as a low-cardinality metric; <code>gen_ai.response.model</code> on spans, which shows the exact model version that answered; and answer length. None of these says "wrong", but each one says "different from last week", which is when to look at judged samples and traces.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise OB5.4</span>
+    <ol>
+      <li>The judged pass rate is 92% with target 90%. A change drops it to 88%. Roughly how many judgements do you need before the 95% interval lies below 90%? Compare with the 84% example.</li>
+      <li>Thumbs-down rose from 3% to 4% of rated answers, on 600 ratings a day. Is that evidence of a regression?</li>
+      <li>In the Spend &amp; Quality Monitor, with the prompt change on, which signal reacts first, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(n &gt; 3.84 \times 0.88 \times 0.12 / 0.02^2 = 0.4055 / 0.0004 \approx 1{,}014\). About seven times as many as for 84% (144): the gap is a third as large, so the sample must be about nine times as large, partly offset by the smaller variance. Small regressions need large samples; decide what size of drop you must detect, and how fast, before choosing the sampling rate.</p>
+      <p><b>2.</b> Weak evidence. 3% of 600 is 18, 4% is 24; the standard error of a count of 18 is about \(\sqrt{18} \approx 4.2\), so a rise of 6 is about 1.4 standard errors, well within day-to-day noise. Watch it for several days, read the thumbs-down examples, and check judged samples.</p>
+      <p><b>3.</b> The truncation rate (finish reasons), within minutes: it is measured on every answer, and the change raises it from 0.3% to 5%. The judged pass rate needs about 144 judgements below the target to clear the interval, so it reacts after one to several hours depending on the judged share. Spend rises at once, but by only about 28%, so a slow spend alert fires hours later.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Quality signals">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which signal detects a truncation problem fastest?</div>
+      <div class="q-opts"><button class="q-opt">Judged pass rate</button><button class="q-opt">Thumbs-down rate</button><button class="q-opt">HTTP error rate</button><button class="q-opt">The share of answers with finish reason <code>max_tokens</code></button></div>
+      <div class="q-explain"><b>Finish reasons.</b> Measured on every answer, free, and specific.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">How is user feedback linked to the answer it rates?</div>
+      <div class="q-opts"><button class="q-opt">By timestamp</button><button class="q-opt">The answer returns its trace and span id; the feedback event is recorded with that context</button><button class="q-opt">By user id</button><button class="q-opt">By the text of the answer</button></div>
+      <div class="q-explain"><b>Trace context.</b> The exported <code>gen_ai.evaluation.result</code> record carried the answer's trace id.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">To detect a drop from 92% to 84% against a 90% target, about how many judged answers are needed?</div>
+      <div class="q-opts"><button class="q-opt">About 15</button><button class="q-opt">About 40</button><button class="q-opt">About 144</button><button class="q-opt">About 10,000</button></div>
+      <div class="q-explain"><b>About 144:</b> \(3.84 \times 0.84 \times 0.16 / 0.06^2\).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section">
+  <div class="section-head">
+    <span class="section-num">✎</span>
+    <div><h2>Problems &amp; Further Reading</h2><p>Pricing, agent arithmetic, sampling plans and sample sizes.</p></div>
+  </div>
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A chat span reads: <code>gen_ai.usage.input_tokens=3400</code>, <code>cache_read.input_tokens=3000</code>, <code>cache_creation.input_tokens=0</code>, <code>output_tokens=220</code>, <code>finish_reasons=["end_turn"]</code>. Compute its cost on Claude Opus 5.5 and on Claude Sonnet 5.5 ($2 / $10, read $0.10).</li>
+      <li><span class="lvl e">warm-up</span>A request trace has one ChatClient span, five chat spans and four <code>execute_tool</code> spans, two of them for the same tool with the same arguments. What happened, and which metric would show it across all requests?</li>
+      <li><span class="lvl m">core</span>Design the dashboard for an LLM feature: list six panels with the PromQL (or the metric) behind each, using the metrics of this chapter.</li>
+      <li><span class="lvl m">core</span>Write a sampling and content plan for a support assistant handling 200,000 requests a day in a regulated industry: what is traced, what is sampled how, where content goes, who can see it, and for how long.</li>
+      <li><span class="lvl m">core</span>Your quality target is 90%, the normal pass rate 93%. You want to detect a drop to 86% within two hours at 40 requests a minute. What share of answers must be judged, and what does that cost per day with the judge of OB5.4?</li>
+      <li><span class="lvl h">challenge</span>An agent re-sends the whole conversation on every lap. The first request has \(I_0\) input tokens and each lap adds \(\Delta\) tokens (the model's tool request and the tool's result). Show that the total input over \(k\) laps is \(kI_0 + \Delta\,k(k-1)/2\). Then assume everything except the newest \(\Delta\) tokens is read from the cache on each lap after the first; give the cost in input-price units and compare the two for \(I_0 = 2000\), \(\Delta = 300\), \(k = 8\), with reads at 0.05 and writes at 1.25 of the input price.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Uncached 400. Opus: \(400 \times 4 + 3000 \times 0.20 + 220 \times 20 = 1600 + 600 + 4400 = 6{,}600\) µ$ = $0.0066. Sonnet: \(400 \times 2 + 3000 \times 0.10 + 220 \times 10 = 800 + 300 + 2200 = 3{,}300\) µ$ = $0.0033. (The same tokens, assuming the same tokenizer; real token counts differ between models.)</p>
+      <p><b>2.</b> Five model calls for one request: an agent loop of five laps, including a repeated tool call, a sign that the model did not use or did not trust the first result (or the tool's answer was ambiguous). Across requests: model calls per request (<code>app_chat_inference_calls</code> or the chat-to-ChatClient ratio) and tool calls per tool name (<code>spring_ai_tool_seconds_count</code>).</p>
+      <p><b>3.</b> For example: (1) spend per day by model, <code>increase(app_llm_cost_total[1d])</code>, with the budget line; (2) cache hit ratio from <code>app_llm_tokens_total</code> by type; (3) model calls per request; (4) p95 time to first chunk from the <code>app_chat_time_to_first_chunk</code> buckets, and p95 model-call latency from <code>gen_ai_client_operation_seconds_bucket</code>; (5) errors by type from the <code>error</code> tag of <code>gen_ai_client_operation_seconds_count</code>, plus HTTP 429/529 counts; (6) quality: truncation ratio from <code>app_llm_responses_total</code>, judged pass rate from <code>app_judged_total</code>, thumbs-down rate. Add links from panels to traces through exemplars (OB4.3).</p>
+      <p><b>4.</b> One reasonable plan: metrics for everything (no content, low-cardinality tags). Traces: tail sampling keeping all errors, truncations, slow (&gt; 20 s) and expensive requests, plus 2% of the rest; content capture off in all telemetry. Transcripts: written by the application to a separate store, with customer consent per the product's terms, masked for account numbers and personal data before storage, referenced from traces by conversation id, readable by a small named group, retained 30 days (judged samples kept longer only in anonymised form). Judge sample: 2–5% from that store. Review the plan with the data protection officer; the regulator's rules on records may require longer retention of some content in a records system, not in telemetry.</p>
+      <p><b>5.</b> \(n &gt; 3.84 \times 0.86 \times 0.14 / 0.04^2 = 0.462 / 0.0016 \approx 289\) judgements in two hours, out of \(40 \times 120 = 4{,}800\) requests: 6% judged (more if traffic is lower at that hour). Daily: \(40 \times 1440 \approx 57{,}600\) requests (less with a daily traffic shape), \(\times 0.06 \approx 3{,}456\) judgements \(\times \$0.000325 \approx \$1.12\) a day.</p>
+      <p><b>6.</b> Lap \(j\) (from 1) sends \(I_0 + (j-1)\Delta\) tokens; summing \(j = 1..k\) gives \(kI_0 + \Delta\sum_{j=1}^{k}(j-1) = kI_0 + \Delta k(k-1)/2\): quadratic in the number of laps. With caching: lap 1 writes \(I_0\) (cost \(1.25I_0\)); lap \(j \ge 2\) reads the previous \(I_0 + (j-2)\Delta\) tokens (\(0.05\) each) and writes the new \(\Delta\) (\(1.25\) each). Numbers: without cache \(8 \times 2000 + 300 \times 28 = 24{,}400\) units. With cache: \(2500 + \sum_{j=2}^{8}[0.05(2000 + 300(j-2)) + 375] = 2500 + 7 \times 100 + 0.05 \times 300 \times 21 + 7 \times 375 = 2500 + 700 + 315 + 2625 = 6{,}140\) units, four times less. The quadratic term is what makes long agent runs expensive, and caching turns most of it into reads at a twentieth of the price.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">OpenTelemetry GenAI semantic conventions (v0.1.0 and later)</span><span class="rl-meta">github.com/open-telemetry/semantic-conventions-genai</span><span class="rl-why">Spans, attributes, metrics and events for inference, tools, agents, retrieval and evaluation; read the release notes when upgrading, as names change.</span></li>
+    <li><span class="rl-title">Spring AI reference: Observability</span><span class="rl-meta">docs.spring.io/spring-ai/reference</span><span class="rl-why">Every observation, key value, metric and content-logging property of the version you run.</span></li>
+    <li><span class="rl-title">Micrometer documentation: Observation API (filters, handlers); histograms and SLO boundaries</span><span class="rl-meta">docs.micrometer.io</span><span class="rl-why">The extension points used in OB5.1 and OB5.2.</span></li>
+    <li><span class="rl-title">Anthropic API documentation: Messages (usage fields), Streaming, Prompt caching, Pricing</span><span class="rl-meta">docs.claude.com</span><span class="rl-why">What each usage field counts, and current prices for the cost formula.</span></li>
+    <li><span class="rl-title">OpenTelemetry Collector: transform and tail_sampling processors</span><span class="rl-meta">github.com/open-telemetry/opentelemetry-collector-contrib</span><span class="rl-why">The OTTL statements and sampling policies used here.</span></li>
+    <li><span class="rl-title">L. Zheng et al., Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena (2023)</span><span class="rl-meta">NeurIPS Datasets and Benchmarks</span><span class="rl-why">How well model judges agree with people, and their biases (position, verbosity, self-preference).</span></li>
+    <li><span class="rl-title">S. Shankar et al., Who Validates the Validators? Aligning LLM-Assisted Evaluation of LLM Outputs with Human Preferences (2024)</span><span class="rl-meta">ACM UIST</span><span class="rl-why">Building judge criteria from real outputs and checking the judge against people.</span></li>
+    <li><span class="rl-title">A. Agresti and B. Coull, Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions (1998)</span><span class="rl-meta">The American Statistician</span><span class="rl-why">Why the Wilson interval is the sensible default for pass rates from small samples.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Name it, price it, time it, judge it.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="GenAI conventions, Dec 2026">Own repo semantic-conventions-genai, v0.1.0 (21 Nov 2026), status Development; names still change.</div>
+    <div class="flash" data-front="Inference span">"chat {model}", kind CLIENT; Required: gen_ai.operation.name, gen_ai.provider.name.</div>
+    <div class="flash" data-front="input_tokens for Anthropic">Total input = Anthropic input_tokens + cache reads + cache writes. Spring AI 2.1.1 already does this.</div>
+    <div class="flash" data-front="Spring AI vs v0.1.0">gen_ai.system → provider.name; cache_creation → cache_write; chat span INTERNAL; no conversation id or error.type on it.</div>
+    <div class="flash" data-front="Content capture">Off by default. Spring AI: prompts/completions → logs; tool args/results → span attributes. Production: external store + refs.</div>
+    <div class="flash" data-front="Cost of a call">(U·p_in + R·p_read + W·p_write + O·p_out)/10⁶ with U = input − R − W.</div>
+    <div class="flash" data-front="Naive cost">Pricing all input at the input rate: 13% too high in the run, 3.7× for a cached call.</div>
+    <div class="flash" data-front="Spend alerts">burn = spend rate ÷ (budget/day); fast and slow windows as in OB1; thresholds above the normal daily peak.</div>
+    <div class="flash" data-front="Streaming TTFT">Spring AI records none. Measure first chunk; use text/event-stream or Spring MVC buffers the whole Flux (434 ms vs 2,177 ms).</div>
+    <div class="flash" data-front="Aggregatable latency">Default timers are summaries; management.metrics.distribution.slo.gen_ai.client.operation=… gives buckets.</div>
+    <div class="flash" data-front="RAG advisor at order 0">Runs inside the tool loop: one retrieval per lap. HIGHEST_PRECEDENCE + 250 → once per request.</div>
+    <div class="flash" data-front="Retry in a trace">One chat span, two HTTP spans (429 then 200); the chat span covers the retry.</div>
+    <div class="flash" data-front="Failed call">Seven ERROR spans, each with the same 8,403-character stack trace (~59 KB).</div>
+    <div class="flash" data-front="Truncation">HTTP 200, no error; finish_reasons=["max_tokens"], output = max_tokens. Needs its own metric.</div>
+    <div class="flash" data-front="Judged sample size">n > 1.96²·p(1−p)/(T−p)²; 84% vs target 90% → ~144 judgements. Wilson interval for small n.</div>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the LLM Trace Explorer, switch to the GenAI conventions view and list every attribute you would add or rename for your own services.</li>
+      <li>In the Spend &amp; Quality Monitor, find the smallest judged share that detects the prompt change within three hours on most simulated days (use "another day" several times).</li>
+      <li>In a Spring AI service of your own, add the cost and finish-reason counters and a time-to-first-chunk timer, and check the streaming endpoint end to end with a client that reads as data arrives.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-obs-05.js"></script>
+</body>
+</html>
