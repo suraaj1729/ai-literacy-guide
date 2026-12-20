@@ -254,7 +254,7 @@ spring.ai.model.request.tool.names       ["findOrder", "createReturnLabel"]</cod
 
   <h3 id="cost-per-call">The cost of one call</h3>
   <p>With \(U\) uncached input tokens, \(R\) tokens read from the cache, \(W\) tokens written to it and \(O\) output tokens, and prices per million tokens \(p_\text{in}, p_\text{read}, p_\text{write}, p_\text{out}\):</p>
-  \[ \text{cost} = \frac{U\,p_\text{in} + R\,p_\text{read} + W\,p_\text{write} + O\,p_\text{out}}{10^6}, \qquad U = \text{input\_tokens} - R - W \]
+  $$\text{cost} = \frac{U\,p_\text{in} + R\,p_\text{read} + W\,p_\text{write} + O\,p_\text{out}}{10^6}, \qquad U = \text{input\_tokens} - R - W$$
   <p>where <code>input_tokens</code> is the total that Spring AI reports. For Claude Opus 5.5 the prices are $4 / $20 per million input / output tokens, $5 for a 5-minute cache write and $0.20 for a cache read (SA5.3). The request of OB5.1, as recorded with the filter above:</p>
   <div class="table-wrap"><table>
     <thead><tr><th>Model call</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead>
@@ -315,7 +315,7 @@ sum(rate(app_llm_responses_total{finish_reason="max_tokens"}[1h])) / sum(rate(ap
 
   <h3 id="spend-alerts">Spend budgets and burn-rate alerts</h3>
   <p>A daily budget \(B\) is an error budget measured in dollars, and OB1's burn-rate method carries over unchanged. Spending at the steady rate of \(B\) per day is a burn rate of 1. The burn rate over a window is the spend rate in that window divided by the budget rate:</p>
-  \[ \text{burn}_{w} = \frac{\text{spend in window } w}{B \cdot w / 24\,\text{h}} \]
+  $$\text{burn}_{w} = \frac{\text{spend in window } w}{B \cdot w / 24\,\text{h}}$$
   <p>A fast alert pages when a short window shows a high burn (the budget would be gone in hours); a slow alert opens a ticket when a long window shows a moderate one. With a $600 daily budget:</p>
   <pre data-lang="yaml" data-title="Prometheus alerting rules for a $600/day budget (not run)"><code>groups:
   - name: llm-spend
@@ -337,7 +337,7 @@ sum(rate(app_llm_responses_total{finish_reason="max_tokens"}[1h])) / sum(rate(ap
   <h3 id="latency">Where the time goes</h3>
   <p>In the request of OB5.1, the three model calls took 90% of the 8.3 seconds; the two tools 220 ms, the three embeddings 36 ms, the framework the rest. That proportion is typical: in an LLM feature, the model is the latency. What you can change is the number of model calls, the length of what they generate, and what the user sees while they wait.</p>
   <p>The latency of a single generation splits into two parts, with different causes:</p>
-  \[ t_\text{call} \approx t_\text{first token} + n_\text{out} \cdot t_\text{per output token} \]
+  $$t_\text{call} \approx t_\text{first token} + n_\text{out} \cdot t_\text{per output token}$$
   <p>The time to the first token covers the network, queueing at the provider and reading the input (longer for long prompts, shorter when the prefix is cached). The rest grows with the number of output tokens. This is a model of what happens, not a measurement: the stand-in's delays in this chapter were chosen by the script. The conventions define metrics for both parts, <code>gen_ai.client.inference.time_to_first_chunk</code> and <code>gen_ai.client.inference.time_per_output_chunk</code> (streams only), with explicit bucket boundaries of 0.01, 0.02, 0.04, … 81.92 seconds (each twice the previous). For a user, the first token is what matters: once text starts appearing, a ten-second answer feels responsive.</p>
 
   <h3 id="streaming">Measuring a stream</h3>
@@ -583,9 +583,9 @@ attributes [gen_ai.evaluation.explanation=wrong label carrier, gen_ai.evaluation
 
   <h3 id="sample-size">How many judged answers you need</h3>
   <p>A judged pass rate is an estimate from a sample. With \(n\) judged answers of which \(k\) passed, \(\hat p = k/n\) has standard error \(\sqrt{p(1-p)/n}\). For alerting, the useful question is: when the true pass rate has dropped below the target \(T\), how many judgements before the evidence is clear? Requiring the upper end of a 95% interval to lie below \(T\):</p>
-  \[ \hat p + 1.96\sqrt{\frac{\hat p(1-\hat p)}{n}} &lt; T \quad\Longrightarrow\quad n &gt; \frac{1.96^2\,\hat p(1-\hat p)}{(T-\hat p)^2} \]
+  $$\hat p + 1.96\sqrt{\frac{\hat p(1-\hat p)}{n}} &lt; T \quad\Longrightarrow\quad n &gt; \frac{1.96^2\,\hat p(1-\hat p)}{(T-\hat p)^2}$$
   <p><b>Worked example.</b> Target 90%; after a bad prompt change the true pass rate is 84%. Then \(n &gt; 3.84 \times 0.84 \times 0.16 / 0.06^2 = 0.516 / 0.0036 \approx 143.4\): about 144 judged answers in the window. At 60 requests a minute and 2% judged, that is 72 judgements an hour, so two hours of traffic; at 0.5% it is eight hours, at 10% under half an hour. The closer the true rate is to the target, the faster \(n\) grows (with \((T-\hat p)^2\) in the denominator, half the gap needs four times the sample). For small \(n\) and rates near 0 or 1, the normal approximation is poor; the lab uses the <b>Wilson score interval</b>, which behaves well there:</p>
-  \[ \frac{\hat p + \frac{z^2}{2n} \pm z\sqrt{\frac{\hat p(1-\hat p)}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad z = 1.96 \]
+  $$\frac{\hat p + \frac{z^2}{2n} \pm z\sqrt{\frac{\hat p(1-\hat p)}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}, \qquad z = 1.96$$
 
   <div class="demo"><div class="demo-head"><span>📉</span><h4>Spend &amp; Quality Monitor</h4><span class="badge">Simulation</span></div><div class="demo-body" id="demo-spend"></div></div>
 
