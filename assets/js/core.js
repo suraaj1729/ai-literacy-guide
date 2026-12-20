@@ -106,7 +106,17 @@
     { id: 45, label: "OB4", guide: "obs", chapter: 4, file: "guide-obs-04-logs-collector.html", title: "Logs, Correlation and the Collector", short: "Logs & Collector", rgb: "236,72,153", icon: "🪵", ready: true, sections: 4,
       blurb: "Structured JSON logs with trace ids, OpenTelemetry logs, exemplars from metrics to traces, and the OpenTelemetry Collector: pipelines, processors, tail sampling and deployment." },
     { id: 46, label: "OB5", guide: "obs", chapter: 5, file: "guide-obs-05-llm.html", title: "Observing LLM Applications", short: "LLM apps", rgb: "236,72,153", icon: "🤖", ready: true, sections: 4,
-      blurb: "The OpenTelemetry GenAI conventions and what Spring AI records; the cost of every call with prompt caching, spend alerts and time to first token; tracing agents, tools and RAG; quality signals from finish reasons, feedback and judged samples." }
+      blurb: "The OpenTelemetry GenAI conventions and what Spring AI records; the cost of every call with prompt caching, spend alerts and time to first token; tracing agents, tools and RAG; quality signals from finish reasons, feedback and judged samples." },
+    { id: 47, label: "ER1", guide: "er", chapter: 1, file: "guide-er-01-business.html", title: "Reading a Business", short: "Reading a business", rgb: "234,179,8", icon: "📒", ready: true, sections: 5,
+      blurb: "How a company makes money and where its 10-K says so; the three statements and every link between them; balance sheets across sectors from real filings; the ratios and notes that matter; and reading filings with AI without trusting its numbers." },
+    { id: 48, label: "ER2", guide: "er", chapter: 2, file: "guide-er-02-model.html", title: "The Forecast Model", short: "Forecast model", rgb: "234,179,8", icon: "🧮", ready: false, sections: 5,
+      blurb: "Driver-based revenue, capex, depreciation and working-capital schedules, the debt schedule and its circularity, and the checks that keep a three-statement model honest." },
+    { id: 49, label: "ER3", guide: "er", chapter: 3, file: "guide-er-03-valuation.html", title: "Valuation", short: "Valuation", rgb: "234,179,8", icon: "💰", ready: false, sections: 5,
+      blurb: "Free cash flow to the firm and to equity, the cost of capital, terminal value, the bridge from enterprise to equity value, residual income, multiples, reverse DCF and scenarios." },
+    { id: 50, label: "ER4", guide: "er", chapter: 4, file: "guide-er-04-quality.html", title: "Earnings Quality and Red Flags", short: "Earnings quality", rgb: "234,179,8", icon: "🚩", ready: false, sections: 5,
+      blurb: "Accruals, cash conversion, capitalised costs, non-GAAP measures, pensions, intercorporate investments and currency translation, with the filings of companies that later collapsed." },
+    { id: 51, label: "ER5", guide: "er", chapter: 5, file: "guide-er-05-pitch.html", title: "From Model to Pitch", short: "Model to pitch", rgb: "234,179,8", icon: "🎤", ready: false, sections: 5,
+      blurb: "The variant view, catalysts and what would prove you wrong; writing a two-page note and a two-minute pitch; and a decision journal that measures your calibration." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -118,7 +128,9 @@
     { key: "sai", name: "Spring AI in Depth", icon: "🍃", rgb: "109,179,63", chapters: [37, 38, 39, 40, 41],
       line: "Building LLM applications the Spring way: ChatClient and Claude, advisors, tools and MCP, RAG, memory and agents, and running them in production." },
     { key: "obs", name: "Observability", icon: "📈", rgb: "236,72,153", chapters: [42, 43, 44, 45, 46],
-      line: "Seeing what your services and LLM applications do: SLOs and burn-rate alerts, Prometheus and PromQL, OpenTelemetry tracing, logs and the Collector." }
+      line: "Seeing what your services and LLM applications do: SLOs and burn-rate alerts, Prometheus and PromQL, OpenTelemetry tracing, logs and the Collector." },
+    { key: "er", name: "Equity Research", icon: "📊", rgb: "234,179,8", chapters: [47, 48, 49, 50, 51],
+      line: "Reading a company the way an analyst does: the three statements from real filings, a forecast model, valuation, earnings quality, and turning a model into an investment view, with AI as a checked assistant." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

@@ -38,7 +38,7 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 
 ### The Library: sister guides
 
-Companion guides on the engineering around AI systems, written the same way (textbook explanations, worked examples, interactive demos, Java-first code with Python alongside). They sit outside the main course: their progress is tracked separately, and they are listed in the Library section of the home page.
+Companion guides on the engineering around AI systems, and on equity research with AI as a checked assistant, written the same way (textbook explanations, worked examples, interactive demos; Java-first code with Python alongside in the engineering guides, Python in the finance guide). They sit outside the main course: their progress is tracked separately, and they are listed in the Library section of the home page.
 
 | Guide | Chapters |
 |---|---|
@@ -47,6 +47,7 @@ Companion guides on the engineering around AI systems, written the same way (tex
 | Kubernetes | K1 Architecture and core objects · K2 Scheduling and resources (and the JVM in containers) · K3 Networking · K4 Stateful workloads and safe rollouts · K5 The production platform (GitOps, security, observability, GPUs and LLM serving) |
 | Spring AI in Depth | SA1 ChatClient and the model layer · SA2 Advisors, tools and MCP · SA3 RAG with Spring AI · SA4 Memory, workflows and agents · SA5 Spring AI in production |
 | Observability | OB1 Signals, SLOs and alerting · OB2 Metrics and Prometheus · OB3 Distributed tracing with OpenTelemetry · OB4 Logs, correlation and the Collector · OB5 Observing LLM applications |
+| Equity Research | ER1 Reading a business (the three statements, balance sheets across sectors from real 10-Ks, ratios and notes, reading filings with AI) · ER2–ER5 in progress |
 
 ## Structure
 

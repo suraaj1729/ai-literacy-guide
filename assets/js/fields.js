@@ -213,6 +213,7 @@
     if (id <= 6) return "attention";
     if (id >= 37 && id <= 41) return "attention";               // Spring AI guide: LLM applications
     if (id >= 42 && id <= 46) return "flow";                    // Observability guide: streams of telemetry
+    if (id >= 47 && id <= 51) return "flow";                    // Equity Research guide: flows of money
     if (id <= 13 || id === 17 || id >= 22) return "graph";
     return "flow";
   }
