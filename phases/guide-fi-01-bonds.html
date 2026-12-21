@@ -1,0 +1,1025 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixed Income 1 · Bond Math and Binomial Trees — The One Guide</title>
+<meta name="description" content="How bonds are priced and how their risk is measured: prices and yields, accrued interest and day counts, spot and forward rates bootstrapped from the real Treasury curve, duration, DV01 and convexity, DV01 hedging, binomial interest-rate trees for callable and putable bonds, option-adjusted spread, effective duration and negative convexity, and how to test AI-written bond code.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="52" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Fixed Income · Chapter 1 · The One Guide Library</span>
+      <h1>Bond Math and <span class="accent">Binomial Trees</span></h1>
+      <p class="lede">A bond is a list of promised payments, and almost everything in fixed income comes down to two questions about that list: what is it worth today, and how much does that value move when interest rates move? This chapter answers both, from a single bond's price and yield, through the whole Treasury curve, to bonds whose payments depend on where rates go, which need a tree of possible rates to value. Every curve in it is real; every formula is in code you can test.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>discounting (ER3)</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><g stroke="rgba(var(--phase-rgb),.6)" stroke-width="2.5" fill="none"><path d="M58 110 L92 86 L126 62 L160 46"/><path d="M58 110 L92 134 L126 158 L160 174"/><path d="M92 86 L126 110 L160 94"/><path d="M92 134 L126 110 L160 126"/><path d="M126 62 L160 78"/><path d="M126 158 L160 142"/></g><g fill="rgba(var(--phase-rgb),.95)"><circle cx="58" cy="110" r="7"/><circle cx="92" cy="86" r="6"/><circle cx="92" cy="134" r="6"/><circle cx="126" cy="62" r="5.5"/><circle cx="126" cy="110" r="5.5"/><circle cx="126" cy="158" r="5.5"/></g><g fill="rgba(var(--phase-rgb),.6)"><circle cx="160" cy="46" r="4.5"/><circle cx="160" cy="78" r="4.5"/><circle cx="160" cy="94" r="4.5"/><circle cx="160" cy="126" r="4.5"/><circle cx="160" cy="142" r="4.5"/><circle cx="160" cy="174" r="4.5"/></g></svg>
+      <span class="num">FI1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Price a bond from its yield and find its yield from its price, including between coupon dates, with the right day count and the clean and full price</li>
+      <li>Bootstrap spot rates and discount factors from a par curve, derive forward rates, and price any fixed cash flows off the curve</li>
+      <li>Measure interest-rate risk with duration, DV01 and convexity, estimate price changes, and size a DV01 hedge</li>
+      <li>Build a binomial interest-rate tree calibrated to the curve, value callable and putable bonds, and compute option-adjusted spread, effective duration and convexity</li>
+      <li>Explain the sources of a bond's return, and test AI-written bond code with properties that any correct implementation must satisfy</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The yield curve throughout is <b>real</b>: the U.S. Treasury's Daily Treasury Par Yield Curve Rates for <b>18 December 2026</b>, downloaded from home.treasury.gov (1-month 4.31%, 2-year 4.81%, 5-year 4.82%, 10-year 4.98%, 30-year 5.37%). The individual bonds priced against it, such as a 5-year 4.5% note and a 5-year 5.25% callable bond, are <b>illustrative</b>, as is the 15% rate volatility in the trees. Every result on this page was produced by the Python shown with it, and the labs run a port of that code checked against it case by case. Nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The first piece of a <b>fixed-income toolkit</b>: a tested bond analytics module (prices, yields, accrued interest, duration, DV01, convexity, a bootstrapped curve and a binomial tree) and a short <b>rates-risk note</b> on the real Treasury curve for a date you choose. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="prices">
+  <div class="section-head">
+    <span class="section-num">FI1.1</span>
+    <div><h2>Bond Prices and Yields</h2><p>A bond's price is the present value of its promises; its yield is the one rate that makes that true.</p></div>
+  </div>
+
+  <p class="lead-p">An equity analyst forecasts cash flows that nobody has promised. A bond analyst starts with cash flows written into a contract: a coupon on fixed dates and the face value at maturity. The uncertainty is elsewhere: in the rate at which those promises should be discounted, in whether the issuer can keep them, and, for some bonds, in whether the payments will happen at all if rates move. This chapter deals with the first and the third; credit is the subject of FI3.</p>
+
+  <div class="defn"><span class="defn-term">Fixed-rate bond</span><p>A promise to pay a <b>coupon</b> \(C\) a year, usually in \(f\) equal instalments (two a year for U.S. Treasuries and most U.S. corporate bonds), and the <b>face value</b> \(F\) at maturity. Prices are quoted per 100 of face value, so a price of 98.59 means $985,931 for $1 million of face.</p></div>
+
+  <h3 id="pricing">Price as present value</h3>
+  <p>Discount each payment at a single rate \(y\), compounded \(f\) times a year. On a coupon date, with \(N\) coupons left:</p>
+  <div class="eq"><span class="eq-label">Bond price on a coupon date</span>
+    $$P = \sum_{t=1}^{N} \frac{C/f}{(1+y/f)^{t}} + \frac{F}{(1+y/f)^{N}}$$
+    <dl class="eq-legend"><dt>C</dt><dd>annual coupon, per 100 of face</dd><dt>f</dt><dd>coupons a year</dd><dt>y</dt><dd>yield to maturity, an annual rate compounded \(f\) times a year</dd><dt>N</dt><dd>coupon periods left; \(F\) the face value, 100</dd></dl>
+    <p class="eq-plain">The first term is an annuity of coupons; the second is the face value. The same yield discounts every payment, which is what makes it a summary rather than a curve.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A 5-year 4.5% note at the real 5-year yield</div><div class="w-body">
+    <p>On 18 December 2026 the 5-year Treasury par yield was 4.82%. Price a 5-year note paying a 4.5% coupon semiannually at that yield, on a coupon date.</p>
+    <ol class="w-steps">
+      <li><b>Per period.</b> Coupon \(4.5/2 = 2.25\); rate \(4.82\%/2 = 2.41\%\); \(N = 10\) periods.</li>
+      <li><b>Coupons.</b> The annuity factor is \((1 - 1.0241^{-10})/0.0241 = 8.7929\), so the coupons are worth \(2.25 \times 8.7929 = 19.7840\).</li>
+      <li><b>Face value.</b> \(100/1.0241^{10} = 78.8091\).</li>
+      <li><b>Price.</b> \(19.7840 + 78.8091 = 98.5931\).</li>
+    </ol>
+    <div class="answer">98.5931: below 100 because the coupon (4.5%) is below the yield the market demands (4.82%). The buyer is compensated for the low coupon by paying less now and receiving 100 at maturity: a <b>discount</b> bond. The output of <code>bondmath.py</code> in FI1.3 gives the same price.</div>
+  </div></div>
+
+  <p>Three relationships follow directly from the formula, and are worth knowing without calculation:</p>
+  <ul>
+    <li><b>Coupon against yield.</b> Coupon equal to yield: price 100 (a <b>par</b> bond). Coupon below yield: price below 100 (discount). Coupon above: price above 100 (<b>premium</b>).</li>
+    <li><b>Price and yield move in opposite directions</b>, and the relationship is curved, not straight: a fall in yield raises the price by more than the same rise in yield lowers it. That curvature is <b>convexity</b> (FI1.3).</li>
+    <li><b>Pull to par.</b> With the yield unchanged, a discount bond's price rises towards 100 as maturity approaches, and a premium bond's falls. On the maturity date every bond is worth its face value.</li>
+  </ul>
+
+  <h3 id="ytm">Yield to maturity, and what it assumes</h3>
+  <div class="defn"><span class="defn-term">Yield to maturity (YTM)</span><p>The single discount rate that makes the present value of a bond's cash flows equal its price. There is no formula for it; it is found by trial, usually by bisection or Newton's method. <code>ytm()</code> in <code>bondmath.py</code> bisects 200 times.</p></div>
+  <p>YTM is the return you earn <i>only if</i> you hold the bond to maturity, every payment is made, and every coupon is reinvested at the same yield. None of the three is guaranteed, which is why FI1.5 treats realised return separately. YTM is also quoted on the bond's own compounding basis: a U.S. semiannual yield of 4.82% is a <b>bond-equivalent yield</b>, 2.41% per half-year. Its effective annual equivalent is \(1.0241^2 - 1 = 4.878\%\). Always convert before comparing yields on different bases, such as a semiannual U.S. bond and an annual-pay euro bond.</p>
+
+  <h3 id="accrued">Between coupon dates: accrued interest and the clean price</h3>
+  <p>Most trades settle between coupon dates. The seller has earned part of the next coupon, which the buyer will receive in full, so the buyer pays the seller that part: <b>accrued interest</b>. Markets quote the <b>clean price</b>, without accrued interest, because it does not jump on coupon dates; the buyer pays the <b>full</b> (or dirty) price.</p>
+  <div class="eq"><span class="eq-label">Full price, accrued interest and clean price</span>
+    $$\begin{aligned} P_{\text{full}} &amp;= P_N \,(1+y/f)^{w} \\ AI &amp;= \frac{C}{f}\, w \\ P_{\text{clean}} &amp;= P_{\text{full}} - AI \end{aligned}$$
+    <dl class="eq-legend"><dt>P<sub>N</sub></dt><dd>the price on the last coupon date, with \(N\) coupons left counting the next one</dd><dt>w</dt><dd>the fraction of the coupon period that has passed, measured with the bond's day count</dd></dl>
+    <p class="eq-plain">Move the last coupon date's value forward at the yield for the time that has passed; the seller's share of the coupon is the same fraction of it.</p>
+  </div>
+
+  <div class="defn"><span class="defn-term">Day-count convention</span><p>The rule for measuring \(w\). <b>Actual/actual</b>: actual days since the last coupon over actual days in the period (U.S. Treasuries). <b>30/360</b>: every month counts as 30 days (most U.S. corporate, agency and municipal bonds). <b>Actual/360</b>: actual days over a 360-day year (money-market instruments and rates such as SOFR).</p></div>
+
+  <div class="worked"><div class="w-head">Buying the 4.5% note on 22 December 2026</div><div class="w-body">
+    <p>Suppose the note pays on 15 May and 15 November and matures on 15 November 2031. A trade settles on 22 December 2026, at the same 4.82% yield.</p>
+    <ol class="w-steps">
+      <li><b>Fraction of the period.</b> Actual/actual: 37 days from 15 November to 22 December, out of 181 from 15 November 2026 to 15 May 2027. \(w = 37/181 = 0.2044\).</li>
+      <li><b>Coupons left.</b> Ten, from May 2027 to November 2031, so \(P_{10} = 98.5931\) on the last coupon date.</li>
+      <li><b>Full price.</b> \(98.5931 \times 1.0241^{0.2044} = 99.0743\).</li>
+      <li><b>Accrued interest.</b> \(2.25 \times 0.2044 = 0.4599\).</li>
+      <li><b>Clean price.</b> \(99.0743 - 0.4599 = 98.6143\).</li>
+    </ol>
+    <div class="answer">The screen shows about 98.61; the buyer pays 99.07 per 100. On $10 million of face that is $9,907,430, of which $45,990 is the seller's accrued coupon. Notice the clean price, 98.6143, is slightly above 98.5931: the pull to par at work over 37 days.</div>
+  </div></div>
+
+  <p>The day count matters more than it looks. From 15 February 2027 to 1 March 2027 there are 14 actual days but 16 on 30/360, because February counts as 30 days. On a large position, using the wrong one is a real cash difference, and a common source of breaks between two firms' systems.</p>
+
+  <details class="deep"><summary>Quotes in 32nds, and settlement</summary><div class="deep-body">
+    <p>U.S. Treasury prices are traditionally quoted in 32nds of a point: 98-19 means \(98 + 19/32 = 98.59375\), and a "+" adds half a 32nd, so 98-19+ is 98.609375. The clean price above, 98.6143, is 98 and 19.66 32nds, which a screen would show as 98-19+ bid or 98-20 offered. One 32nd is 0.03125 per 100: $312.50 on $1 million of face.</p>
+    <p>Treasuries normally settle one business day after the trade (T+1). U.S. corporate and municipal bonds moved from T+2 to T+1 on 28 May 2024, with equities, when the SEC's shorter settlement cycle took effect. Accrued interest runs to the <b>settlement</b> date, not the trade date.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI1.1</span>
+    <ol>
+      <li>Price a 10-year bond with a 4% semiannual coupon at the real 10-year par yield of 4.98%, on a coupon date. Is it a discount or a premium bond?</li>
+      <li>What is the effective annual yield of the 30-year par yield, 5.37% bond-equivalent?</li>
+      <li>A Treasury note pays a 4.25% coupon on 15 February and 15 August. What is the accrued interest per 100 for settlement on 2 January 2027?</li>
+      <li>Convert the quote 99-16+ to a decimal price.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Coupon 2.00, rate 2.49%, 20 periods: 92.3541. A discount bond, because the coupon is below the yield.</p>
+      <p><b>2.</b> \(1.02685^2 - 1 = 5.442\%\).</p>
+      <p><b>3.</b> 140 days from 15 August 2026 to 2 January 2027, out of 184 in the period to 15 February 2027: \(2.125 \times 140/184 = 1.6168\).</p>
+      <p><b>4.</b> \(99 + 16.5/32 = 99.515625\).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Prices and yields">
+    <div class="q" data-answer="2">
+      <div class="q-text">A bond's coupon is above its yield to maturity. Its price is…</div>
+      <div class="q-opts"><button class="q-opt">Exactly 100</button><button class="q-opt">Below 100</button><button class="q-opt">Above 100</button><button class="q-opt">Impossible to tell without the maturity</button></div>
+      <div class="q-explain"><b>A premium bond.</b> The holder receives more coupon than the market requires, and pays for it up front.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Screens quote the clean price because…</div>
+      <div class="q-opts"><button class="q-opt">It is what the buyer pays</button><button class="q-opt">It does not jump when a coupon is paid</button><button class="q-opt">It includes accrued interest</button><button class="q-opt">It is required for Treasuries only</button></div>
+      <div class="q-explain"><b>The full price jumps down</b> by the coupon on each payment date; the clean price moves only with the market.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Yield to maturity equals the return you earn if…</div>
+      <div class="q-opts"><button class="q-opt">You hold the bond for one year</button><button class="q-opt">Rates do not change for a year</button><button class="q-opt">The bond is bought at par</button><button class="q-opt">You hold to maturity, all payments are made, and coupons are reinvested at the yield</button></div>
+      <div class="q-explain"><b>Three assumptions</b>, none of them guaranteed: horizon, default and reinvestment.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Most U.S. corporate bonds count days on which basis?</div>
+      <div class="q-opts"><button class="q-opt">30/360</button><button class="q-opt">Actual/actual</button><button class="q-opt">Actual/360</button><button class="q-opt">Actual/365</button></div>
+      <div class="q-explain"><b>30/360.</b> Treasuries use actual/actual; money markets use actual/360.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="curve">
+  <div class="section-head">
+    <span class="section-num">FI1.2</span>
+    <div><h2>Spot Rates, Forward Rates and the Curve</h2><p>One yield per bond is a summary; the market prices each date separately.</p></div>
+  </div>
+
+  <p class="lead-p">A 5-year bond pays coupons in six months, in a year, and so on. There is no reason money promised in six months should be discounted at the same rate as money promised in five years, and on most days it is not. The market's rate for each date is the <b>spot rate</b> for that date, and the collection of them is the term structure of interest rates. Once you have it, you can price any set of fixed cash flows, and the yield of each bond becomes a by-product.</p>
+
+  <div class="defn"><span class="defn-term">Spot rate and discount factor</span><p>The <b>spot rate</b> \(s_k\) is the yield of a zero-coupon bond maturing at date \(k\): the rate for borrowing from today to that date with nothing paid in between. The <b>discount factor</b> \(D_k\) is today's value of 1 paid at date \(k\). With semiannual compounding, \(D_k = (1 + s_k/2)^{-k}\) when \(k\) counts half-years.</p></div>
+  <div class="defn"><span class="defn-term">Par yield</span><p>The coupon at which a bond of a given maturity would be priced at exactly 100. The Treasury publishes a <b>par yield curve</b> every business day, computed from indicative bid-side quotes on recently auctioned securities. Par yields are what you observe; spot rates are what you derive.</p></div>
+
+  <h3 id="bootstrap">Bootstrapping spot rates from par yields</h3>
+  <p>A par bond maturing at date \(k\) is priced at 100 using the discount factors of every date up to \(k\). If you already know \(D_1, \dots, D_{k-1}\), that leaves one unknown, \(D_k\). Solve for it, move to the next date, and repeat: each step stands on the one before, hence <b>bootstrapping</b>.</p>
+  <div class="eq"><span class="eq-label">Bootstrapping, semiannual</span>
+    $$\begin{aligned} D_k &amp;= \frac{1 - \tfrac{c_k}{2}\sum_{j=1}^{k-1} D_j}{1 + \tfrac{c_k}{2}} \\ s_k &amp;= 2\left(D_k^{-1/k} - 1\right) \end{aligned}$$
+    <dl class="eq-legend"><dt>c<sub>k</sub></dt><dd>the par yield for maturity \(k\) half-years, a decimal</dd><dt>D<sub>k</sub></dt><dd>the discount factor for date \(k\)</dd><dt>s<sub>k</sub></dt><dd>the spot rate for date \(k\), semiannually compounded</dd></dl>
+    <p class="eq-plain">The par bond's earlier coupons are discounted with factors you already have; whatever is left of the 100 must be the value of the last coupon plus the face value.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The first three steps on the real curve</div><div class="w-body">
+    <p>On 18 December 2026 the 6-month par yield was 4.61% and the 1-year 4.74%. The 1.5-year point is not published, so interpolate linearly between 1 and 2 years: \(4.74 + 0.5 \times (4.81 - 4.74) = 4.775\%\).</p>
+    <ol class="w-steps">
+      <li><b>Six months.</b> A 6-month par bond pays 102.305 at the end: \(D_1 = 1/1.02305 = 0.977469\), and the spot rate equals the par yield, 4.610%.</li>
+      <li><b>One year.</b> \(D_2 = (1 - 0.0237 \times 0.977469)/1.0237 = 0.954219\). Spot: \(2 \times (0.954219^{-1/2} - 1) = 4.742\%\), a little above the 4.74% par yield.</li>
+      <li><b>Eighteen months.</b> \(D_3 = (1 - 0.023875 \times (0.977469 + 0.954219))/1.023875 = 0.931638\); spot 4.777%.</li>
+    </ol>
+    <div class="answer">When the curve slopes upwards, spot rates sit slightly above par yields, because a par bond's coupons are discounted at the lower short rates and the final payment must make up the difference. The full curve to ten years is in the output of <code>bondmath.py</code> in FI1.3.</div>
+  </div></div>
+
+  <p>This is a simplified bootstrap. Professional curve builders use more instruments (bills, notes, bonds, futures, swaps), smoother interpolation than straight lines between published points, and the exact cash-flow dates of each security. The method is the same: find the discount factors that reprice the instruments you trust. FI2 builds the swap curve this way.</p>
+
+  <h3 id="forwards">Forward rates</h3>
+  <div class="defn"><span class="defn-term">Forward rate</span><p>The rate, fixed today, for borrowing between two future dates. It is implied by spot rates: investing to date \(b\) must give the same as investing to date \(a\) and then rolling over at the forward rate from \(a\) to \(b\).</p></div>
+  <div class="eq"><span class="eq-label">Forward rates from discount factors</span>
+    $$\begin{aligned} \left(1 + \tfrac{f_{a,b}}{2}\right)^{b-a} &amp;= \frac{D_a}{D_b} \\ f_k &amp;= 2\left(\frac{D_{k-1}}{D_k} - 1\right) \end{aligned}$$
+    <dl class="eq-legend"><dt>f<sub>a,b</sub></dt><dd>the forward rate from half-year \(a\) to half-year \(b\)</dd><dt>f<sub>k</sub></dt><dd>the six-month forward rate for the period ending at \(k\)</dd></dl>
+    <p class="eq-plain">The ratio of two discount factors is the growth of money between the two dates; the forward rate is that growth expressed as a rate.</p>
+  </div>
+  <p>From the real curve: the 6-month rate six months forward is \(2 \times (0.977469/0.954219 - 1) = 4.873\%\). The 1-year rate one year forward is \(2 \times ((D_2/D_4)^{1/2} - 1) = 4.884\%\), and the 5-year rate five years forward is 5.194%, well above the 5-year spot rate of 4.821%, because the curve rises between five and ten years. Forwards are the curve's marginal rates, spots its averages: when the curve rises, forwards lie above spots; when it falls, below.</p>
+
+  <details class="deep"><summary>Do forward rates forecast future rates?</summary><div class="deep-body">
+    <p>The <b>expectations hypothesis</b> says forward rates are the market's forecast of future spot rates. If it held, the 5.19% forward rate would mean the market expected the 5-year rate to be about 5.19% in five years. Decades of evidence say it does not hold well: forwards have, on average, been above the rates that later occurred, by an amount that varies over time. The difference is the <b>term premium</b>, the extra return investors demand for holding longer bonds whose prices move more. <b>Liquidity preference</b> explains it as compensation for risk; <b>market segmentation</b> as supply and demand within groups of investors (pension funds and insurers at the long end, banks and money funds at the short). Central-bank research publishes estimates of the term premium; they differ by model, and can be negative. The practical rule: a forward rate is a price you can lock in, not a forecast you should believe.</p>
+  </div></details>
+
+  <h3 id="pricing-curve">Pricing off the curve, and what a yield really is</h3>
+  <p>With discount factors, any fixed cash flows can be priced: multiply each by its date's factor and add. The 5-year 4.5% note priced this way is worth 98.5928, against 98.5931 at the 5-year par yield. The two agree to within 0.0003 because the real curve was almost flat between two and five years that day (4.81%, 4.82%, 4.82%). On a steep curve the gap would be larger, and the curve price is the right one: a bond's yield to maturity is just the single rate that reproduces the curve price, a weighted average of the spot rates its cash flows face.</p>
+  <p>The shape of the curve on 18 December 2026 is worth reading. Bills yield 4.31% to 4.61%, the curve rises gently to 4.98% at ten years and 5.41% at twenty, and the 30-year yield, 5.37%, is below the 20-year: a small hump that has been a common feature since the Treasury reintroduced 20-year bonds in 2020.</p>
+
+  <div class="demo"><div class="demo-head"><span>📐</span><h4>Curve Builder</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-curve"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise FI1.2</span>
+    <ol>
+      <li>Using the Curve Builder's table, find the 1-year and 2-year spot rates and compute the 1-year rate one year forward, semiannually compounded.</li>
+      <li>Steepen the curve by 100bp in the Curve Builder. Which moves more at ten years, the spot rate or the forward rate, and why?</li>
+      <li>Without calculating, would a 5-year zero-coupon bond priced off the real curve have a yield above or below the 5-year 4.5% note's yield? Why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Spots 4.742% and 4.813%. \(1.024065^4/1.02371^2 = 1.04944\); its square root is 1.02442, so the forward rate is \(2 \times 0.02442 = 4.884\%\). Equivalently, \(2 \times ((0.954219/0.909269)^{1/2} - 1) = 4.884\%\).</p>
+      <p><b>2.</b> The forward rate. A spot rate is an average of all the forward rates up to its date, so a change that grows with maturity moves the marginal (forward) rate at ten years more than the average.</p>
+      <p><b>3.</b> Very slightly above. The zero's yield is the 5-year spot rate (4.821%); the coupon note's yield is a weighted average of spot rates from six months to five years, and on that day the shorter spots were mostly lower. On this nearly flat curve the difference is tiny.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The curve">
+    <div class="q" data-answer="1">
+      <div class="q-text">Bootstrapping finds each discount factor by…</div>
+      <div class="q-opts"><button class="q-opt">Averaging the par yields</button><button class="q-opt">Repricing a par bond to 100 using the factors already found</button><button class="q-opt">Regressing prices on maturities</button><button class="q-opt">Taking the yield of each bond</button></div>
+      <div class="q-explain"><b>One unknown at a time:</b> earlier coupons use known factors; the last factor makes the price 100.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">On an upward-sloping curve, forward rates are…</div>
+      <div class="q-opts"><button class="q-opt">Above spot rates</button><button class="q-opt">Below spot rates</button><button class="q-opt">Equal to par yields</button><button class="q-opt">Equal to zero</button></div>
+      <div class="q-explain"><b>Marginal above average.</b> For the average to rise, each new period's rate must be above it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">D<sub>2</sub> = 0.954219 and D<sub>4</sub> = 0.909269. The growth of money from year 1 to year 2 is…</div>
+      <div class="q-opts"><button class="q-opt">0.909269</button><button class="q-opt">1.0481</button><button class="q-opt">0.954219 × 0.909269</button><button class="q-opt">0.954219 ÷ 0.909269 = 1.0494</button></div>
+      <div class="q-explain"><b>A ratio of discount factors.</b> 1.0494 over a year is 4.884% semiannually compounded.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The evidence on forward rates as forecasts of future rates is that…</div>
+      <div class="q-opts"><button class="q-opt">They are unbiased forecasts</button><button class="q-opt">They always forecast falling rates</button><button class="q-opt">They have on average been above later rates, by a varying term premium</button><button class="q-opt">They are set by the central bank</button></div>
+      <div class="q-explain"><b>Term premium.</b> Forwards are prices you can lock in, not forecasts.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="risk">
+  <div class="section-head">
+    <span class="section-num">FI1.3</span>
+    <div><h2>Interest-Rate Risk: Duration, DV01 and Convexity</h2><p>How much a bond's price moves when yields move, and how to hedge it.</p></div>
+  </div>
+
+  <p class="lead-p">The first question anyone asks about a bond position is not "what is it worth?" but "what do I lose if rates go up?". The answer comes in three numbers. <b>Duration</b> measures sensitivity as a percentage, <b>DV01</b> measures it in money, and <b>convexity</b> measures how the sensitivity itself changes as rates move. Together they let a trader size a hedge, a portfolio manager set a risk limit, and a risk team add up the exposure of thousands of bonds.</p>
+
+  <h3 id="duration">Macaulay and modified duration</h3>
+  <div class="eq"><span class="eq-label">Duration</span>
+    $$\begin{aligned} D_{\text{Mac}} &amp;= \frac{1}{P}\sum_{t=1}^{N} \frac{t}{f}\cdot\frac{CF_t}{(1+y/f)^t} \\ D_{\text{mod}} &amp;= \frac{D_{\text{Mac}}}{1+y/f} = -\frac{1}{P}\frac{dP}{dy} \end{aligned}$$
+    <dl class="eq-legend"><dt>CF<sub>t</sub></dt><dd>the cash flow at period \(t\): \(C/f\), plus \(F\) at maturity</dd><dt>t/f</dt><dd>the time of the cash flow in years</dd><dt>D<sub>Mac</sub></dt><dd>Macaulay duration, in years</dd><dt>D<sub>mod</sub></dt><dd>modified duration: the percentage price change per unit change in yield</dd></dl>
+    <p class="eq-plain">Macaulay duration is the average time to the cash flows, each weighted by its share of the price. Divide by one period's growth factor and it becomes the slope of the price-yield curve, as a fraction of price.</p>
+  </div>
+  <p>Macaulay duration is a time; modified duration is a sensitivity. A zero-coupon bond has one cash flow, so its Macaulay duration is its maturity: a 10-year zero at 5% has \(D_{\text{Mac}} = 10\) and \(D_{\text{mod}} = 10/1.025 = 9.756\). Coupons pull the average earlier, so a coupon bond's duration is always shorter than its maturity, and higher coupons and higher yields shorten it further.</p>
+
+  <div class="defn"><span class="defn-term">DV01</span><p>The dollar value of a basis point: the change in price for a one basis point (0.01%) fall in yield. Per 100 of face, \(\text{DV01} = D_{\text{mod}} \times P \times 0.0001\). Also called PV01 or PVBP. Unlike duration, DV01 adds up across positions, which is why risk reports use it.</p></div>
+
+  <h3 id="convexity">Convexity</h3>
+  <p>Duration is the slope of the price-yield curve at one point; for larger moves the curve bends away from that straight line. Convexity measures the bend, and adding it gives a second-order estimate of the price change.</p>
+  <div class="eq"><span class="eq-label">Convexity and the price-change estimate</span>
+    $$\begin{aligned} \text{Conv} &amp;= \frac{1}{P}\frac{d^2P}{dy^2} \\ &amp;= \frac{\sum_{t} t(t+1)\,CF_t\,(1+y/f)^{-t}}{P f^2 (1+y/f)^2} \\ \frac{\Delta P}{P} &amp;\approx -D_{\text{mod}}\,\Delta y + \tfrac12\,\text{Conv}\,(\Delta y)^2 \end{aligned}$$
+    <dl class="eq-legend"><dt>Conv</dt><dd>convexity, in years squared</dd><dt>Δy</dt><dd>the change in yield, as a decimal (100bp is 0.01)</dd></dl>
+    <p class="eq-plain">The duration term is the straight line; the convexity term is always positive for an option-free bond, so it adds to the gain when yields fall and reduces the loss when they rise.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The risk of the 5-year 4.5% note</div><div class="w-body">
+    <p>The note is priced at 98.5931 at a 4.82% yield. <code>bondmath.py</code> gives its risk numbers; check them against a full repricing at yields 100bp higher and lower.</p>
+    <ol class="w-steps">
+      <li><b>Duration.</b> Macaulay 4.5288 years, a little under the 5-year maturity. Modified \(4.5288/1.0241 = 4.4222\): the price falls about 4.42% for a 1-point rise in yield.</li>
+      <li><b>DV01.</b> \(4.4222 \times 98.5931 \times 0.0001 = 0.0436\) per 100. On $10 million of face, \(0.0436 \times 100{,}000 = \$4{,}360\) per basis point.</li>
+      <li><b>Convexity.</b> 22.952.</li>
+      <li><b>Yields up 100bp.</b> Duration alone: \(98.5931 \times (1 - 0.044222) = 94.2331\). With convexity: \(98.5931 \times (1 - 0.044222 + 0.5 \times 22.952 \times 0.0001) = 94.3463\). Full repricing at 5.82%: 94.3441.</li>
+      <li><b>Yields down 100bp.</b> Duration alone 102.9532; with convexity 103.0663; full repricing 103.0685.</li>
+    </ol>
+    <div class="answer">Duration alone misses by about 0.11 in both directions, and always on the low side; adding convexity brings the estimate within 0.003. The note gains 4.48 when yields fall 100bp but loses only 4.25 when they rise 100bp. That asymmetry is positive convexity, and it is valuable: it is one of the things a callable bond gives away (FI1.4).</div>
+  </div></div>
+
+  <p>The output below also includes the risk of par bonds on the real curve. Duration rises with maturity, but much less than in proportion; convexity rises roughly with its square:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Par</th><th>Yield</th><th>Dur.</th><th>DV01</th><th>Conv.</th></tr></thead>
+    <tbody>
+      <tr><td>2y</td><td>4.81%</td><td>1.885</td><td>0.0189</td><td>4.5</td></tr>
+      <tr><td>5y</td><td>4.82%</td><td>4.397</td><td>0.0440</td><td>22.8</td></tr>
+      <tr><td>10y</td><td>4.98%</td><td>7.802</td><td>0.0780</td><td>73.7</td></tr>
+      <tr><td>30y</td><td>5.37%</td><td>14.824</td><td>0.1482</td><td>330.1</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="hedging">Adding up risk and hedging it</h3>
+  <p>The duration of a portfolio is the market-value-weighted average of its bonds' durations, and its DV01 is the sum of their DV01s. To hedge, take an offsetting position with the same DV01:</p>
+  <div class="eq"><span class="eq-label">DV01 hedge</span>
+    $$\text{Hedge face} = \text{Position face} \times \frac{\text{DV01}_{\text{position}}}{\text{DV01}_{\text{hedge}}}$$
+    <dl class="eq-legend"><dt>DV01</dt><dd>per 100 of face, for each bond</dd></dl>
+    <p class="eq-plain">Choose the hedge size so that a one basis point move changes the two positions by equal and opposite amounts.</p>
+  </div>
+  <div class="worked"><div class="w-head">Hedging the 5-year note with the 10-year</div><div class="w-body">
+    <p>A desk owns $10 million of the 5-year 4.5% note and wants to remove its interest-rate risk by selling the 10-year par note (4.98%), the more liquid instrument.</p>
+    <ol class="w-steps">
+      <li><b>Position DV01.</b> $4,360 per bp, from the worked example above.</li>
+      <li><b>Hedge DV01.</b> 0.07802 per 100: $780.19 per $1 million per bp.</li>
+      <li><b>Hedge size.</b> \(4{,}360.02/780.19 = 5.588\), so sell $5.59 million of face: a hedge ratio of 0.559.</li>
+    </ol>
+    <div class="answer">The hedged position loses almost nothing on a parallel move of the curve. It is still exposed to the curve <i>changing shape</i>: if 10-year yields rise and 5-year yields do not, the short 10-year gains while the 5-year is unchanged, and the reverse. A DV01 hedge against a different maturity turns rate risk into curve risk; it does not remove risk.</div>
+  </div></div>
+
+  <details class="deep"><summary>Key-rate durations: risk along the curve</summary><div class="deep-body">
+    <p>Duration assumes every yield moves by the same amount. Real curves twist and bend, so risk systems also report <b>key-rate durations</b> (or partial DV01s): shift one point of the curve, such as the 2-year, 5-year, 10-year or 30-year spot rate, leave the others fixed, interpolate in between, and reprice. A bond's key-rate DV01s add up to roughly its total DV01, and show where on the curve its risk sits. A hedge that matches each key-rate DV01, not just the total, protects against twists as well as parallel moves. The same idea, bucketed by tenor, is how swap and derivative books report their risk (FI2).</p>
+  </div></details>
+
+  <p>Here is the module behind every number so far. Its output reproduces the worked examples of FI1.1 to FI1.3 and the bootstrapped curve.</p>
+  <pre data-lang="python" data-title="bondmath.py: prices, yields, risk and the curve">&quot;&quot;&quot;Bond math: prices, yields, accrued interest, duration and convexity, and a par
+yield curve bootstrapped into spot and forward rates. Rates are decimals,
+compounded f times a year; prices are per 100 of face value.&quot;&quot;&quot;
+import json
+from datetime import date
+
+def price_k(c, y, k, f=2, face=100.0):
+    &quot;&quot;&quot;Price on a coupon date with k coupon periods left.&quot;&quot;&quot;
+    cpn, r = face * c / f, y / f
+    return sum(cpn / (1 + r) ** t for t in range(1, k + 1)) + face / (1 + r) ** k
+
+def price(c, y, n, f=2, face=100.0):
+    &quot;&quot;&quot;Price on a coupon date, n years to maturity.&quot;&quot;&quot;
+    return price_k(c, y, round(n * f), f, face)
+
+def settle(c, y, k, w, f=2, face=100.0):
+    &quot;&quot;&quot;Between coupon dates: k periods left (including the next coupon), a fraction w of
+    the current period gone. Returns (full price, accrued interest, clean price).&quot;&quot;&quot;
+    full = price_k(c, y, k, f, face) * (1 + y / f) ** w
+    accrued = face * c / f * w
+    return full, accrued, full - accrued
+
+def ytm(P, c, n, f=2, face=100.0, lo=-0.05, hi=1.0):
+    &quot;&quot;&quot;Yield to maturity by bisection: the rate at which the price equals P.&quot;&quot;&quot;
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if price(c, mid, n, f, face) &gt; P: lo = mid
+        else: hi = mid
+    return (lo + hi) / 2
+
+def risk(c, y, n, f=2, face=100.0):
+    &quot;&quot;&quot;Macaulay and modified duration (years), convexity (years squared) and DV01 per 100.&quot;&quot;&quot;
+    k, cpn, r = round(n * f), face * c / f, y / f
+    cfs = [(t, cpn + (face if t == k else 0)) for t in range(1, k + 1)]
+    pv = [(t, cf / (1 + r) ** t) for t, cf in cfs]
+    P = sum(v for _, v in pv)
+    mac = sum(t / f * v for t, v in pv) / P
+    mod = mac / (1 + r)
+    conv = sum(v * t * (t + 1) for t, v in pv) / (P * f * f * (1 + r) ** 2)
+    return dict(price=P, macaulay=mac, modified=mod, convexity=conv, dv01=mod * P * 1e-4)
+
+def act_act(last, settle_day, nxt):
+    &quot;&quot;&quot;Fraction of the coupon period gone, actual/actual (US Treasuries).&quot;&quot;&quot;
+    return (settle_day - last).days / (nxt - last).days
+
+def d30_360(d1, d2):
+    &quot;&quot;&quot;Days between two dates on the 30/360 (US bond basis) convention.&quot;&quot;&quot;
+    D1, D2 = min(d1.day, 30), d2.day
+    if D1 == 30 and D2 == 31: D2 = 30
+    return 360 * (d2.year - d1.year) + 30 * (d2.month - d1.month) + (D2 - D1)
+
+def par_grid(curve, f=2, horizon=10):
+    &quot;&quot;&quot;Par yields every 1/f years from the first point to the horizon, linear between quoted tenors.&quot;&quot;&quot;
+    pts = [(t, y / 100) for _, t, y in curve if t &gt;= 1 / f - 1e-9]
+    out = []
+    for k in range(1, round(horizon * f) + 1):
+        t = k / f
+        for (t0, y0), (t1, y1) in zip(pts, pts[1:]):
+            if t0 - 1e-9 &lt;= t &lt;= t1 + 1e-9:
+                out.append(y0 + (y1 - y0) * (t - t0) / (t1 - t0)); break
+    return out
+
+def shift_curve(curve, parallel_bp=0.0, slope_bp=0.0):
+    &quot;&quot;&quot;Move a quoted curve: every yield by parallel_bp, and the 10-year minus 2-year gap by slope_bp
+    (pivoting at five years). Yields stay in percent.&quot;&quot;&quot;
+    return [(name, t, y + (parallel_bp + slope_bp * (t - 5) / 8) / 100) for name, t, y in curve]
+
+def bootstrap(par, f=2):
+    &quot;&quot;&quot;Discount factors and spot rates from par yields (one per period).&quot;&quot;&quot;
+    D = []
+    for k, c in enumerate(par, start=1):
+        D.append((1 - c / f * sum(D)) / (1 + c / f))
+    spots = [f * (d ** (-1 / k) - 1) for k, d in enumerate(D, start=1)]
+    return D, spots
+
+def forwards(D, f=2):
+    &quot;&quot;&quot;One-period forward rates implied by the discount factors.&quot;&quot;&quot;
+    prev = [1.0] + D[:-1]
+    return [f * (a / b - 1) for a, b in zip(prev, D)]
+
+def price_spots(c, n, D, f=2, face=100.0):
+    k, cpn = round(n * f), face * c / f
+    return sum(cpn * D[t - 1] for t in range(1, k + 1)) + face * D[k - 1]
+
+if __name__ == &quot;__main__&quot;:
+    # 1. A 5-year 4.5% semiannual bond at the 5-year par yield of 18 December 2026
+    r = risk(0.045, 0.0482, 5)
+    print(f&quot;5y 4.5% at 4.82%: price {r[&#x27;price&#x27;]:.4f}  Macaulay {r[&#x27;macaulay&#x27;]:.4f}  modified {r[&#x27;modified&#x27;]:.4f}&quot;
+          f&quot;  convexity {r[&#x27;convexity&#x27;]:.3f}  DV01 {r[&#x27;dv01&#x27;]:.4f}&quot;)
+    for dy in (0.01, -0.01):
+        new = price(0.045, 0.0482 + dy, 5)
+        est1 = r[&#x27;price&#x27;] * (1 - r[&#x27;modified&#x27;] * dy)
+        est2 = r[&#x27;price&#x27;] * (1 - r[&#x27;modified&#x27;] * dy + 0.5 * r[&#x27;convexity&#x27;] * dy * dy)
+        print(f&quot;  yield {dy * 1e4:+.0f}bp: actual {new:.4f}  duration only {est1:.4f}  with convexity {est2:.4f}&quot;)
+    print(f&quot;yield back from price: {ytm(r[&#x27;price&#x27;], 0.045, 5) * 100:.6f}%&quot;)
+    # 2. Accrued interest: a note with a 4.5% coupon due 15 Nov 2031, settling 22 Dec 2026
+    w = act_act(date(2026, 11, 15), date(2026, 12, 22), date(2027, 5, 15))
+    full, acc, clean = settle(0.045, 0.0482, 10, w)
+    print(f&quot;settle 22 Dec 2026: w {w:.6f} ({(date(2026, 12, 22) - date(2026, 11, 15)).days}/181)  full {full:.4f}  accrued {acc:.4f}  clean {clean:.4f}&quot;)
+    a, b = date(2027, 2, 15), date(2027, 3, 1)
+    print(f&quot;15 Feb 2027 to 1 Mar 2027: actual {(b - a).days} days, 30/360 {d30_360(a, b)} days&quot;)
+    # 3. The real par curve, bootstrapped
+    cv = json.load(open(&quot;../run/par_20261218.json&quot;))
+    par = par_grid(cv[&quot;curve&quot;])
+    D, s = bootstrap(par)
+    fw = forwards(D)
+    print(f&quot;par curve of {cv[&#x27;date&#x27;]}: t, par, spot, 6m forward, discount factor&quot;)
+    for k in range(len(par)):
+        if (k + 1) % 2 == 0 or k == 0:
+            print(f&quot;  {(k + 1) / 2:4.1f}y  {par[k] * 100:.3f}%  {s[k] * 100:.3f}%  {fw[k] * 100:.3f}%  {D[k]:.6f}&quot;)
+    print(f&quot;check: 5y par bond priced off spots {price_spots(par[9], 5, D):.6f}&quot;)
+    print(f&quot;5y 4.5% off spots {price_spots(0.045, 5, D):.4f} vs at the 5y par yield {price(0.045, par[9], 5):.4f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">5y 4.5% at 4.82%: price 98.5931  Macaulay 4.5288  modified 4.4222  convexity 22.952  DV01 0.0436
+  yield +100bp: actual 94.3441  duration only 94.2331  with convexity 94.3463
+  yield -100bp: actual 103.0685  duration only 102.9532  with convexity 103.0663
+yield back from price: 4.820000%
+settle 22 Dec 2026: w 0.204420 (37/181)  full 99.0743  accrued 0.4599  clean 98.6143
+15 Feb 2027 to 1 Mar 2027: actual 14 days, 30/360 16 days
+par curve of 12/18/2026: t, par, spot, 6m forward, discount factor
+   0.5y  4.610%  4.610%  4.610%  0.977469
+   1.0y  4.740%  4.742%  4.873%  0.954219
+   2.0y  4.810%  4.813%  4.920%  0.909269
+   3.0y  4.820%  4.822%  4.847%  0.866795
+   4.0y  4.820%  4.822%  4.820%  0.826478
+   5.0y  4.820%  4.821%  4.820%  0.788037
+   6.0y  4.850%  4.855%  5.041%  0.749890
+   7.0y  4.880%  4.889%  5.112%  0.713099
+   8.0y  4.913%  4.928%  5.220%  0.677421
+   9.0y  4.947%  4.967%  5.304%  0.643003
+  10.0y  4.980%  5.008%  5.392%  0.609819
+check: 5y par bond priced off spots 100.000000
+5y 4.5% off spots 98.5928 vs at the 5y par yield 98.5931</pre>
+
+  <div class="demo"><div class="demo-head"><span>📉</span><h4>Price–Yield Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-pricer"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise FI1.3</span>
+    <ol>
+      <li>What is the DV01 of $25 million of face of the 30-year par bond (5.37%)?</li>
+      <li>Estimate the price of the 10-year par bond after a 50bp rise in yield, with duration alone and with convexity, and compare with the full repricing in the Price–Yield Lab.</li>
+      <li>In the lab, set the coupon to 0% and the maturity to 10 years. What is the Macaulay duration, and why? Now raise the coupon to 8%. What happens, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(0.14824 \times 250{,}000 = \$37{,}059\) per basis point.</p>
+      <p><b>2.</b> Duration alone: \(100 \times (1 - 7.8019 \times 0.005) = 96.0990\). With convexity: \(100 \times (1 - 0.039010 + 0.5 \times 73.730 \times 0.000025) = 96.1912\). Full repricing at 5.48%: 96.1896.</p>
+      <p><b>3.</b> Exactly 10 years: a zero has one cash flow, at maturity. With an 8% coupon the Macaulay duration falls to about 7.4 years at the default 4.82% yield, because a larger share of the value now arrives early as coupons.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Interest-rate risk">
+    <div class="q" data-answer="2">
+      <div class="q-text">A 10-year zero-coupon bond has a Macaulay duration of…</div>
+      <div class="q-opts"><button class="q-opt">Less than 10 years</button><button class="q-opt">More than 10 years</button><button class="q-opt">Exactly 10 years</button><button class="q-opt">It depends on the yield</button></div>
+      <div class="q-explain"><b>One cash flow, at year 10.</b> Its modified duration does depend on the yield.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why do risk reports add up DV01 rather than duration?</div>
+      <div class="q-opts"><button class="q-opt">DV01 is in money, so it adds across positions of any size</button><button class="q-opt">Duration is always wrong</button><button class="q-opt">DV01 includes convexity</button><button class="q-opt">Regulators require it</button></div>
+      <div class="q-explain"><b>Additive.</b> Duration is a percentage and must be weighted by market value to combine.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">For an option-free bond, the duration-only estimate of the price after a large yield move is…</div>
+      <div class="q-opts"><button class="q-opt">Too high after a rise, too low after a fall</button><button class="q-opt">Exact</button><button class="q-opt">Too high in both cases</button><button class="q-opt">Too low in both cases</button></div>
+      <div class="q-explain"><b>The curve lies above its tangent.</b> Positive convexity means the true price is above the straight-line estimate either way.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A 5-year position is hedged with a DV01-matched short in the 10-year. It is still exposed to…</div>
+      <div class="q-opts"><button class="q-opt">Parallel shifts in the curve</button><button class="q-opt">Changes in the slope between 5 and 10 years</button><button class="q-opt">Nothing</button><button class="q-opt">Only credit risk</button></div>
+      <div class="q-explain"><b>Curve risk.</b> The hedge is right only if both yields move together.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="trees">
+  <div class="section-head">
+    <span class="section-num">FI1.4</span>
+    <div><h2>Binomial Trees and Bonds with Options</h2><p>When the cash flows depend on future rates, one discount curve is not enough.</p></div>
+  </div>
+
+  <p class="lead-p">Many corporate, agency and municipal bonds are <b>callable</b>: the issuer may repay them early at a set price, and will do so when rates have fallen enough to refinance more cheaply. Some are <b>putable</b>: the holder may sell them back to the issuer at a set price, and will when rates have risen. A mortgage is a callable bond from the lender's point of view. The cash flows of these bonds depend on the path of interest rates, so valuing them needs a model of how rates might move: a <b>tree</b> of possible future rates.</p>
+
+  <div class="defn"><span class="defn-term">Embedded option</span><p>A right written into a bond's terms. A <b>call</b> belongs to the issuer, so a callable bond is worth the option-free bond <i>minus</i> the call. A <b>put</b> belongs to the holder, so a putable bond is worth the option-free bond <i>plus</i> the put. Both options are worth more when rates are more volatile.</p></div>
+
+  <h3 id="tree-build">Building the tree</h3>
+  <p>The tree here has annual steps. At each date \(t\) there are \(t+1\) possible one-year rates, and from each node the rate moves up or down with equal probability. In a <b>lognormal</b> tree, adjacent rates at the same date differ by a constant factor set by the volatility \(\sigma\), so rates cannot become negative and move more when they are high:</p>
+  <div class="eq"><span class="eq-label">Rates in a lognormal tree</span>
+    $$r_{t,i} = r_{t,0}\; e^{2\sigma i}, \qquad i = 0, 1, \dots, t$$
+    <dl class="eq-legend"><dt>r<sub>t,i</sub></dt><dd>the one-year rate from year \(t\) to \(t+1\) in state \(i\) (0 is the lowest)</dd><dt>σ</dt><dd>the annual volatility of the rate, for example 15%</dd></dl>
+    <p class="eq-plain">At each date only the lowest rate is unknown. It is chosen so that the tree prices that date's zero-coupon bond exactly as the curve does: the tree is <b>calibrated</b>, or arbitrage-free.</p>
+  </div>
+  <p>Calibration works forwards. Keep the value today of $1 paid in each state at each date (the state prices, \(Q\)); at date \(t\), search for the lowest rate that makes \(\sum_i Q_{t,i}/(1+r_{t,i})\) equal the discount factor for \(t+1\); then roll the state prices forward. This is the model of Kalotay, Williams and Fabozzi (1993), a close relative of Black, Derman and Toy (1990).</p>
+
+  <div class="worked"><div class="w-head">The tree on the real curve, σ = 15%</div><div class="w-body">
+    <p>Take the annual discount factors from the bootstrapped curve: 0.954219, 0.909269, 0.866795, 0.826478, 0.788037 for years 1 to 5. With \(\sigma = 15\%\), adjacent rates differ by a factor \(e^{0.3} = 1.3499\).</p>
+    <ol class="w-steps">
+      <li><b>Year 0.</b> One rate: \(1/0.954219 - 1 = 4.798\%\), the 1-year spot rate, annually compounded.</li>
+      <li><b>Year 1.</b> Two rates, 4.212% and \(4.212\% \times 1.3499 = 5.685\%\). Check: \(0.5/(1.04212 \times 1.04798) + 0.5/(1.05685 \times 1.04798) = 0.909269\), the 2-year discount factor.</li>
+      <li><b>Years 2 to 4.</b> The same search gives 3.561%, 4.807%, 6.488% at year 2, and five rates from 2.587% to 8.589% at year 4.</li>
+      <li><b>An option-free bond.</b> A 5-year bond with an annual 5.25% coupon, valued backwards through the tree, is worth 101.6139: exactly its value discounted with the curve. That is the test of a calibrated tree.</li>
+    </ol>
+    <div class="answer">The tree adds nothing for an option-free bond, as it should. Its value is in bonds whose cash flows change from node to node.</div>
+  </div></div>
+
+  <h3 id="backward">Valuing a callable bond by backward induction</h3>
+  <p>Start at maturity, where the bond is worth its face value, and work backwards. At each node, the value is the average of the two next values plus the coupon, discounted at that node's rate. Where the issuer may call, it will do so whenever the bond is worth more than the call price, so the value at that node is capped:</p>
+  <div class="eq"><span class="eq-label">Backward induction</span>
+    $$\begin{aligned} V_{t,i} &amp;= \frac{\tfrac12\left[(V_{t+1,i+1} + C) + (V_{t+1,i} + C)\right]}{1 + r_{t,i}} \\ V^{\text{call}}_{t,i} &amp;= \min\left(V_{t,i},\, K\right), \quad V^{\text{put}}_{t,i} = \max\left(V_{t,i},\, K\right) \end{aligned}$$
+    <dl class="eq-legend"><dt>V<sub>t,i</sub></dt><dd>the bond's value at node \((t, i)\), just after that date's coupon</dd><dt>C</dt><dd>the annual coupon</dd><dt>K</dt><dd>the call or put price, applied only on exercise dates</dd></dl>
+    <p class="eq-plain">The issuer calls when the bond is worth more than \(K\); the holder puts when it is worth less. Each choice is made node by node, with full knowledge of the rate at that node.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The 5.25% bond, callable at 100 from year 2</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Year 4, lowest-rate node.</b> \(105.25/1.02587 = 102.596\). Above the call price, so the issuer calls: 100.</li>
+      <li><b>Year 4, other nodes.</b> At 3.492% and 4.714% the bond is also worth more than 100 and is called. At 6.363% and 8.589% it is worth 98.954 and 96.925, and is left alone.</li>
+      <li><b>Year 1, lower node.</b> Both year-2 values below it are 100 (called), so \(V = (100 + 5.25)/1.04212 = 100.996\). Year 1 is not an exercise date, so it stands.</li>
+      <li><b>Year 0.</b> \(\tfrac12(100.996 + 5.25 + 97.992 + 5.25)/1.04798 = 99.949\).</li>
+    </ol>
+    <div class="answer">The callable is worth 99.9489, against 101.6139 for the same bond without the call: the call is worth 1.6650 to the issuer. A putable version, puttable at 100 from year 2, is worth 102.4588: the put is worth 0.8449 to the holder.</div>
+  </div></div>
+
+  <p>The option values depend on volatility, and this is where the model's main assumption lives. From the output of <code>tree.py</code>:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>σ</th><th>Callable</th><th>Putable</th></tr></thead>
+    <tbody>
+      <tr><td>5%</td><td>100.5976</td><td>101.7111</td></tr>
+      <tr><td>15%</td><td>99.9489</td><td>102.4588</td></tr>
+      <tr><td>25%</td><td>99.2126</td><td>103.2560</td></tr>
+    </tbody>
+  </table></div>
+  <p>The option-free bond is worth 101.6139 at every volatility. In practice \(\sigma\) is set from the prices of traded interest-rate options (caps and swaptions, FI2), and different desks can reasonably disagree about it, so two analysts can value the same callable bond differently while agreeing on the curve.</p>
+
+  <h3 id="oas">Option-adjusted spread</h3>
+  <div class="defn"><span class="defn-term">Option-adjusted spread (OAS)</span><p>The constant spread that, added to every rate in the tree, makes the model value equal the market price. It is the bond's extra yield over the curve after the value of the option has been taken out: compensation for credit and liquidity, not for the option.</p></div>
+  <p>Suppose the callable trades at 98.50, below its model value on the Treasury tree. Solving gives an OAS of 47.8bp. At 97.50 it would be 79.5bp. A <b>Z-spread</b>, the constant spread over the spot curve that reprices the bond with no tree, would be larger for the callable, because it lumps the option's cost in with the credit spread; the difference between the two is the option's cost in spread terms. OAS is how callable bonds of different issuers and structures are compared, and FI4 uses it to compare credit spreads.</p>
+
+  <h3 id="effective">Effective duration and negative convexity</h3>
+  <p>Modified duration assumes the cash flows are fixed. A callable bond's are not: when rates fall, it is more likely to be called. So its risk is measured by shifting the whole curve, rebuilding the tree and repricing:</p>
+  <div class="eq"><span class="eq-label">Effective duration and convexity</span>
+    $$\begin{aligned} D_{\text{eff}} &amp;= \frac{P_{-} - P_{+}}{2\,P_0\,\Delta y} \\ C_{\text{eff}} &amp;= \frac{P_{-} + P_{+} - 2P_0}{P_0\,(\Delta y)^2} \end{aligned}$$
+    <dl class="eq-legend"><dt>P<sub>−</sub>, P<sub>+</sub></dt><dd>the model prices after the curve shifts down and up by \(\Delta y\), with the tree recalibrated</dd><dt>P<sub>0</sub></dt><dd>the model price today</dd></dl>
+    <p class="eq-plain">The same finite-difference idea as modified duration and convexity, applied to a model price instead of a formula.</p>
+  </div>
+  <div class="worked"><div class="w-head">Why the callable has negative convexity</div><div class="w-body">
+    <p>Shift the real curve 25bp down and up, rebuild the tree each time, and reprice the 5.25% bonds:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Bond</th><th>−25bp</th><th>Today</th><th>+25bp</th></tr></thead>
+      <tbody>
+        <tr><td>Option-free</td><td>102.7187</td><td>101.6139</td><td>100.5243</td></tr>
+        <tr><td>Callable</td><td>100.5997</td><td>99.9489</td><td>99.1410</td></tr>
+        <tr><td>Putable</td><td>103.3379</td><td>102.4588</td><td>101.6698</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><b>Callable duration.</b> \((100.5997 - 99.1410)/(2 \times 99.9489 \times 0.0025) = 2.919\), much shorter than the option-free 4.319: the bond is expected to be called early.</li>
+      <li><b>Callable convexity.</b> It gains 0.651 when rates fall but loses 0.808 when they rise: \((100.5997 + 99.1410 - 199.8978)/(99.9489 \times 0.0025^2) = -251.5\), against +23.9 for the option-free bond.</li>
+      <li><b>Putable.</b> The put cuts losses when rates rise (−0.789 against −1.090 for the option-free bond), so duration falls to 3.256 and convexity rises to 140.6.</li>
+    </ol>
+    <div class="answer">The callable holder gets the downside of rising rates but has the upside of falling rates capped at the call price: <b>negative convexity</b>. Mortgage-backed securities have the same shape, because homeowners refinance when rates fall. The holder is paid for this through a higher yield, which is why OAS, not yield, is the fair comparison.</div>
+  </div></div>
+  <p>One caution about the size of that number. With a coarse five-step tree and a hard call price, effective convexity depends heavily on the shift: <code>tree.py</code> gives −468 with a 10bp shift, −251 with 25bp and −134 with 50bp, while effective duration stays between 2.83 and 2.94. Trust the sign and the duration; treat a callable's convexity figure as a description of a range of moves, and always state the shift used.</p>
+
+  <p>The tree code and its output:</p>
+  <pre data-lang="python" data-title="tree.py: a calibrated binomial tree and bonds with options">&quot;&quot;&quot;A binomial tree of one-year interest rates, calibrated to today&#x27;s curve, and the
+value of bonds with call and put options. Rates are annual, compounded annually.
+Adjacent rates at each date differ by a factor exp(2 * sigma): a lognormal tree.&quot;&quot;&quot;
+import json, math
+from bondmath import par_grid, bootstrap
+
+def annual_dfs(D_semi):
+    &quot;&quot;&quot;Discount factors at whole years from a semiannual grid: [1, D(1), D(2), ...].&quot;&quot;&quot;
+    return [1.0] + [D_semi[2 * t - 1] for t in range(1, len(D_semi) // 2 + 1)]
+
+def calibrate(dfs, sigma):
+    &quot;&quot;&quot;rates[t][i]: the one-year rate from year t to t+1 in state i (0 = lowest).
+    Each date&#x27;s lowest rate is solved so that the tree reprices that maturity&#x27;s zero.&quot;&quot;&quot;
+    rates, Q = [], [1.0]                       # Q: today&#x27;s value of $1 paid in each state
+    for t in range(len(dfs) - 1):
+        def zero(lo_rate):
+            return sum(q / (1 + lo_rate * math.exp(2 * sigma * i)) for i, q in enumerate(Q))
+        lo, hi = max(-0.05, -0.5 * math.exp(-2 * sigma * t)), 1.0   # zero() falls as the rate rises
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if zero(mid) &gt; dfs[t + 1]: lo = mid
+            else: hi = mid
+        r = [(lo + hi) / 2 * math.exp(2 * sigma * i) for i in range(t + 1)]
+        rates.append(r)
+        nxt = [0.0] * (t + 2)
+        for i, q in enumerate(Q):
+            v = q / (1 + r[i])
+            nxt[i] += 0.5 * v; nxt[i + 1] += 0.5 * v
+        Q = nxt
+    return rates
+
+def value(rates, coupon, face=100.0, call=None, put=None, first=1, oas=0.0, nodes=False):
+    &quot;&quot;&quot;Value an annual-coupon bond maturing at the end of the tree by backward induction.
+    call / put: the exercise price, from year `first` onwards (exercise just after a coupon).&quot;&quot;&quot;
+    N, cpn = len(rates), face * coupon
+    X = [face] * (N + 1)                       # values at maturity, excluding the coupon
+    grid = {N: list(X)}
+    for t in range(N - 1, -1, -1):
+        X = [0.5 * ((X[i] + cpn) + (X[i + 1] + cpn)) / (1 + rates[t][i] + oas) for i in range(t + 1)]
+        if t &gt;= first and t &gt;= 1:
+            if call is not None: X = [min(x, call) for x in X]
+            if put is not None: X = [max(x, put) for x in X]
+        grid[t] = list(X)
+    return (X[0], grid) if nodes else X[0]
+
+def solve_oas(rates, coupon, market, **kw):
+    &quot;&quot;&quot;The constant spread over the tree&#x27;s rates at which the model value equals the market price.&quot;&quot;&quot;
+    lo, hi = -0.05, 0.10
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if value(rates, coupon, oas=mid, **kw) &gt; market: lo = mid
+        else: hi = mid
+    return (lo + hi) / 2
+
+def shifted(dfs, dy):
+    &quot;&quot;&quot;Discount factors after a parallel shift dy in annually compounded spot rates.&quot;&quot;&quot;
+    return [1.0] + [(d ** (-1 / t) + dy) ** (-t) for t, d in enumerate(dfs[1:], start=1)]
+
+def effective(dfs, sigma, coupon, dy=0.0025, **kw):
+    &quot;&quot;&quot;Effective duration and convexity: reprice after shifting the curve and rebuilding the tree.&quot;&quot;&quot;
+    p0 = value(calibrate(dfs, sigma), coupon, **kw)
+    up = value(calibrate(shifted(dfs, dy), sigma), coupon, **kw)
+    dn = value(calibrate(shifted(dfs, -dy), sigma), coupon, **kw)
+    return p0, (dn - up) / (2 * p0 * dy), (dn + up - 2 * p0) / (p0 * dy * dy)
+
+if __name__ == &quot;__main__&quot;:
+    cv = json.load(open(&quot;../run/par_20261218.json&quot;))
+    D, _ = bootstrap(par_grid(cv[&quot;curve&quot;]))
+    dfs = annual_dfs(D)[:6]                    # five years
+    sigma = 0.15
+    rates = calibrate(dfs, sigma)
+    print(f&quot;tree from the par curve of {cv[&#x27;date&#x27;]}, sigma {sigma:.0%}: one-year rates by year (lowest first)&quot;)
+    for t, r in enumerate(rates):
+        print(f&quot;  year {t}: &quot; + &quot;  &quot;.join(f&quot;{x * 100:.3f}%&quot; for x in r))
+    c = 0.0525
+    straight = value(rates, c)
+    direct = sum(100 * c * d for d in dfs[1:]) + 100 * dfs[-1]
+    print(f&quot;5y {c:.2%} annual bond: tree {straight:.4f}  discounting with the curve {direct:.4f}&quot;)
+    callable_ = value(rates, c, call=100.0, first=2)
+    putable = value(rates, c, put=100.0, first=2)
+    print(f&quot;callable at 100 from year 2: {callable_:.4f}  (call option worth {straight - callable_:.4f})&quot;)
+    print(f&quot;putable at 100 from year 2:  {putable:.4f}  (put option worth {putable - straight:.4f})&quot;)
+    for s in (0.05, 0.15, 0.25):
+        rr = calibrate(dfs, s)
+        print(f&quot;  sigma {s:.0%}: callable {value(rr, c, call=100.0, first=2):.4f}  putable {value(rr, c, put=100.0, first=2):.4f}&quot;)
+    oas = solve_oas(rates, c, 98.50, call=100.0, first=2)
+    print(f&quot;callable trading at 98.50: OAS {oas * 1e4:.1f}bp&quot;)
+    for label, kw in ((&quot;straight&quot;, {}), (&quot;callable&quot;, dict(call=100.0, first=2)), (&quot;putable&quot;, dict(put=100.0, first=2))):
+        p0, dur, conv = effective(dfs, sigma, c, **kw)
+        print(f&quot;  {label:9s} value {p0:.4f}  effective duration {dur:.3f}  effective convexity {conv:.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">tree from the par curve of 12/18/2026, sigma 15%: one-year rates by year (lowest first)
+  year 0: 4.798%
+  year 1: 4.212%  5.685%
+  year 2: 3.561%  4.807%  6.488%
+  year 3: 3.027%  4.085%  5.515%  7.444%
+  year 4: 2.587%  3.492%  4.714%  6.363%  8.589%
+5y 5.25% annual bond: tree 101.6139  discounting with the curve 101.6139
+callable at 100 from year 2: 99.9489  (call option worth 1.6650)
+putable at 100 from year 2:  102.4588  (put option worth 0.8449)
+  sigma 5%: callable 100.5976  putable 101.7111
+  sigma 15%: callable 99.9489  putable 102.4588
+  sigma 25%: callable 99.2126  putable 103.2560
+callable trading at 98.50: OAS 47.8bp
+  straight  value 101.6139  effective duration 4.319  effective convexity 23.87
+  callable  value 99.9489  effective duration 2.919  effective convexity -251.46
+  putable   value 102.4588  effective duration 3.256  effective convexity 140.55</pre>
+
+  <div class="demo"><div class="demo-head"><span>🌳</span><h4>Binomial Tree Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-tree"></div></div>
+
+  <details class="deep"><summary>Model choices: lognormal, normal, and how desks calibrate</summary><div class="deep-body">
+    <p>The lognormal tree here has one volatility for every date and node. Desks use richer models: <b>Black–Derman–Toy</b> and <b>Black–Karasinski</b> (lognormal, with volatility that can vary by maturity), and <b>Hull–White</b> (normal: rates move by amounts that do not depend on their level, and can become negative, which mattered when euro and yen rates were below zero). All are calibrated to the curve, as here, and then to the prices of caps and swaptions, so that the model's options are priced like the market's. Trees with monthly or daily steps, and Monte Carlo simulation for path-dependent bonds such as mortgage-backed securities, replace the annual tree. The logic is unchanged: calibrate to what you can observe, then use the model to value what you cannot.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI1.4</span>
+    <ol>
+      <li>In the Binomial Tree Lab, raise σ from 15% to 25%. What happens to the callable and the putable, and why does the option-free bond not change?</li>
+      <li>For the putable bond, value the highest-rate node at year 4 (rate 8.589%) by hand. Is the put exercised?</li>
+      <li>The callable trades at 97.50 instead of 98.50. Does its OAS rise or fall? Check in the lab.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The callable falls to 99.2126 and the putable rises to 103.2560: both options are worth more with more volatility, and the holder is short the call and long the put. The option-free bond stays at 101.6139 because the tree is recalibrated to the same curve at every volatility.</p>
+      <p><b>2.</b> \(105.25/1.08589 = 96.925\), below 100, so the holder puts the bond and the node is worth 100.</p>
+      <p><b>3.</b> It rises, to 79.5bp. A lower price for the same promised cash flows means a higher spread is needed to discount them to it.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Trees and embedded options">
+    <div class="q" data-answer="1">
+      <div class="q-text">A callable bond is worth…</div>
+      <div class="q-opts"><button class="q-opt">The option-free bond plus the call</button><button class="q-opt">The option-free bond minus the call</button><button class="q-opt">The call price</button><button class="q-opt">The option-free bond, discounted at the call date</button></div>
+      <div class="q-explain"><b>The issuer owns the call</b>, so the holder has sold it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A tree calibrated to the curve values an option-free bond at…</div>
+      <div class="q-opts"><button class="q-opt">More than the curve, because of volatility</button><button class="q-opt">Less than the curve</button><button class="q-opt">Par</button><button class="q-opt">Exactly its value discounted with the curve</button></div>
+      <div class="q-explain"><b>The calibration test.</b> Volatility matters only when cash flows depend on the path.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">OAS measures a bond's spread…</div>
+      <div class="q-opts"><button class="q-opt">Over the tree's rates, after the option's value is removed</button><button class="q-opt">Including the option's cost</button><button class="q-opt">Over the call price</button><button class="q-opt">Over the issuer's other bonds</button></div>
+      <div class="q-explain"><b>Option-adjusted.</b> The Z-spread includes the option's cost; OAS does not.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Negative convexity means the bond…</div>
+      <div class="q-opts"><button class="q-opt">Gains more when rates fall than it loses when they rise</button><button class="q-opt">Has a negative duration</button><button class="q-opt">Gains less when rates fall than it loses when they rise</button><button class="q-opt">Cannot be hedged</button></div>
+      <div class="q-explain"><b>Capped upside.</b> Falling rates push the price into the call price.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="returns-ai">
+  <div class="section-head">
+    <span class="section-num">FI1.5</span>
+    <div><h2>Bond Returns, and Checking Bond Math with AI</h2><p>Where a bond's return really comes from, and how to trust code you did not write.</p></div>
+  </div>
+
+  <p class="lead-p">A bond's yield is a promise about one particular future: held to maturity, every payment made, every coupon reinvested at the same yield. What an investor actually earns over a year depends on what happens to rates in that year. This section splits a realised return into its sources, then turns to the practical question every analyst now faces: an AI assistant can write a bond pricer in seconds, so how do you know it is right?</p>
+
+  <h3 id="return-sources">The sources of return</h3>
+  <ul>
+    <li><b>Coupon income</b>: the coupons received.</li>
+    <li><b>Reinvestment income</b>: what the coupons earn after they are received.</li>
+    <li><b>Rolldown</b>: with the curve unchanged, a bond gets shorter and is priced at a shorter yield. On an upward-sloping curve that yield is lower, so the price rises. Pull to par is part of this.</li>
+    <li><b>Change in yields</b>: the curve moves, and the price moves by roughly \(-\text{duration} \times \Delta y\).</li>
+    <li><b>Credit losses</b>, for bonds that can default (FI3).</li>
+  </ul>
+  <p>Coupon income plus rolldown, with the curve unchanged, is called <b>carry and rolldown</b>: the return you expect if nothing happens. It is the starting point of most relative-value analysis.</p>
+
+  <div class="worked"><div class="w-head">One year in the 10-year par note</div><div class="w-body">
+    <p>Buy the 10-year note at par (4.98% coupon, price 100) on the real curve and hold it for a year. Assume the first coupon is reinvested for six months at the current 6-month rate, 4.61%.</p>
+    <ol class="w-steps">
+      <li><b>Coupons.</b> Two of 2.49. The first, reinvested, grows to \(2.49 \times 1.02305 = 2.5474\).</li>
+      <li><b>Curve unchanged.</b> The note is now a 9-year bond. The 9-year par yield, interpolated, is 4.947%, so the price is 100.2398: a rolldown gain of 0.24.</li>
+      <li><b>Total.</b> \(2.5474 + 2.49 + 100.2398 = 105.2772\): a return of 5.28%, above the 4.98% yield because of rolldown.</li>
+      <li><b>Yields 50bp higher.</b> The price is 96.7145 and the return 1.75%. <b>Yields 50bp lower</b>: 103.9205 and 8.96%.</li>
+    </ol>
+    <div class="answer">Over one year the change in yields dominates: a 50bp move shifts the return by more than 3.5 points either way, against 0.3 points from rolldown. Yield is a good guide to return over a bond's life and a poor one over a year.</div>
+  </div></div>
+
+  <details class="deep"><summary>Immunisation: when price risk and reinvestment risk cancel</summary><div class="deep-body">
+    <p>When yields rise, a bond's price falls but its coupons are reinvested at higher rates; when yields fall, the reverse. For a horizon equal to the bond's Macaulay duration, the two effects offset each other for a small, immediate, parallel shift, and the investor earns approximately the original yield whatever happens. This is <b>immunisation</b>, the idea behind matching the duration of a pension fund's or insurer's assets to that of its liabilities. It holds only for small parallel moves and must be rebalanced as time passes and yields change; FI5 shows what happened to UK pension funds in 2022 when they hedged liabilities with leverage and yields moved far and fast.</p>
+  </div></details>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>Ask an AI assistant for a Python bond pricer and you will get something that runs, looks right and prices a par bond at 100. Most of its mistakes will be <b>convention</b> errors, which give plausible numbers that are slightly wrong. The common ones:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Error</th><th>What it looks like</th></tr></thead>
+    <tbody>
+      <tr><td>Compounding</td><td>annual formula for a semiannual bond, or the reverse</td></tr>
+      <tr><td>Units</td><td>a yield of 4.82 used where 0.0482 was meant</td></tr>
+      <tr><td>Scale</td><td>DV01 per 100 reported as per $1 million</td></tr>
+      <tr><td>Day count</td><td>actual/365 where the bond uses 30/360</td></tr>
+      <tr><td>Clean and full</td><td>a yield solved from the clean price</td></tr>
+      <tr><td>Signs</td><td>DV01 or duration with the wrong sign</td></tr>
+    </tbody>
+  </table></div>
+  <p>Looking at the code catches some of these. Testing catches more: not with a few hand-picked examples, which the AI's code will usually pass, but with <b>properties</b> that any correct implementation must satisfy, checked on thousands of random cases. A reported derivative must match a finite difference of the price. A bond whose coupon equals its yield must be priced at 100. Clean price plus accrued interest must equal the full price. A bootstrapped curve must reprice the par bonds it came from. A calibrated tree must price an option-free bond like the curve does.</p>
+
+  <div class="worked"><div class="w-head">A drafted pricer with one wrong character</div><div class="w-body">
+    <p>To show what a property test catches, here is a drafted version of <code>bondmath.py</code> with a single change, of the kind assistants make: modified duration divides by \(1 + y\) instead of \(1 + y/f\).</p>
+    <pre data-lang="diff" data-title="The drafted change">--- bondmath.py
++++ bondmath_draft.py
+@@ -35,7 +35,7 @@
+     pv = [(t, cf / (1 + r) ** t) for t, cf in cfs]
+     P = sum(v for _, v in pv)
+     mac = sum(t / f * v for t, v in pv) / P
+-    mod = mac / (1 + r)
++    mod = mac / (1 + y)            # drafted: divides by (1 + y)
+     conv = sum(v * t * (t + 1) for t, v in pv) / (P * f * f * (1 + r) ** 2)
+     return dict(price=P, macaulay=mac, modified=mod, convexity=conv, dv01=mod * P * 1e-4)
+ </pre>
+    <ol class="w-steps">
+      <li><b>Examples pass.</b> Prices, yields and convexity are unaffected, and for annual bonds (\(f = 1\)) the formula is correct, so a test on annual examples passes.</li>
+      <li><b>The property fails.</b> On 2,000 random bonds the finite-difference check fails 1,360 times: every semiannual and quarterly case. The 640 annual cases pass.</li>
+      <li><b>The cost.</b> For the 5-year note, modified duration comes out as 4.3206 instead of 4.4222, and the DV01 of $10 million as $4,260 instead of $4,360 per bp: 2.3% too low.</li>
+    </ol>
+    <div class="answer">The error is almost the same for every bond, so a hedge ratio computed from two wrong DV01s barely changes (0.5593 against 0.5588) and nobody comparing hedges would notice. Every risk total, limit and stress loss would be understated by about \(y/2\), 2.3% at these yields. A test of one property, on random inputs, found it in under a second.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="test_bonds.py: properties on random cases">&quot;&quot;&quot;Properties the bond math and the tree must have, on 2,000 random cases.
+Run with a module name to test another implementation: python test_bonds.py bondmath_draft&quot;&quot;&quot;
+import importlib, math, random, sys
+B = importlib.import_module(sys.argv[1] if len(sys.argv) &gt; 1 else &quot;bondmath&quot;)
+from tree import calibrate, value
+
+rng = random.Random(21)
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+close = lambda a, b, tol=1e-9: abs(a - b) &lt;= tol * max(1.0, abs(a), abs(b))
+
+for _ in range(2000):
+    f = rng.choice([1, 2, 4]); n = rng.randint(1, 30); c = rng.uniform(0, 0.12); y = rng.uniform(0.001, 0.15)
+    # 1. A bond whose coupon equals its yield is priced at par on a coupon date
+    check(&quot;coupon = yield gives a price of 100&quot;, close(B.price(y, y, n, f), 100.0))
+    # 2. The yield recovered from the price is the yield that produced it
+    check(&quot;yield -&gt; price -&gt; yield round trip&quot;, abs(B.ytm(B.price(c, y, n, f), c, n, f) - y) &lt; 1e-10)
+    # 3. Modified duration and convexity match finite differences of the price
+    r, h = B.risk(c, y, n, f), 1e-5
+    up, dn, p0 = B.price(c, y + h, n, f), B.price(c, y - h, n, f), B.price(c, y, n, f)
+    check(&quot;modified duration = -dP/dy / P&quot;, close(r[&quot;modified&quot;], (dn - up) / (2 * h * p0), 1e-6))
+    check(&quot;convexity = d2P/dy2 / P&quot;, close(r[&quot;convexity&quot;], (up + dn - 2 * p0) / (h * h * p0), 1e-4))
+    # 4. Between coupons, clean + accrued = full, and w = 0 gives the coupon-date price
+    k, w = max(1, round(n * f)), rng.random()
+    full, acc, clean = B.settle(c, y, k, w, f)
+    check(&quot;clean + accrued = full&quot;, close(clean + acc, full) and close(B.settle(c, y, k, 0.0, f)[0], B.price_k(c, y, k, f)))
+
+for _ in range(300):
+    # 5. Bootstrapped discount factors reprice every par bond to 100
+    par = [rng.uniform(0.01, 0.08)]
+    for _ in range(19): par.append(max(0.005, par[-1] + rng.uniform(-0.002, 0.002)))
+    D, spots = B.bootstrap(par)
+    check(&quot;bootstrapped curve reprices par bonds to 100&quot;, all(close(B.price_spots(p, (k + 1) / 2, D), 100.0) for k, p in enumerate(par)))
+    # 6. The tree reprices option-free bonds to the curve; callable &lt;= straight &lt;= putable
+    dfs = [1.0] + [D[2 * t - 1] for t in range(1, 11)][:rng.randint(2, 10)]
+    sigma, cpn = rng.uniform(0.01, 0.4), rng.uniform(0, 0.1)
+    rates = calibrate(dfs, sigma)
+    curve = sum(100 * cpn * d for d in dfs[1:]) + 100 * dfs[-1]
+    straight = value(rates, cpn)
+    check(&quot;tree value of an option-free bond = curve value&quot;, close(straight, curve, 1e-8))
+    check(&quot;callable &lt;= straight &lt;= putable&quot;, value(rates, cpn, call=100.0) &lt;= straight + 1e-9 &lt;= value(rates, cpn, put=100.0) + 2e-9)
+
+print(f&quot;module {B.__name__}: 2,000 bond cases, 300 curves and trees&quot;)
+for name, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {name}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_bonds.py">module bondmath: 2,000 bond cases, 300 curves and trees
+  PASS  coupon = yield gives a price of 100
+  PASS  yield -&gt; price -&gt; yield round trip
+  PASS  modified duration = -dP/dy / P
+  PASS  convexity = d2P/dy2 / P
+  PASS  clean + accrued = full
+  PASS  bootstrapped curve reprices par bonds to 100
+  PASS  tree value of an option-free bond = curve value
+  PASS  callable &lt;= straight &lt;= putable</pre>
+  <pre data-lang="text" data-title="Output: python test_bonds.py bondmath_draft">module bondmath_draft: 2,000 bond cases, 300 curves and trees
+  PASS  coupon = yield gives a price of 100
+  PASS  yield -&gt; price -&gt; yield round trip
+  FAIL  modified duration = -dP/dy / P  (1360 failures)
+  PASS  convexity = d2P/dy2 / P
+  PASS  clean + accrued = full
+  PASS  bootstrapped curve reprices par bonds to 100
+  PASS  tree value of an option-free bond = curve value
+  PASS  callable &lt;= straight &lt;= putable</pre>
+
+  <p>An assistant is also useful for writing such tests, as long as you tell it what kind of test you want. A prompt that does:</p>
+  <pre data-lang="text" data-title="A prompt for property tests">You are reviewing a Python module that prices fixed-rate bonds (pasted below).
+Do not rewrite it.
+
+1. For each function, state the conventions it assumes: compounding
+   frequency, day count, whether prices are clean or full, and whether
+   amounts are per 100 of face value.
+2. State the units of every input and output (decimal or percent, years or
+   periods).
+3. For each function, give one property that any correct implementation
+   must satisfy: a value at a special input, or a relationship between two
+   functions (for example, a reported derivative must match a finite
+   difference of the price).
+4. Write a test file that checks each property on at least 1,000 random
+   inputs, covering annual, semiannual and quarterly coupons and maturities
+   from 6 months to 30 years. Do not use the function under test to compute
+   its own expected value.
+5. List any property you could not test, and why.</pre>
+  <p>Read the properties it proposes before running anything: each must follow from the definitions, not from the module's own code, or the test simply checks the code against itself. And keep two rules for any number you publish. First, reproduce it independently: by hand for one case, with a second implementation, or against a published source such as the Treasury's own price for a security. Second, state the conventions next to it, because "duration 4.42" means nothing without the compounding and the yield it was computed at.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise FI1.5</span>
+    <ol>
+      <li>Redo the one-year return on the 10-year par note if yields rise 100bp instead of 50bp.</li>
+      <li>A colleague's convexity function forgets to divide by \(f^2\). Which property in <code>test_bonds.py</code> fails, and for which bonds does it still pass?</li>
+      <li>Propose a property linking the full price at \(w = 1\) (a whole period gone) to the price on the next coupon date. Check it on the 5% bond with six coupons left at a 4% yield.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The 9-year price at 5.947% is 93.3375, so the total is \(2.5474 + 2.49 + 93.3375 = 98.3749\): a return of −1.63%.</p>
+      <p><b>2.</b> "Convexity = d2P/dy2 / P" fails for semiannual and quarterly bonds and passes for annual ones, where \(f^2 = 1\): the same pattern as the duration bug, which is why tests must cover every frequency.</p>
+      <p><b>3.</b> At \(w = 1\) the full price must equal the price with one fewer coupon left plus the coupon just paid: \(P_k(1 + y/f) = P_{k-1} + C/f\). For the example, both sides are 104.8567.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Returns and testing">
+    <div class="q" data-answer="1">
+      <div class="q-text">With the curve unchanged, a bond on an upward-sloping curve gains from…</div>
+      <div class="q-opts"><button class="q-opt">Convexity</button><button class="q-opt">Rolldown</button><button class="q-opt">Reinvestment at lower rates</button><button class="q-opt">Accrued interest</button></div>
+      <div class="q-explain"><b>Rolldown.</b> It is priced at a shorter, lower yield as time passes.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why do example-based tests often miss AI convention errors?</div>
+      <div class="q-opts"><button class="q-opt">The AI writes the examples</button><button class="q-opt">Examples are too slow</button><button class="q-opt">Convention errors crash the code</button><button class="q-opt">The errors give plausible numbers, and often vanish for common special cases</button></div>
+      <div class="q-explain"><b>Plausible and partial.</b> The drafted duration was right for every annual bond.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A good property test for a reported derivative compares it with…</div>
+      <div class="q-opts"><button class="q-opt">A finite difference of the price</button><button class="q-opt">The same function called twice</button><button class="q-opt">A value from the AI's explanation</button><button class="q-opt">The bond's maturity</button></div>
+      <div class="q-explain"><b>Independent.</b> The definition of the derivative, not the code under test.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Immunisation sets the investment horizon equal to the bond's…</div>
+      <div class="q-opts"><button class="q-opt">Maturity</button><button class="q-opt">Modified duration</button><button class="q-opt">Macaulay duration</button><button class="q-opt">Convexity</button></div>
+      <div class="q-explain"><b>Macaulay duration</b>: where price and reinvestment effects offset for a small parallel shift.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">FI1.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>Price a 3-year bond with a 6% semiannual coupon at a 5% yield, on a coupon date.</li>
+      <li><span class="lvl e">warm-up</span>A corporate bond pays a 5% coupon semiannually on 15 March and 15 September and counts days on 30/360. What is the accrued interest per 100 for settlement on 2 June 2027?</li>
+      <li><span class="lvl m">core</span>Par yields (semiannual) are 4.0% at six months, 4.5% at one year and 4.8% at eighteen months. Bootstrap the three discount factors and spot rates, and find the six-month forward rates.</li>
+      <li><span class="lvl m">core</span>A bond priced at 102.40 has modified duration 7.2 and convexity 65. Estimate its price after a 75bp rise in yield, with and without convexity.</li>
+      <li><span class="lvl m">core</span>A portfolio holds $4 million of the 2-year par note and $6 million of the 30-year par bond from the table in FI1.3. Find its DV01, its duration, and the face value of the 10-year par note with the same DV01.</li>
+      <li><span class="lvl h">challenge</span>A 2-year bond pays a 6% annual coupon and is callable at 100 at year 1, after the coupon. The 1-year rate is 5% today and will be 4% or 6.5% next year with equal probability. Value the bond with and without the call. Then widen next year's rates to 3.5% and 7%: what happens to the call, and what is wrong with comparing the two answers directly?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Coupon 3, rate 2.5%, six periods: \(3 \times (1 - 1.025^{-6})/0.025 + 100/1.025^6 = 102.7541\).</p>
+      <p><b>2.</b> On 30/360, 15 March to 2 June is \(30 \times 3 + (2 - 15) = 77\) days of a 180-day period: \(2.5 \times 77/180 = 1.0694\).</p>
+      <p><b>3.</b> \(D_1 = 1/1.02 = 0.980392\); \(D_2 = (1 - 0.0225 \times 0.980392)/1.0225 = 0.956422\); \(D_3 = (1 - 0.024 \times 1.936814)/1.024 = 0.931168\). Spots 4.000%, 4.506%, 4.811%. Six-month forwards: 4.000%, \(2 \times (0.980392/0.956422 - 1) = 5.013\%\), and 5.424%.</p>
+      <p><b>4.</b> Duration only: \(102.40 \times (1 - 7.2 \times 0.0075) = 96.8704\). With convexity: \(102.40 \times (1 - 0.054 + 0.5 \times 65 \times 0.0075^2) = 97.0576\).</p>
+      <p><b>5.</b> DV01: \(4{,}000{,}000 \times 0.018853/100 + 6{,}000{,}000 \times 0.148235/100 = 754.12 + 8{,}894.12 = \$9{,}648.24\) per bp. Both bonds are at par, so duration is \((4 \times 1.8853 + 6 \times 14.8235)/10 = 9.648\). The 10-year equivalent: \(9{,}648.24/(0.078019/100) = \$12.37\) million of face. Almost all the risk is in the 30-year bond, although it is only 60% of the money.</p>
+      <p><b>6.</b> Year-1 values (after the coupon): \(106/1.065 = 99.5305\) and \(106/1.04 = 101.9231\). Without the call: \(\tfrac12(99.5305 + 6 + 101.9231 + 6)/1.05 = 101.6446\). With the call the second node is capped at 100: \(\tfrac12(99.5305 + 6 + 100 + 6)/1.05 = 100.7288\), a call worth 0.9158. With 3.5% and 7%: the option-free bond is 101.6576 and the callable 100.5073, a call worth 1.1502. The call is worth more with more volatility; but the option-free value also changed, which means the two trees do not price the same curve. A fair comparison recalibrates the tree to the curve at each volatility, as <code>tree.py</code> does.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">B. Tuckman and A. Serrat, Fixed Income Securities: Tools for Today's Markets</span><span class="rl-meta">Wiley, 4th edition, 2022</span><span class="rl-why">The practitioner's text: curves, risk measures, term structure models and hedging, with real market examples.</span></li>
+    <li><span class="rl-title">F. J. Fabozzi, Bond Markets, Analysis, and Strategies</span><span class="rl-meta">Pearson, many editions</span><span class="rl-why">The broad survey of bond markets and the standard treatment of bonds with embedded options.</span></li>
+    <li><span class="rl-title">A. Kalotay, G. Williams and F. Fabozzi, "A Model for Valuing Bonds and Embedded Options"</span><span class="rl-meta">Financial Analysts Journal, May–June 1993</span><span class="rl-why">The calibrated lognormal tree used in this chapter.</span></li>
+    <li><span class="rl-title">F. Black, E. Derman and W. Toy, "A One-Factor Model of Interest Rates and Its Application to Treasury Bond Options"</span><span class="rl-meta">Financial Analysts Journal, January–February 1990</span><span class="rl-why">The original arbitrage-free lognormal rate tree.</span></li>
+    <li><span class="rl-title">J. C. Hull, Options, Futures, and Other Derivatives</span><span class="rl-meta">Pearson, many editions</span><span class="rl-why">Interest-rate trees, Hull–White, and calibration to caps and swaptions.</span></li>
+    <li><span class="rl-title">U.S. Department of the Treasury, Daily Treasury Par Yield Curve Rates</span><span class="rl-meta">home.treasury.gov, Interest Rate Statistics</span><span class="rl-why">The data used here, downloadable as CSV for every business day, with the methodology.</span></li>
+    <li><span class="rl-title">Federal Reserve Bank of New York, Treasury term premia (Adrian, Crump and Moench)</span><span class="rl-meta">newyorkfed.org</span><span class="rl-why">Published estimates of the term premium that separates forward rates from expected rates.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Price, curve, risk, options, and tests.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Bond price">Σ (C/f)/(1 + y/f)^t + F/(1 + y/f)^N. The 5y 4.5% note at 4.82%: 98.5931.</div>
+    <div class="flash" data-front="Premium, par, discount">Coupon above, equal to, or below the yield; price above, at, or below 100.</div>
+    <div class="flash" data-front="Yield to maturity">The one rate that discounts the cash flows to the price. Earned only if held to maturity, no default, coupons reinvested at the yield.</div>
+    <div class="flash" data-front="Clean and full price">Full = clean + accrued. Accrued = (C/f) × fraction of period gone. Screens quote clean.</div>
+    <div class="flash" data-front="Day counts">Treasuries actual/actual; corporates 30/360; money markets and SOFR actual/360.</div>
+    <div class="flash" data-front="Bootstrapping">D_k = (1 − (c_k/2) Σ D_j) ÷ (1 + c_k/2). Each step reprices a par bond to 100.</div>
+    <div class="flash" data-front="Forward rate">(1 + f/2)^(b−a) = D_a ÷ D_b. Above spots on a rising curve. A price you can lock in, not a forecast.</div>
+    <div class="flash" data-front="Modified duration">Macaulay ÷ (1 + y/f) = −(1/P) dP/dy. The 5y note: 4.4222.</div>
+    <div class="flash" data-front="DV01">D_mod × P × 0.0001 per 100. $10m of the 5y note: $4,360 per bp. Adds across positions.</div>
+    <div class="flash" data-front="Convexity">ΔP/P ≈ −D Δy + ½ C (Δy)². Positive for option-free bonds: gains exceed losses.</div>
+    <div class="flash" data-front="DV01 hedge">Hedge face = position face × DV01_pos ÷ DV01_hedge. Leaves curve risk.</div>
+    <div class="flash" data-front="Calibrated tree">Lognormal rates r_t,i = r_t,0 e^(2σi); each date's lowest rate set to reprice that zero. Prices option-free bonds like the curve.</div>
+    <div class="flash" data-front="Callable and putable">Callable = straight − call (min with K); putable = straight + put (max with K). Both options gain with volatility.</div>
+    <div class="flash" data-front="OAS and effective duration">OAS: spread over the tree's rates that matches the price. Effective duration and convexity: shift, recalibrate, reprice. Callable: negative convexity.</div>
+    <div class="flash" data-front="Testing bond code">Properties on random inputs: coupon = yield gives 100; derivatives match finite differences; clean + accrued = full; curve reprices par bonds.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a tested bond toolkit and a rates note</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 1 of 5</span>
+    <p><b>What to build.</b> The first part of a fixed-income toolkit that FI2 to FI5 will extend:</p>
+    <ol>
+      <li><b>A bond analytics module</b>, written by you (with an assistant if you like): price and yield, accrued interest on actual/actual and 30/360, clean and full price, Macaulay and modified duration, DV01, convexity, a bootstrapped curve with forward rates, and a calibrated binomial tree for callable and putable bonds with OAS and effective duration.</li>
+      <li><b>A property-test file</b> with at least eight properties, each run on 1,000 or more random cases across annual, semiannual and quarterly bonds, including a finite-difference check of every derivative you report.</li>
+      <li><b>A rates-risk note</b> of one or two pages on the Treasury par curve for a date you choose, downloaded from the Treasury's site: the curve's shape and how it changed over the previous month; bootstrapped spot and forward curves to ten years, charted; price, modified duration, DV01 and convexity of 2-, 5-, 10- and 30-year par bonds; and one DV01 hedge, with the curve risk it leaves.</li>
+      <li><b>A callable bond analysis</b>: an illustrative callable bond (or a real one, with its terms taken from its offering document and labelled as such) valued on your tree at three volatilities, with its OAS at a stated price and its effective duration and convexity, stating the shift used.</li>
+      <li><b>An AI log</b>: what you asked an assistant to write or review, every error you found, and which test or check found it.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every number in the note. Conventions (compounding, day count, per 100 of face) are stated at the top. The curve's source and date are given. Your bootstrap reprices the par bonds to 100 within \(10^{-9}\), and your tree prices option-free bonds like the curve. Someone else can run your tests and see them pass.</p>
+    <p><b>How to publish.</b> A public repository, <code>fixed-income-toolkit/</code>, with a folder <code>01-bond-math/</code> holding the code, tests, outputs, charts and the note as its README, plus the downloaded curve file with its source and download date. Treasury data is public; do not publish data from paid terminals. Do not present an illustrative bond as a real one.</p>
+    <p><b>How to use it in an interview.</b> Fixed-income interviews test this chapter directly: price a bond on a whiteboard, explain why duration is shorter than maturity, why a callable bond has negative convexity, how to size a DV01 hedge and what risk it leaves, and what OAS strips out. Have the answers ready, then go further: open your test file and show the bug it caught, and walk through your note's hedge. Evidence that you check numbers is what separates you from candidates who can only recite formulas.</p>
+    <p><b>Time.</b> About 12 to 18 hours. <b>Feeds:</b> FI2 adds the swap curve and margin; FI3 to FI5 add credit, spreads and collateral to the same toolkit.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Price–Yield Lab, find a bond (coupon and maturity) for which duration alone misses a +200bp shock by more than 2 points. What do such bonds have in common?</li>
+      <li>In the Curve Builder, invert the curve (slope −150bp) and describe how spot and forward rates sit relative to par yields.</li>
+      <li>In the Binomial Tree Lab, find the volatility at which the callable bond's model value equals 99.00, and the OAS at 98.50 at that volatility.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-fi-01.js"></script>
+</body>
+</html>

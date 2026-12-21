@@ -38,7 +38,7 @@ Every phase combines detailed theory, properly typeset equations (KaTeX), worked
 
 ### The Library: sister guides
 
-Companion guides on the engineering around AI systems, and on equity research with AI as a checked assistant, written the same way (textbook explanations, worked examples, interactive demos; Java-first code with Python alongside in the engineering guides, Python in the finance guide). They sit outside the main course: their progress is tracked separately, and they are listed in the Library section of the home page.
+Companion guides on the engineering around AI systems, and on equity research and fixed income with AI as a checked assistant, written the same way (textbook explanations, worked examples, interactive demos; Java-first code with Python alongside in the engineering guides, Python in the finance guides). They sit outside the main course: their progress is tracked separately, and they are listed in the Library section of the home page.
 
 | Guide | Chapters |
 |---|---|
@@ -48,6 +48,7 @@ Companion guides on the engineering around AI systems, and on equity research wi
 | Spring AI in Depth | SA1 ChatClient and the model layer · SA2 Advisors, tools and MCP · SA3 RAG with Spring AI · SA4 Memory, workflows and agents · SA5 Spring AI in production |
 | Observability | OB1 Signals, SLOs and alerting · OB2 Metrics and Prometheus · OB3 Distributed tracing with OpenTelemetry · OB4 Logs, correlation and the Collector · OB5 Observing LLM applications |
 | Equity Research | ER1 Reading a business (the three statements, balance sheets across sectors from real 10-Ks, ratios and notes, reading filings with AI) · ER2 The forecast model (drivers, schedules, the revolver and circularity, scenarios, modelling with AI and property tests) · ER3 Valuation (cost of capital, DCF and economic profit, multiples, stock pay and banks, reverse DCF, checking a valuation with AI) · ER4 Earnings quality and red flags (accruals, revenue recognition, capitalised costs and reserves, non-GAAP, cash-flow window dressing, the M-score, Enron, WorldCom, Wirecard and Luckin) · ER5 From model to pitch (variant view, expected value and skew, catalysts and kill criteria, memo and two-minute pitch, decision journal, assembling a research portfolio) |
+| Fixed Income, Credit & Derivatives | FI1 Bond math and binomial trees (prices, yields and accrued interest, a curve bootstrapped from the real Treasury par curve, duration, DV01, convexity and hedging, callable and putable bonds on a calibrated tree, OAS, testing AI-written bond code) · FI2–FI5 in progress |
 
 ## Structure
 

@@ -116,7 +116,17 @@
     { id: 50, label: "ER4", guide: "er", chapter: 4, file: "guide-er-04-quality.html", title: "Earnings Quality and Red Flags", short: "Earnings quality", rgb: "234,179,8", icon: "🚩", ready: true, sections: 5,
       blurb: "Accruals, cash conversion, capitalised costs, non-GAAP measures, pensions, intercorporate investments and currency translation, with the filings of companies that later collapsed." },
     { id: 51, label: "ER5", guide: "er", chapter: 5, file: "guide-er-05-pitch.html", title: "From Model to Pitch", short: "Model to pitch", rgb: "234,179,8", icon: "🎤", ready: true, sections: 5,
-      blurb: "The variant view, catalysts and what would prove you wrong; writing a two-page note and a two-minute pitch; and a decision journal that measures your calibration." }
+      blurb: "The variant view, catalysts and what would prove you wrong; writing a two-page note and a two-minute pitch; and a decision journal that measures your calibration." },
+    { id: 52, label: "FI1", guide: "fi", chapter: 1, file: "guide-fi-01-bonds.html", title: "Bond Math and Binomial Trees", short: "Bond math", rgb: "20,184,166", icon: "📐", ready: true, sections: 5,
+      blurb: "Prices, yields, accrued interest and day counts; spot and forward rates bootstrapped from the real Treasury curve; duration, DV01, convexity and hedging; binomial trees for callable and putable bonds, OAS and negative convexity; testing AI-written bond code." },
+    { id: 53, label: "FI2", guide: "fi", chapter: 2, file: "guide-fi-02-swaps.html", title: "Curves, Swaps and Margin", short: "Curves & swaps", rgb: "20,184,166", icon: "🔁", ready: false, sections: 5,
+      blurb: "SOFR and the swap curve, pricing and risk of interest-rate swaps, futures and caps, and the variation margin that moves every day between the two sides of a derivative." },
+    { id: 54, label: "FI3", guide: "fi", chapter: 3, file: "guide-fi-03-credit.html", title: "Credit Analysis", short: "Credit analysis", rgb: "20,184,166", icon: "🏦", ready: false, sections: 5,
+      blurb: "Reading an issuer the way a credit analyst does: leverage, coverage, liquidity and covenants, the capital structure and recovery, and real cases of upgrades, downgrades and default." },
+    { id: 55, label: "FI4", guide: "fi", chapter: 4, file: "guide-fi-04-spreads.html", title: "Spreads, CDS and Relative Value", short: "Spreads & CDS", rgb: "20,184,166", icon: "📏", ready: false, sections: 5,
+      blurb: "Credit spreads and what they pay for, credit default swaps and the basis, default probabilities from prices, and comparing bonds across issuers and the curve." },
+    { id: 56, label: "FI5", guide: "fi", chapter: 5, file: "guide-fi-05-collateral.html", title: "Collateral and Market Plumbing", short: "Collateral & plumbing", rgb: "20,184,166", icon: "🔗", ready: false, sections: 5,
+      blurb: "Margin, collateral, repo and central clearing, and what happens when they fail: the 2022 UK pension crisis, Archegos and the lessons for risk management." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -130,7 +140,9 @@
     { key: "obs", name: "Observability", icon: "📈", rgb: "236,72,153", chapters: [42, 43, 44, 45, 46],
       line: "Seeing what your services and LLM applications do: SLOs and burn-rate alerts, Prometheus and PromQL, OpenTelemetry tracing, logs and the Collector." },
     { key: "er", name: "Equity Research", icon: "📊", rgb: "234,179,8", chapters: [47, 48, 49, 50, 51],
-      line: "Reading a company the way an analyst does: the three statements from real filings, a forecast model, valuation, earnings quality, and turning a model into an investment view, with AI as a checked assistant." }
+      line: "Reading a company the way an analyst does: the three statements from real filings, a forecast model, valuation, earnings quality, and turning a model into an investment view, with AI as a checked assistant." },
+    { key: "fi", name: "Fixed Income, Credit & Derivatives", icon: "📐", rgb: "20,184,166", chapters: [52, 53, 54, 55, 56],
+      line: "Pricing and hedging bonds on the real Treasury curve, swaps and margin, credit analysis, spreads and CDS, and the collateral that holds markets together, with every formula in tested code." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.
