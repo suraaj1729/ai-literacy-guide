@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixed Income 3 · Credit Analysis — The One Guide</title>
+<meta name="description" content="Credit analysis from real 10-K filings: default, loss given default and expected loss, ratings and the capital structure; leverage, coverage and cash-flow ratios for AT&amp;T and Charter; liquidity under stress with Delta in 2020; bankruptcy, priority and recovery with Hertz; and checking AI-extracted financial data with tests.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="54" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Fixed Income · Chapter 3 · The One Guide Library</span>
+      <h1>Credit <span class="accent">Analysis</span></h1>
+      <p class="lede">A bond investor's best outcome is to be paid back on time; the work is in judging how likely that is, and what is left if it does not happen. This chapter does that work on four real companies from their own 10-K filings: AT&amp;T and Charter, two heavily indebted but steady businesses; Delta, whose revenue fell by almost two-thirds in 2020; and Hertz, which went bankrupt the same year and paid its creditors in full.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>FI1, ER1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="62" y="64" width="96" height="22" rx="4" fill="rgba(var(--phase-rgb),.9)"/><rect x="62" y="94" width="96" height="22" rx="4" fill="rgba(var(--phase-rgb),.6)"/><rect x="62" y="124" width="96" height="22" rx="4" fill="rgba(var(--phase-rgb),.35)"/><rect x="62" y="154" width="96" height="10" rx="3" fill="rgba(var(--phase-rgb),.18)"/></svg>
+      <span class="num">FI3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Define probability of default, loss given default and expected loss, read the rating scales, and explain priority, security and structural subordination</li>
+      <li>Compute leverage, coverage and cash-flow ratios from a 10-K, adjust them for leases, and explain why two companies with similar ratios can deserve different ratings</li>
+      <li>Build a liquidity runway under stress and explain how Delta financed its way through 2020</li>
+      <li>Distribute value in a bankruptcy by absolute priority, find the fulcrum security, and explain how Hertz's creditors were paid in full</li>
+      <li>Extract financial data reliably from SEC filings and test the extraction, including two errors that silently corrupt credit ratios</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The company figures are <b>real</b>: they come from the XBRL data in AT&amp;T's, Charter's, Delta's and Hertz's 10-K filings, each value pinned to the accession number of the 10-K it was taken from. The ratios are computed from them by the Python shown in the chapter; companies' own "adjusted" figures differ. The stress scenario, the bankruptcy waterfall and the problems use <b>illustrative</b> numbers, labelled as such. Ratings mentioned are those publicly reported and can change. Nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The third part of your <b>fixed-income toolkit</b>: an extraction module that pulls credit data from SEC filings with every number traced to its filing, tests that catch bad extractions, and a <b>two-page credit memo</b> on a real issuer of your choice, with ratios, a liquidity stress and a recovery analysis. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="credit-question">
+  <div class="section-head">
+    <span class="section-num">FI3.1</span>
+    <div><h2>The Credit Question</h2><p>What can go wrong for a lender, how much it costs, and who gets paid first.</p></div>
+  </div>
+
+  <p class="lead-p">A shareholder gains without limit when a company does well. A bondholder does not: the best it can get is its interest and its money back. What it can lose is most of the investment. That asymmetry shapes credit analysis. An equity analyst asks how good things could get; a credit analyst asks how bad they could get, whether the company would still pay, and what would be left if it did not.</p>
+
+  <div class="defn"><span class="defn-term">Default</span><p>A failure to pay interest or principal when due, a bankruptcy filing, or a distressed exchange in which creditors accept less than they were promised. Rating agencies and credit default swaps (FI4) each define default precisely; the definitions are close but not identical.</p></div>
+  <div class="defn"><span class="defn-term">PD, LGD and EAD</span><p>The <b>probability of default</b> over a horizon, usually a year; the <b>loss given default</b>, the fraction of the claim lost if default happens, equal to one minus the <b>recovery rate</b>; and the <b>exposure at default</b>, the amount owed at that time.</p></div>
+
+  <div class="eq"><span class="eq-label">Expected loss</span>
+    $$\text{EL} = \text{PD} \times \text{LGD} \times \text{EAD}$$
+    <dl class="eq-legend"><dt>PD</dt><dd>probability of default over the horizon</dd><dt>LGD</dt><dd>loss given default, \(1 - R\) for recovery rate \(R\)</dd><dt>EAD</dt><dd>exposure at default</dd></dl>
+    <p class="eq-plain">The average loss a lender should expect. A bond's spread must at least cover it; FI4 shows that spreads usually cover much more.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Expected loss on a $10 million position</div><div class="w-body">
+    <p>A bond fund holds $10m of a company's senior unsecured bonds. The analyst puts the one-year default probability at 2% and expects 40% recovery if default happens.</p>
+    <ol class="w-steps">
+      <li><b>Loss given default.</b> \(1 - 0.40 = 60\%\).</li>
+      <li><b>Expected loss.</b> \(0.02 \times 0.60 \times 10{,}000{,}000 = \$120{,}000\), or 1.2% of the position a year.</li>
+    </ol>
+    <div class="answer">If the bond yields 1.2% more than a Treasury it is only breaking even on average, with no reward for bearing the risk. The number is also only as good as its inputs: PD and LGD move together in a downturn, when more companies fail and the assets of the failed ones are worth less.</div>
+  </div></div>
+
+  <h3 id="ratings">Ratings</h3>
+  <p>Rating agencies grade issuers and individual bonds on a letter scale. The line that matters most is the one between <b>investment grade</b> and <b>high yield</b> (also called speculative grade or junk): many institutions may hold only investment-grade bonds, so crossing the line changes who can own a bond.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>S&amp;P, Fitch</th><th>Moody's</th><th>Grade</th></tr></thead>
+    <tbody>
+      <tr><td>AAA</td><td>Aaa</td><td>Investment</td></tr>
+      <tr><td>AA+, AA, AA−</td><td>Aa1, Aa2, Aa3</td><td>Investment</td></tr>
+      <tr><td>A+, A, A−</td><td>A1, A2, A3</td><td>Investment</td></tr>
+      <tr><td>BBB+, BBB, BBB−</td><td>Baa1, Baa2, Baa3</td><td>Investment</td></tr>
+      <tr><td>BB+, BB, BB−</td><td>Ba1, Ba2, Ba3</td><td>High yield</td></tr>
+      <tr><td>B+, B, B−</td><td>B1, B2, B3</td><td>High yield</td></tr>
+      <tr><td>CCC+ and below</td><td>Caa1 and below</td><td>High yield</td></tr>
+    </tbody>
+  </table></div>
+  <p>A rating is an opinion about relative default risk over a long horizon, not a probability, and agencies' published studies show default rates rising steeply as ratings fall below investment grade. Ratings change slowly, by design, so markets usually move first: a bond's spread often widens months before a downgrade. A <b>fallen angel</b> is a bond downgraded from investment grade to high yield; a <b>rising star</b> moves the other way.</p>
+
+  <h3 id="structure">Priority, security and structural subordination</h3>
+  <p>Not every creditor of a company is equal. When there is not enough to go round, claims are paid in order of <b>priority</b>:</p>
+  <ul>
+    <li><b>Secured</b> debt has a claim on specific assets (aircraft, cars, a loyalty programme, the shares of subsidiaries). Up to the value of that collateral, it is paid first.</li>
+    <li><b>Senior unsecured</b> debt shares, with other general creditors, whatever is not pledged.</li>
+    <li><b>Subordinated</b> debt has agreed to be paid only after the senior debt.</li>
+    <li><b>Equity</b> receives what is left, which in a bankruptcy is usually nothing.</li>
+  </ul>
+  <p>Where debt is issued in a group of companies matters as much as its rank. Creditors of an operating subsidiary have the first claim on that subsidiary's assets; creditors of a holding company are paid only from what the subsidiary has left over for its owner. That is <b>structural subordination</b>. Charter is the standard example: its secured notes are issued by an operating subsidiary, Charter Operating, and its unsecured notes by a holding company above it, CCO Holdings. The secured notes have carried investment-grade ratings, the holding-company notes high-yield ratings: same group, same cash flows, different place in the queue.</p>
+
+  <details class="deep"><summary>Covenants: the rules written into the debt</summary><div class="deep-body">
+    <p>Debt agreements restrict what the borrower may do. <b>Maintenance covenants</b>, common in bank loans, must be met every quarter: for example, net debt no more than 4.5 times EBITDA. Breaking one is a default unless the lenders waive it, which gives them an early seat at the table. <b>Incurrence covenants</b>, typical of high-yield bonds, are tested only when the company does something: it may not borrow more, pay dividends or sell assets unless a ratio is met at that moment. Investment-grade bonds usually have few covenants beyond a limit on secured debt. Reading the covenants tells you how much a company can change before its creditors can act, and loosely written covenants are how value has been moved away from creditors in many recent restructurings.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI3.1</span>
+    <ol>
+      <li>A loan of $50m has a one-year PD of 4% and an expected recovery of 70% because it is secured. What is the expected loss, and how would it change if the loan were unsecured with 35% recovery?</li>
+      <li>Why does an equity analyst care more about the upside than a credit analyst does?</li>
+      <li>A holding company owns 100% of an operating company. The operating company owes $600m to its own lenders and has assets worth $800m; the holding company owes $400m. If the group fails, what can the holding company's creditors recover?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(0.04 \times 0.30 \times 50{,}000{,}000 = \$600{,}000\). Unsecured: \(0.04 \times 0.65 \times 50{,}000{,}000 = \$1{,}300{,}000\), more than twice as much for the same default probability.</p>
+      <p><b>2.</b> A shareholder keeps every gain; a lender's best case is being repaid. Upside matters to a lender only as a cushion against the downside.</p>
+      <p><b>3.</b> The operating company's lenders take $600m of the $800m; $200m is left for the owner, the holding company. Its creditors recover \(200/400 = 50\%\), although the group as a whole had $800m of assets against $1,000m of debt.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The credit question">
+    <div class="q" data-answer="2">
+      <div class="q-text">A one-year PD of 1%, a recovery rate of 40% and an exposure of $5m give an expected loss of…</div>
+      <div class="q-opts"><button class="q-opt">$20,000</button><button class="q-opt">$50,000</button><button class="q-opt">$30,000</button><button class="q-opt">$300,000</button></div>
+      <div class="q-explain"><b>\(0.01 \times 0.60 \times 5{,}000{,}000\)</b>. LGD is one minus recovery.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The lowest investment-grade rating on S&amp;P's scale is…</div>
+      <div class="q-opts"><button class="q-opt">BBB−</button><button class="q-opt">BB+</button><button class="q-opt">A−</button><button class="q-opt">Baa3</button></div>
+      <div class="q-explain"><b>BBB−</b>; Baa3 is Moody's equivalent.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Structural subordination means that holding-company creditors…</div>
+      <div class="q-opts"><button class="q-opt">Have agreed to rank below senior debt</button><button class="q-opt">Hold collateral at the subsidiary</button><button class="q-opt">Are paid before subsidiary creditors</button><button class="q-opt">Are paid only from what is left after the subsidiaries' creditors</button></div>
+      <div class="q-explain"><b>Where the debt sits</b> in the group, not what the contract says about rank.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A maintenance covenant is tested…</div>
+      <div class="q-opts"><button class="q-opt">Only when the company borrows more</button><button class="q-opt">At regular intervals, usually every quarter</button><button class="q-opt">Only at maturity</button><button class="q-opt">Only by rating agencies</button></div>
+      <div class="q-explain"><b>Every period.</b> Incurrence covenants are tested only when the company acts.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="ratios">
+  <div class="section-head">
+    <span class="section-num">FI3.2</span>
+    <div><h2>Reading Credit from the Statements</h2><p>Leverage, coverage and cash flow, computed from four real 10-Ks.</p></div>
+  </div>
+
+  <p class="lead-p">Credit analysis starts from three questions about the accounts. How much debt is there compared with the cash the business generates? How easily does that cash cover the interest? And how much cash is left after the business has paid for what it needs to keep running? Each question has a standard ratio, and each ratio has traps.</p>
+
+  <div class="defn"><span class="defn-term">EBITDA</span><p>Earnings before interest, taxes, depreciation and amortization: here, operating income plus depreciation and amortization from the cash-flow statement. It approximates the cash a business earns before paying for investment, interest and tax. Companies publish "adjusted EBITDA" that adds back further items, such as stock compensation and restructuring costs; always know whose definition you are using.</p></div>
+
+  <div class="eq"><span class="eq-label">The core credit ratios</span>
+    $$\begin{aligned} \text{Leverage} &amp;= \frac{\text{Debt}}{\text{EBITDA}} \\ \text{Net leverage} &amp;= \frac{\text{Debt} - \text{Cash}}{\text{EBITDA}} \\ \text{Coverage} &amp;= \frac{\text{EBITDA}}{\text{Interest}} \\ \text{FCF/Debt} &amp;= \frac{\text{CFO} - \text{Capex}}{\text{Debt}} \\ \text{RCF/Debt} &amp;= \frac{\text{CFO} - \text{Dividends}}{\text{Debt}} \end{aligned}$$
+    <dl class="eq-legend"><dt>Debt</dt><dd>borrowings including finance leases, current and long-term</dd><dt>CFO</dt><dd>cash from operations</dd><dt>FCF</dt><dd>free cash flow, after capital spending</dd><dt>RCF</dt><dd>retained cash flow, after dividends</dd></dl>
+    <p class="eq-plain">Leverage says how many years of EBITDA the debt represents; coverage how many times EBITDA covers interest; the cash-flow ratios what share of the debt could be repaid from one year's cash.</p>
+  </div>
+
+  <div class="eq"><span class="eq-label">Lease-adjusted leverage</span>
+    $$\begin{aligned} &amp;\text{Lease-adjusted leverage} \\ &amp;\quad = \frac{\text{Debt} + \text{Lease liabilities}}{\text{EBITDA} + \text{Lease cost}} \end{aligned}$$
+    <dl class="eq-legend"><dt>Lease liabilities</dt><dd>operating lease liabilities on the balance sheet</dd><dt>Lease cost</dt><dd>operating lease expense, added back so that EBITDA is measured before rent, like the debt</dd></dl>
+    <p class="eq-plain">A company that leases its aircraft or stores has debt-like obligations that ordinary leverage ignores. Adding both the liability and the rent puts lessees and owners on the same footing.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">AT&amp;T in 2025, from its 10-K</div><div class="w-body">
+    <p>From the 10-K for fiscal 2025 (accession 0000732717-26-000120), in $m: operating income 24,162; depreciation and amortization 20,886; debt 136,100; cash 18,234; interest expense 6,804; cash from operations 40,284; capital spending 20,842; dividends 8,180; operating lease liabilities 22,524; operating lease cost 5,927.</p>
+    <ol class="w-steps">
+      <li><b>EBITDA.</b> \(24{,}162 + 20{,}886 = 45{,}048\), a 35.9% margin on revenue of 125,648.</li>
+      <li><b>Leverage.</b> \(136{,}100 / 45{,}048 = 3.02\times\); net of cash \((136{,}100 - 18{,}234)/45{,}048 = 2.62\times\).</li>
+      <li><b>Lease-adjusted.</b> \((136{,}100 + 22{,}524)/(45{,}048 + 5{,}927) = 3.11\times\).</li>
+      <li><b>Coverage.</b> \(45{,}048 / 6{,}804 = 6.62\times\).</li>
+      <li><b>Cash flow.</b> FCF \(40{,}284 - 20{,}842 = 19{,}442\), 14.3% of debt; RCF \(40{,}284 - 8{,}180 = 32{,}104\), 23.6% of debt.</li>
+    </ol>
+    <div class="answer">A large, steady business with about three turns of leverage and interest covered more than six times. AT&amp;T's senior unsecured debt is rated in the BBB category. The leverage AT&amp;T itself reports uses its adjusted EBITDA and its own definition of net debt, so it differs from these figures; the difference is definitions, not arithmetic.</div>
+  </div></div>
+
+  <p>The same ratios for both telecom and cable companies, 2019 and 2025:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Company</th><th>Leverage</th><th>Net</th><th>Coverage</th><th>FCF / debt</th></tr></thead>
+    <tbody>
+      <tr><td>AT&amp;T 2019</td><td>2.90×</td><td>2.69×</td><td>6.67×</td><td>17.9%</td></tr>
+      <tr><td>AT&amp;T 2025</td><td>3.02×</td><td>2.62×</td><td>6.62×</td><td>14.3%</td></tr>
+      <tr><td>Charter 2019</td><td>4.81×</td><td>4.60×</td><td>4.33×</td><td>5.8%</td></tr>
+      <tr><td>Charter 2025</td><td>4.38×</td><td>4.36×</td><td>4.29×</td><td>4.7%</td></tr>
+    </tbody>
+  </table></div>
+  <p>The ratios hide two different stories. AT&amp;T's debt fell from $163.1bn to $136.1bn between 2019 and 2025, after it unwound the Time Warner acquisition by spinning off WarnerMedia in 2022 and cut its dividend: dividend payments fell from $14,888m in 2019 to $8,180m in 2025. Its leverage barely moved because EBITDA fell too, from $56,172m to $45,048m, as the media business left. Charter's debt rose, from $79.1bn to $94.8bn, while its leverage fell, because EBITDA grew from $16,437m to $21,619m. Charter runs a deliberate policy: it has long targeted net leverage of 4.0 to 4.5 times its adjusted EBITDA, pays no dividend, and borrows as EBITDA grows to fund share buybacks ($6,873m in 2019, $5,132m in 2025). Creditors accept this because cable subscriptions produce steady cash; the same leverage at an airline would be alarming.</p>
+
+  <p>Here is the extraction module that pulls these numbers from the 10-K data, each pinned to its filing, and the module that computes the ratios. Its output includes the stress and recovery examples of FI3.3 and FI3.4.</p>
+  <pre data-lang="python" data-title="credit_data.py: credit inputs pinned to each 10-K">&quot;&quot;&quot;Credit inputs from SEC XBRL company facts, each pinned to one 10-K by its accession number.
+Run: python credit_data.py &lt;folder with the saved companyfacts JSON files&gt;
+For each company-year we take the facts reported in that 10-K for the fiscal year it covers:
+duration facts spanning about one year and ending on the year end, and balance-sheet facts at the year end.&quot;&quot;&quot;
+import json, os, sys
+from datetime import date
+
+PLAN = {  # company: (file, {fiscal year: accession of the 10-K for that year})
+    &quot;AT&amp;T&quot;:    (&quot;at_t.json&quot;, {2019: &quot;0001562762-20-000064&quot;, 2025: &quot;0000732717-26-000120&quot;}),
+    &quot;Charter&quot;: (&quot;charter_communications.json&quot;, {2019: &quot;0001091667-20-000024&quot;, 2025: &quot;0001091667-26-000017&quot;}),
+    &quot;Delta&quot;:   (&quot;delta.json&quot;, {2019: &quot;0000027904-20-000004&quot;, 2020: &quot;0000027904-21-000003&quot;, 2025: &quot;0000027904-26-000013&quot;}),
+    &quot;Hertz&quot;:   (&quot;hertz.json&quot;, {2019: &quot;0001657853-20-000007&quot;, 2020: &quot;0001657853-21-000006&quot;}),
+}
+# Each field: options tried in order; an option is a list of concepts that are added together.
+# A leading &quot;-&quot; flips the sign. Fields in OPTIONAL default to 0 when no option is reported.
+FIELDS = {
+    &quot;revenue&quot;:   [[&quot;Revenues&quot;], [&quot;RevenueFromContractWithCustomerExcludingAssessedTax&quot;]],
+    &quot;op_income&quot;: [[&quot;OperatingIncomeLoss&quot;]],
+    &quot;pretax&quot;:    [[&quot;IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest&quot;],
+                  [&quot;IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments&quot;]],
+    &quot;da&quot;:        [[&quot;DepreciationDepletionAndAmortization&quot;], [&quot;DepreciationAmortizationAndAccretionNet&quot;], [&quot;DepreciationNonproduction&quot;]],
+    &quot;interest&quot;:  [[&quot;-InterestIncomeExpenseNet&quot;], [&quot;-InterestIncomeExpenseNonoperatingNet&quot;], [&quot;InterestExpense&quot;], [&quot;InterestExpenseNonoperating&quot;]],
+    &quot;debt&quot;:      [[&quot;DebtAndCapitalLeaseObligations&quot;], [&quot;LongTermDebtAndCapitalLeaseObligations&quot;, &quot;LongTermDebtAndCapitalLeaseObligationsCurrent&quot;],
+                  [&quot;LongTermDebtAndCapitalLeaseObligations&quot;, &quot;DebtCurrent&quot;], [&quot;LongTermDebt&quot;]],
+    &quot;lstc&quot;:      [[&quot;LiabilitiesSubjectToCompromise&quot;]],
+    &quot;cash&quot;:      [[&quot;CashAndCashEquivalentsAtCarryingValue&quot;]],
+    &quot;st_inv&quot;:    [[&quot;ShortTermInvestments&quot;]],
+    &quot;cfo&quot;:       [[&quot;NetCashProvidedByUsedInOperatingActivities&quot;]],
+    &quot;capex&quot;:     [[&quot;PaymentsToAcquirePropertyPlantAndEquipment&quot;], [&quot;PaymentsToAcquireProductiveAssets&quot;]],
+    &quot;invest&quot;:    [[&quot;NetCashProvidedByUsedInInvestingActivities&quot;]],
+    &quot;lease&quot;:     [[&quot;OperatingLeaseLiability&quot;]],
+    &quot;lease_cost&quot;: [[&quot;OperatingLeaseCost&quot;]],
+    &quot;dividends&quot;: [[&quot;PaymentsOfDividendsCommonStock&quot;], [&quot;PaymentsOfDividends&quot;]],
+    &quot;buybacks&quot;:  [[&quot;PaymentsForRepurchaseOfCommonStock&quot;]],
+    &quot;equity&quot;:    [[&quot;StockholdersEquity&quot;], [&quot;StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest&quot;]],
+    &quot;assets&quot;:    [[&quot;Assets&quot;]],
+}
+OPTIONAL = {&quot;lstc&quot;, &quot;st_inv&quot;, &quot;capex&quot;, &quot;invest&quot;, &quot;lease_cost&quot;, &quot;dividends&quot;, &quot;buybacks&quot;}
+MAY_BE_MISSING = {&quot;op_income&quot;}   # Hertz reports no operating income line; EBITDA is then built from pre-tax income
+
+def facts_in_filing(cf, accn, year_end):
+    &quot;&quot;&quot;{concept: value in $m} for one filing and its fiscal year.&quot;&quot;&quot;
+    end, out = date.fromisoformat(year_end), {}
+    for concept, d in cf[&quot;facts&quot;].get(&quot;us-gaap&quot;, {}).items():
+        for r in d[&quot;units&quot;].get(&quot;USD&quot;, []):
+            if r[&quot;accn&quot;] != accn or r[&quot;end&quot;] != year_end: continue
+            if &quot;start&quot; in r and not 350 &lt;= (end - date.fromisoformat(r[&quot;start&quot;])).days &lt;= 380: continue
+            out[concept] = r[&quot;val&quot;] / 1e6
+    return out
+
+def pick(facts, options):
+    for opt in options:
+        names = [c.lstrip(&quot;-&quot;) for c in opt]
+        if all(n in facts for n in names):
+            return sum(-facts[c[1:]] if c.startswith(&quot;-&quot;) else facts[c] for c in opt), &quot;+&quot;.join(opt)
+    return None, None
+
+def extract(folder):
+    rows = []
+    for co, (fname, years) in PLAN.items():
+        cf = json.load(open(os.path.join(folder, fname), encoding=&quot;utf-8&quot;))
+        for fy, accn in years.items():
+            facts = facts_in_filing(cf, accn, f&quot;{fy}-12-31&quot;)
+            rec = dict(company=co, fy=fy, accn=accn, entity=cf[&quot;entityName&quot;], source={})
+            for field, options in FIELDS.items():
+                v, src = pick(facts, options)
+                if v is None and field in OPTIONAL: v, src = 0.0, &quot;not reported&quot;
+                rec[field], rec[&quot;source&quot;][field] = v, src
+            rows.append(rec)
+    return rows
+
+if __name__ == &quot;__main__&quot;:
+    rows = extract(sys.argv[1])
+    json.dump(rows, open(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;credit.json&quot;, &quot;w&quot;), indent=1)
+    print(&quot;company  FY    accession              revenue   debt   cash  interest    cfo  source of debt&quot;)
+    for r in rows:
+        print(f&quot;{r[&#x27;company&#x27;]:8s} {r[&#x27;fy&#x27;]}  {r[&#x27;accn&#x27;]}  {r[&#x27;revenue&#x27;]:&gt;8,.0f} {r[&#x27;debt&#x27;]:&gt;7,.0f} {r[&#x27;cash&#x27;]:&gt;6,.0f} {r[&#x27;interest&#x27;]:&gt;8,.0f} {r[&#x27;cfo&#x27;]:&gt;7,.0f}  {r[&#x27;source&#x27;][&#x27;debt&#x27;]}&quot;)
+    missing = [(r[&quot;company&quot;], r[&quot;fy&quot;], f) for r in rows for f in FIELDS if r[f] is None and f not in MAY_BE_MISSING]
+    print(&quot;missing fields:&quot;, missing or &quot;none&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python credit_data.py &lt;folder of company-facts files&gt;">company  FY    accession              revenue   debt   cash  interest    cfo  source of debt
+AT&amp;T     2019  0001562762-20-000064   181,193 163,143 12,130    8,422  48,668  LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent
+AT&amp;T     2025  0000732717-26-000120   125,648 136,100 18,234    6,804  40,284  LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent
+Charter  2019  0001091667-20-000024    45,764  79,078  3,483    3,797  11,748  LongTermDebt
+Charter  2025  0001091667-26-000017    54,774  94,756    477    5,042  16,077  LongTermDebt
+Delta    2019  0000027904-20-000004    47,007  11,160  2,882      301   8,425  LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent
+Delta    2020  0000027904-21-000003    17,095  29,157  8,307      929  -3,793  LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent
+Delta    2025  0000027904-26-000013    63,364  14,112  4,310      679   8,342  LongTermDebtAndCapitalLeaseObligations+LongTermDebtAndCapitalLeaseObligationsCurrent
+Hertz    2019  0001657853-20-000007     9,779  17,089    865      805   2,900  DebtAndCapitalLeaseObligations
+Hertz    2020  0001657853-21-000006     5,258   6,267  1,096      608     953  DebtAndCapitalLeaseObligations
+missing fields: none</pre>
+  <pre data-lang="python" data-title="credit.py: ratios, a liquidity runway and a recovery waterfall">&quot;&quot;&quot;Credit ratios from the pinned 10-K data, a liquidity runway, and a recovery waterfall. Amounts in $m.&quot;&quot;&quot;
+import json, sys
+
+def ratios(r):
+    &quot;&quot;&quot;Standard credit ratios. EBITDA = operating income + D&amp;A; when no operating income is reported
+    (Hertz) it is built as pre-tax income + net interest + D&amp;A. Leverage is not meaningful when EBITDA &lt;= 0.&quot;&quot;&quot;
+    if r[&quot;op_income&quot;] is not None:
+        ebitda = r[&quot;op_income&quot;] + r[&quot;da&quot;]
+    else:
+        ebitda = r[&quot;pretax&quot;] + r[&quot;interest&quot;] + r[&quot;da&quot;]
+    capex = r[&quot;capex&quot;] if r[&quot;source&quot;][&quot;capex&quot;] != &quot;not reported&quot; else -r[&quot;invest&quot;]   # Hertz: fleet bought and sold sits in investing
+    fcf = r[&quot;cfo&quot;] - capex
+    liquid = r[&quot;cash&quot;] + r[&quot;st_inv&quot;]
+    pos = ebitda &gt; 0
+    return dict(
+        ebitda=ebitda, ebitda_margin=ebitda / r[&quot;revenue&quot;],
+        leverage=r[&quot;debt&quot;] / ebitda if pos else None,
+        net_leverage=(r[&quot;debt&quot;] - liquid) / ebitda if pos else None,
+        lease_adj=(r[&quot;debt&quot;] + r[&quot;lease&quot;]) / (ebitda + r[&quot;lease_cost&quot;]) if ebitda + r[&quot;lease_cost&quot;] &gt; 0 else None,
+        coverage=ebitda / r[&quot;interest&quot;] if pos else None,
+        fcf=fcf, fcf_debt=fcf / r[&quot;debt&quot;], rcf_debt=(r[&quot;cfo&quot;] - r[&quot;dividends&quot;]) / r[&quot;debt&quot;],
+        liquidity=liquid, debt_with_lstc=r[&quot;debt&quot;] + r[&quot;lstc&quot;])
+
+def runway(liquidity, monthly_cash_flow, new_funding=None, months=36):
+    &quot;&quot;&quot;Month-by-month liquidity: liquidity + cumulative cash flow + new funding (dict month -&gt; $m).
+    Returns the path and the first month liquidity goes below zero (None if it never does).&quot;&quot;&quot;
+    path, L, out = [], liquidity, None
+    for m in range(1, months + 1):
+        L += monthly_cash_flow[m - 1] if m &lt;= len(monthly_cash_flow) else monthly_cash_flow[-1]
+        L += (new_funding or {}).get(m, 0.0)
+        path.append(L)
+        if L &lt; 0 and out is None: out = m
+    return path, out
+
+def scenario(base_rev, base_cost, variable_share, drop, deep_months, recovery_months, capex, interest, months=24):
+    &quot;&quot;&quot;Monthly cash flow ($m) when revenue falls by `drop` for `deep_months`, then recovers in a straight line
+    over `recovery_months`. Costs are partly fixed: a `variable_share` of them moves with revenue.&quot;&quot;&quot;
+    out = []
+    for m in range(1, months + 1):
+        if m &lt;= deep_months: f = 1.0
+        elif m &lt; deep_months + recovery_months: f = 1.0 - (m - deep_months) / recovery_months
+        else: f = 0.0
+        rev = base_rev * (1 - drop * f)
+        cost = base_cost * (1 - variable_share) + base_cost * variable_share * rev / base_rev
+        out.append(rev - cost - capex - interest)
+    return out
+
+def waterfall(value, classes):
+    &quot;&quot;&quot;Absolute priority: classes = [(name, claim)] from most senior to most junior.
+    Each class is paid in full before the next receives anything. Returns [(name, claim, paid, recovery)].&quot;&quot;&quot;
+    out, left = [], value
+    for name, claim in classes:
+        paid = min(claim, max(left, 0.0))
+        left -= paid
+        out.append((name, claim, paid, paid / claim if claim else 1.0))
+    return out
+
+def expected_loss(pd, lgd, exposure):
+    return pd * lgd * exposure
+
+if __name__ == &quot;__main__&quot;:
+    rows = json.load(open(sys.argv[1] if len(sys.argv) &gt; 1 else &quot;../run/credit.json&quot;))
+    f = lambda v, w: &quot;n.m.&quot;.rjust(w + 1) if v is None else format(v, f&quot;{w}.2f&quot;) + &quot;x&quot;
+    print(&quot;company  FY    EBITDA  margin  debt/EBITDA  net  lease-adj  EBITDA/int  FCF/debt  RCF/debt  liquidity&quot;)
+    for r in rows:
+        x = ratios(r)
+        print(f&quot;{r[&#x27;company&#x27;]:8s} {r[&#x27;fy&#x27;]}  {x[&#x27;ebitda&#x27;]:&gt;7,.0f}  {x[&#x27;ebitda_margin&#x27;]:6.1%}  {f(x[&#x27;leverage&#x27;], 10)} {f(x[&#x27;net_leverage&#x27;], 5)} {f(x[&#x27;lease_adj&#x27;], 8)}&quot;
+              f&quot;  {f(x[&#x27;coverage&#x27;], 8)}  {x[&#x27;fcf_debt&#x27;]:7.1%}  {x[&#x27;rcf_debt&#x27;]:7.1%}  {x[&#x27;liquidity&#x27;]:&gt;8,.0f}&quot;)
+    h = [r for r in rows if r[&quot;company&quot;] == &quot;Hertz&quot;]
+    for r in h:
+        print(f&quot;Hertz {r[&#x27;fy&#x27;]}: debt {r[&#x27;debt&#x27;]:,.0f}, liabilities subject to compromise {r[&#x27;lstc&#x27;]:,.0f}, together {ratios(r)[&#x27;debt_with_lstc&#x27;]:,.0f};&quot;
+              f&quot; cash from operations {r[&#x27;cfo&#x27;]:,.0f}, net investing (mostly fleet) {r[&#x27;invest&#x27;]:,.0f}&quot;)
+    d19, d20 = [r for r in rows if r[&quot;company&quot;] == &quot;Delta&quot; and r[&quot;fy&quot;] in (2019, 2020)]
+    print(f&quot;Delta 2019 -&gt; 2020: revenue {d19[&#x27;revenue&#x27;]:,.0f} -&gt; {d20[&#x27;revenue&#x27;]:,.0f} ({d20[&#x27;revenue&#x27;]/d19[&#x27;revenue&#x27;]-1:.1%}); debt {d19[&#x27;debt&#x27;]:,.0f} -&gt; {d20[&#x27;debt&#x27;]:,.0f};&quot;
+          f&quot; cash and short-term investments {d19[&#x27;cash&#x27;]+d19[&#x27;st_inv&#x27;]:,.0f} -&gt; {d20[&#x27;cash&#x27;]+d20[&#x27;st_inv&#x27;]:,.0f}; equity {d19[&#x27;equity&#x27;]:,.0f} -&gt; {d20[&#x27;equity&#x27;]:,.0f}&quot;)
+    # An illustrative stress on the scale of Delta&#x27;s 2019 accounts (monthly $m): revenue, costs before D&amp;A, capex, interest
+    rev, cost, capex, intr = d19[&quot;revenue&quot;] / 12, (d19[&quot;revenue&quot;] - ratios(d19)[&quot;ebitda&quot;]) / 12, d19[&quot;capex&quot;] / 12, d19[&quot;interest&quot;] / 12
+    start = d19[&quot;cash&quot;] + 3109.0           # cash plus the undrawn revolving credit reported at 31 December 2019
+    flows = scenario(rev, cost, 0.5, 0.85, 3, 18, capex, intr)
+    path, out = runway(start, flows, months=24)
+    print(f&quot;stress on Delta&#x27;s 2019 scale: monthly revenue {rev:,.0f}, costs before D&amp;A {cost:,.0f}, capex {capex:,.0f}, interest {intr:,.0f};&quot;
+          f&quot; starting liquidity {start:,.0f}&quot;)
+    print(f&quot;  revenue -85% for 3 months, half of costs variable, 18-month recovery: first month {flows[0]:,.0f};&quot;
+          f&quot; liquidity runs out in month {out}; lowest point {min(path):,.0f}&quot;)
+    path2, out2 = runway(start, flows, {2: 10000.0}, months=24)
+    print(f&quot;  with 10,000 of new funding in month 2: runs out in month {out2}; lowest point {min(path2):,.0f}&quot;)
+    print(&quot;waterfall, value 600 against claims 300 secured / 400 senior unsecured / 200 subordinated:&quot;)
+    for name, claim, paid, rec in waterfall(600, [(&quot;secured&quot;, 300), (&quot;senior unsecured&quot;, 400), (&quot;subordinated&quot;, 200)]):
+        print(f&quot;  {name:17s} claim {claim:5,.0f}  paid {paid:5,.0f}  recovery {rec:6.1%}&quot;)
+    print(f&quot;expected loss: PD 2%, LGD 60%, exposure 10m -&gt; {expected_loss(0.02, 0.6, 10e6):,.0f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">company  FY    EBITDA  margin  debt/EBITDA  net  lease-adj  EBITDA/int  FCF/debt  RCF/debt  liquidity
+AT&amp;T     2019   56,172   31.0%        2.90x  2.69x     3.05x      6.67x    17.9%    20.7%    12,130
+AT&amp;T     2025   45,048   35.9%        3.02x  2.62x     3.11x      6.62x    14.3%    23.6%    18,234
+Charter  2019   16,437   35.9%        4.81x  4.60x     4.76x      4.33x     5.8%    14.9%     3,483
+Charter  2025   21,619   39.5%        4.38x  4.36x     4.34x      4.29x     4.7%    17.0%       477
+Delta    2019    9,199   19.6%        1.21x  0.90x     1.69x     30.56x    31.3%    66.7%     2,882
+Delta    2020  -10,157  -59.4%         n.m.   n.m.      n.m.       n.m.   -19.5%   -13.9%    14,096
+Delta    2025    8,265   13.0%        1.71x  1.19x     2.19x     12.17x    27.2%    56.0%     4,310
+Hertz    2019    1,021   10.4%       16.74x 15.89x    11.17x      1.27x    -8.9%    17.0%       865
+Hertz    2020   -1,219  -23.2%         n.m.   n.m.      n.m.       n.m.    88.5%    15.2%     1,096
+Hertz 2019: debt 17,089, liabilities subject to compromise 0, together 17,089; cash from operations 2,900, net investing (mostly fleet) -4,425
+Hertz 2020: debt 6,267, liabilities subject to compromise 4,965, together 11,232; cash from operations 953, net investing (mostly fleet) 4,591
+Delta 2019 -&gt; 2020: revenue 47,007 -&gt; 17,095 (-63.6%); debt 11,160 -&gt; 29,157; cash and short-term investments 2,882 -&gt; 14,096; equity 15,358 -&gt; 1,534
+stress on Delta&#x27;s 2019 scale: monthly revenue 3,917, costs before D&amp;A 3,151, capex 411, interest 25; starting liquidity 5,991
+  revenue -85% for 3 months, half of costs variable, 18-month recovery: first month -1,660; liquidity runs out in month 4; lowest point -10,626
+  with 10,000 of new funding in month 2: runs out in month 15; lowest point -626
+waterfall, value 600 against claims 300 secured / 400 senior unsecured / 200 subordinated:
+  secured           claim   300  paid   300  recovery 100.0%
+  senior unsecured  claim   400  paid   300  recovery  75.0%
+  subordinated      claim   200  paid     0  recovery   0.0%
+expected loss: PD 2%, LGD 60%, exposure 10m -&gt; 120,000</pre>
+
+  <details class="deep"><summary>What rating agencies do with these ratios</summary><div class="deep-body">
+    <p>Agencies publish methodologies in which a company's business risk (industry, competitive position, size, diversification) and financial risk (ratios like those above, adjusted their own way) combine into an anchor rating, which is then moved for factors such as financial policy, liquidity and group structure. They adjust debt for leases, pension deficits and sometimes for hybrid securities, and they look at several years, including forecasts, not one. The same leverage can map to a BBB rating for a utility and a B rating for a cyclical manufacturer. Use ratios to compare like with like and to see change over time, not as a rating formula.</p>
+  </div></details>
+
+  <div class="demo"><div class="demo-head"><span>📊</span><h4>Credit Ratio Dashboard</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-ratios"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise FI3.2</span>
+    <ol>
+      <li>In the Credit Ratio Dashboard, compare Delta 2019 with Delta 2025 on lease-adjusted leverage. Why does the lease adjustment matter more for Delta than for Charter?</li>
+      <li>Hertz 2019 shows leverage of 16.7×. Using the dashboard's note, explain why this number overstates how close Hertz was to default at the end of 2019, and what it does not tell you.</li>
+      <li>A company has EBITDA of $500m, debt of $2,000m and cash of $300m. It pays $150m of interest. Compute leverage, net leverage and coverage.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Delta 2019: 1.21× before leases, 1.69× after; 2025: 1.71× and 2.19×. Delta leases aircraft and airport space: its lease liabilities ($6,095m at the end of 2019) were more than half its debt. Charter's ($1,193m) were tiny next to $79bn of debt.</p>
+      <p><b>2.</b> Most of Hertz's debt financed its fleet through asset-backed securities, repaid as cars are sold, and its EBITDA here is after the depreciation of those cars. A rental-car company should be analysed by separating fleet debt, secured on the cars, from corporate debt. The ratio does not tell you how fast the fleet's value could fall, which is what actually broke Hertz in 2020.</p>
+      <p><b>3.</b> Leverage \(2{,}000/500 = 4.0\times\); net \((2{,}000 - 300)/500 = 3.4\times\); coverage \(500/150 = 3.33\times\).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Credit ratios">
+    <div class="q" data-answer="1">
+      <div class="q-text">Lease-adjusted leverage adds operating lease cost to EBITDA because…</div>
+      <div class="q-opts"><button class="q-opt">Leases are tax-deductible</button><button class="q-opt">The lease liability is added to debt, so EBITDA must be measured before the rent too</button><button class="q-opt">Agencies require it for all companies</button><button class="q-opt">It always lowers leverage</button></div>
+      <div class="q-explain"><b>Consistency.</b> Numerator and denominator must treat leases the same way.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Charter's debt rose from 2019 to 2025 while its leverage fell, because…</div>
+      <div class="q-opts"><button class="q-opt">It repaid debt</button><button class="q-opt">Its cash increased sharply</button><button class="q-opt">Interest rates fell</button><button class="q-opt">EBITDA grew faster than debt</button></div>
+      <div class="q-explain"><b>$16.4bn to $21.6bn</b> of EBITDA against $79.1bn to $94.8bn of debt.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Retained cash flow differs from free cash flow by subtracting…</div>
+      <div class="q-opts"><button class="q-opt">Dividends instead of capital spending</button><button class="q-opt">Interest instead of tax</button><button class="q-opt">Buybacks and dividends</button><button class="q-opt">Nothing; they are the same</button></div>
+      <div class="q-explain"><b>RCF = CFO − dividends</b>, a measure of cash kept in the business before investment.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">When EBITDA is negative, debt/EBITDA…</div>
+      <div class="q-opts"><button class="q-opt">Shows very low leverage</button><button class="q-opt">Should be read as zero</button><button class="q-opt">Is not meaningful; look at liquidity instead</button><button class="q-opt">Equals net leverage</button></div>
+      <div class="q-explain"><b>Not meaningful.</b> Delta 2020: a negative ratio would look safe.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="liquidity">
+  <div class="section-head">
+    <span class="section-num">FI3.3</span>
+    <div><h2>Liquidity Under Stress</h2><p>Companies rarely default because their leverage is high; they default because they run out of cash. Delta in 2020.</p></div>
+  </div>
+
+  <p class="lead-p">Leverage measures how much debt a business can carry over years. Liquidity decides whether it survives the next few months. A company with modest leverage can fail if its revenue stops and its debts fall due before it can raise money; a highly levered company can carry on for years if nothing has to be repaid soon. In a crisis, the credit analyst's question becomes: how many months of cash does this company have, and who will lend it more?</p>
+
+  <div class="defn"><span class="defn-term">Liquidity</span><p>Cash and short-term investments plus <b>undrawn committed credit lines</b> (a revolving credit facility, or revolver), which a company can draw on demand as long as it meets the facility's conditions. Many companies draw their revolvers in full at the first sign of trouble, as many did in March 2020.</p></div>
+  <div class="defn"><span class="defn-term">Runway</span><p>The number of months before liquidity runs out, given a projection of monthly cash flow after interest, capital spending and debt repayments. Unlike a ratio, it has a date attached.</p></div>
+
+  <div class="eq"><span class="eq-label">Liquidity month by month</span>
+    $$L_m = L_0 + \sum_{k=1}^{m} \text{CF}_k + \sum_{k \le m} \text{New funding}_k$$
+    <dl class="eq-legend"><dt>\(L_0\)</dt><dd>starting liquidity: cash plus undrawn committed lines</dd><dt>\(\text{CF}_k\)</dt><dd>cash flow in month \(k\): revenue minus cash costs, capital spending, interest and scheduled repayments</dd></dl>
+    <p class="eq-plain">The runway ends in the first month \(L_m\) falls below zero. The crucial input is how much of the cost base falls when revenue falls: the share of costs that are <b>variable</b>.</p>
+  </div>
+
+  <h3 id="delta-2020">Delta in 2020</h3>
+  <p>At the end of 2019 Delta was one of the strongest airlines in the world: from its 10-K, revenue of $47,007m, EBITDA of $9,199m, debt of $11,160m, leverage of 1.21× and interest covered more than 30 times. It held only $2,882m of cash, because a company with steady cash flows and good access to markets does not need much. In March 2020 air travel almost stopped. S&amp;P and Moody's cut Delta's ratings below investment grade that spring, making it a fallen angel.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Delta, $m</th><th>2019</th><th>2020</th></tr></thead>
+    <tbody>
+      <tr><td>Revenue</td><td>47,007</td><td>17,095</td></tr>
+      <tr><td>EBITDA</td><td>9,199</td><td>−10,157</td></tr>
+      <tr><td>Cash from operations</td><td>8,425</td><td>−3,793</td></tr>
+      <tr><td>Capital spending</td><td>4,936</td><td>1,899</td></tr>
+      <tr><td>Debt</td><td>11,160</td><td>29,157</td></tr>
+      <tr><td>Cash and short-term investments</td><td>2,882</td><td>14,096</td></tr>
+      <tr><td>Shareholders' equity</td><td>15,358</td><td>1,534</td></tr>
+    </tbody>
+  </table></div>
+  <p>Revenue fell 63.6%. Delta survived by doing three things at once. It <b>cut spending</b>: capital spending fell by more than 60%, and it parked aircraft, retired older fleets and offered staff voluntary leave and early retirement. It <b>received government support</b> through the Payroll Support Program of the CARES Act, partly as grants and partly as loans. And above all it <b>borrowed</b>: its 2020 cash-flow statement shows $22,790m raised from long-term debt against $8,559m repaid. The largest single deal, in September 2020, was $9bn of bonds and loans secured on the SkyMiles loyalty programme, whose cash flows from selling miles to credit-card partners continued while flights did not. Delta ended 2020 with more cash than it started with, nearly three times the debt, and almost no equity.</p>
+  <p>The lesson for a credit analyst is not that Delta's 2019 ratios were wrong. They described a business in normal conditions. What they could not show was what would happen if revenue fell by two-thirds, and that is the question liquidity analysis answers. It also shows why <b>unencumbered assets</b>, those not already pledged, matter: Delta could borrow because it had aircraft, slots and a loyalty programme it could still offer as collateral.</p>
+
+  <div class="worked"><div class="w-head">A stress test on Delta's 2019 scale (illustrative)</div><div class="w-body">
+    <p>Take Delta's 2019 accounts per month: revenue \(47{,}007/12 = 3{,}917\), cash costs before depreciation \((47{,}007 - 9{,}199)/12 = 3{,}151\), capital spending 411 and interest 25. Starting liquidity is the cash of 2,882 plus the undrawn credit line of 3,109 reported in the 10-K: 5,991. Suppose revenue falls 85% for three months and then recovers in a straight line over 18 months, and half the costs fall with revenue.</p>
+    <ol class="w-steps">
+      <li><b>Month 1 revenue.</b> \(3{,}917 \times 0.15 = 588\).</li>
+      <li><b>Month 1 costs.</b> Fixed half \(3{,}151 \times 0.5 = 1{,}575\), variable half \(1{,}575 \times 0.15 = 236\); total 1,812.</li>
+      <li><b>Month 1 cash flow.</b> \(588 - 1{,}812 - 411 - 25 = -1{,}660\).</li>
+      <li><b>Runway.</b> Burning about $1.7bn a month, the 5,991 lasts three months; liquidity goes negative in month 4 and, without new money, would bottom out at −10,626.</li>
+      <li><b>With funding.</b> $10bn of new money in month 2 extends the runway to month 15; about $10.6bn is needed to stay above zero for the whole two years, with no cushion at all.</li>
+    </ol>
+    <div class="answer">On these assumptions the company would need roughly $11bn of new money within weeks, against $11bn of total debt beforehand. The model is crude (no working capital, no refunds of advance ticket sales, no debt maturities), and every input is a judgement; its value is in showing which judgements matter, which the lab below lets you test.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>⏳</span><h4>Liquidity Runway</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-runway"></div></div>
+
+  <details class="deep"><summary>Advance ticket sales: a liability that becomes a cash outflow</summary><div class="deep-body">
+    <p>Airlines are paid before they fly. Tickets sold but not yet flown sit on the balance sheet as a liability, the air traffic liability, and in normal times new sales replace the flights flown, so the balance is a steady source of funding. When sales stop, that funding unwinds: the airline must fly the passengers already paid for or refund them, with no new cash coming in. A stress test that models only revenue and costs misses this outflow. The same logic applies to any business funded by customer prepayments, such as subscriptions, tour operators or event venues. Working capital that helps in good times can drain cash in bad ones.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI3.3</span>
+    <ol>
+      <li>In the Liquidity Runway, keep the default shock and cut capital spending by 60%. When does liquidity run out now, and how much funding is needed?</li>
+      <li>Return capex to normal and change the share of variable costs to 75%, then 25%. Why does this one input matter so much?</li>
+      <li>With the default shock, what is the smallest new funding arriving in month 2 that keeps liquidity above zero for 24 months? What happens if the same amount arrives in month 6?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Month 1 cash flow improves from −1,660 to −1,414; liquidity runs out in month 5 instead of month 4, and the funding needed falls from 10,626 to 6,588.</p>
+      <p><b>2.</b> At 75% variable, month 1 burns −991, liquidity lasts until month 7 and 3,185 is needed; at 25%, the burn is −2,330, it runs out in month 3, and 18,214 is needed. The variable share decides how much of the revenue loss passes through to cash. Airlines' fixed costs (aircraft ownership, much of the workforce, maintenance) are high in the short run, which is why cutting them fast mattered so much.</p>
+      <p><b>3.</b> The lab's "funding needed" shows $10,626m, so on the slider, which moves in steps of $0.5bn, $11bn is the smallest that works: with $10.5bn liquidity runs out in month 16 with a low of −126; with $11bn the low point is +374. Arriving in month 6, $11bn is too late: liquidity is already negative from month 4 (the lab shows it running out in month 4, with a low point of −1,980). Timing matters as much as size; Delta raised money from March onwards, long before it needed it.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Liquidity">
+    <div class="q" data-answer="1">
+      <div class="q-text">Liquidity, as credit analysts use the word, usually means…</div>
+      <div class="q-opts"><button class="q-opt">Cash only</button><button class="q-opt">Cash and short-term investments plus undrawn committed credit lines</button><button class="q-opt">Current assets minus current liabilities</button><button class="q-opt">How easily the company's bonds trade</button></div>
+      <div class="q-explain"><b>Cash plus what can be drawn on demand.</b> Working capital is a different, accounting measure.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In the stress test, raising the share of variable costs…</div>
+      <div class="q-opts"><button class="q-opt">Shortens the runway</button><button class="q-opt">Has no effect on cash</button><button class="q-opt">Only changes the recovery</button><button class="q-opt">Lengthens the runway, because more costs fall when revenue falls</button></div>
+      <div class="q-explain"><b>More flexible costs, smaller burn.</b> From month 7 at 75% to month 3 at 25%.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Delta could borrow $9bn secured on SkyMiles in 2020 because…</div>
+      <div class="q-opts"><button class="q-opt">The loyalty programme still generated cash from selling miles and was not yet pledged</button><button class="q-opt">Its 2019 leverage was low</button><button class="q-opt">The government guaranteed the bonds</button><button class="q-opt">It was rated AAA</button></div>
+      <div class="q-explain"><b>Unencumbered, cash-generating collateral</b> is what lets a company borrow in a crisis.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why can debt/EBITDA not measure Delta's 2020 risk?</div>
+      <div class="q-opts"><button class="q-opt">Delta repaid its debt</button><button class="q-opt">Delta did not report EBITDA</button><button class="q-opt">EBITDA was negative, so the ratio is meaningless; the risk was running out of cash</button><button class="q-opt">The ratio only applies to banks</button></div>
+      <div class="q-explain"><b>Negative EBITDA.</b> Liquidity and runway take over when earnings vanish.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="default">
+  <div class="section-head">
+    <span class="section-num">FI3.4</span>
+    <div><h2>Default, Bankruptcy and Recovery</h2><p>What happens when the cash does run out, and who ends up owning the company. Hertz from 2020 to 2021.</p></div>
+  </div>
+
+  <p class="lead-p">When a company cannot pay, it can negotiate with its creditors out of court, or file for bankruptcy. In the United States a large company usually files under <b>Chapter 11</b>, which lets it keep operating while it proposes a plan to restructure its debts. The court stops creditors from seizing assets (the <b>automatic stay</b>), the company can borrow new money that ranks ahead of existing debt, and in the end each class of creditors either votes for the plan or is shown to be treated fairly. What each class receives is its <b>recovery</b>.</p>
+
+  <div class="defn"><span class="defn-term">Absolute priority</span><p>The rule that a class of claims must be paid in full before any more junior class receives anything, and that shareholders get nothing unless all creditors are paid in full. Plans can depart from it with the agreement of the classes affected, and in practice junior classes sometimes receive a little to win their votes.</p></div>
+  <div class="defn"><span class="defn-term">DIP financing</span><p>Debtor-in-possession financing: new loans to a company in Chapter 11, approved by the court, which rank ahead of almost all existing claims. They pay for the business to keep running during the case.</p></div>
+  <div class="defn"><span class="defn-term">Fulcrum security</span><p>The most senior class that is not paid in full. Classes above it are paid out; classes below it get nothing. The fulcrum class usually receives the equity of the reorganised company, so its holders become the new owners. Distressed investors buy the class they expect to be the fulcrum.</p></div>
+
+  <div class="eq"><span class="eq-label">Recovery under absolute priority</span>
+    $$R_j = \frac{\min\!\Big(C_j,\ \max\big(V - \sum_{i&lt;j} C_i,\ 0\big)\Big)}{C_j}$$
+    <dl class="eq-legend"><dt>\(V\)</dt><dd>value available for distribution: the value of the reorganised business, or the proceeds of selling it</dd><dt>\(C_j\)</dt><dd>claims of class \(j\), ranked from most senior (\(j = 1\)) down</dd><dt>\(R_j\)</dt><dd>recovery of class \(j\), between 0 and 1</dd></dl>
+    <p class="eq-plain">Each class takes what is left after the classes above it, up to its own claim. Recovery comes in steps: a junior class gets nothing until value passes the total of all claims above it.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A waterfall (illustrative)</div><div class="w-body">
+    <p>A company emerges from bankruptcy with an enterprise value of $600m. Claims are $300m secured, $400m senior unsecured and $200m subordinated.</p>
+    <ol class="w-steps">
+      <li><b>Secured.</b> Paid \(\min(300, 600) = 300\): 100%. Left: 300.</li>
+      <li><b>Senior unsecured.</b> Paid \(\min(400, 300) = 300\): 75%. Left: 0.</li>
+      <li><b>Subordinated.</b> Nothing: 0%. Shareholders: nothing.</li>
+    </ol>
+    <div class="answer">The senior unsecured notes are the fulcrum. In a reorganisation they would usually receive most of the new company's shares instead of cash, so their 75% depends on what those shares turn out to be worth. A one-third error in the value moves their recovery between about 25% and 100%: valuation is the whole argument in a bankruptcy.</div>
+  </div></div>
+
+  <p>Rating agencies' long-run studies find average recoveries on defaulted senior unsecured bonds of around 40%, with wide variation by industry, by cycle and by how much secured debt sits ahead. That is why 40% is the conventional recovery assumption for pricing credit default swaps (FI4). Loans, usually secured and senior, recover more on average; subordinated bonds less.</p>
+
+  <div class="demo"><div class="demo-head"><span>🪜</span><h4>Recovery Waterfall</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-water"></div></div>
+
+  <h3 id="hertz">Hertz: a bankruptcy in which everyone was paid</h3>
+  <p>Hertz filed for Chapter 11 on 22 May 2020. Its 2019 10-K shows why the pandemic hit it so hard. A rental-car company owns a fleet of hundreds of thousands of cars, financed mostly by <b>asset-backed securities</b> secured on the cars, through special-purpose subsidiaries. The cars lose value every month and are sold when they leave the fleet; the debt is repaid as they are sold. Of the $17,089m of debt at the end of 2019, most was fleet debt of this kind, and $8,732m was due within two years, normally refinanced as the fleet turned over. Leverage on our EBITDA was 16.7× and free cash flow, counting fleet purchases, was −$1,525m: normal for the business model, and fragile.</p>
+  <p>When travel stopped, Hertz had cars nobody rented and fleet debt whose terms required payments as the cars' values fell. As used-car prices dropped in the spring, so did the collateral, and Hertz could not make the payments. Its 2020 10-K shows what happened during the bankruptcy:</p>
+  <ul>
+    <li><b>The fleet was shrunk.</b> Net investing cash flow was <b>+$4,591m</b> in 2020: Hertz sold far more cars than it bought, and used the proceeds to repay fleet debt. Debt as tagged fell from $17,089m to $6,267m.</li>
+    <li><b>Unsecured claims were frozen.</b> $4,965m of liabilities, mostly the unsecured notes, were reclassified as <b>liabilities subject to compromise</b>: claims stayed by the bankruptcy and to be settled by the plan. A ratio that uses only "debt" misses them; the dashboard in FI3.2 has a switch to add them back.</li>
+    <li><b>Shareholders traded the stock anyway.</b> In June 2020 Hertz sought to sell up to $1bn of new shares to investors who were buying the bankrupt company's stock; after the SEC raised concerns, it abandoned the sale.</li>
+  </ul>
+  <p>Then the market turned. Used-car prices rose sharply in late 2020 and 2021, raising the value of the fleet and of the business. Investors competed to sponsor Hertz's exit from bankruptcy, and the winning plan, backed by investment firms Knighthead and Certares, repaid the creditors in full and left value for the old shareholders. Hertz emerged on 30 June 2021. It is a rare case: the fulcrum turned out to be the equity. The lesson is not that bankruptcy is safe for shareholders, but that recovery depends on asset values at the time of emergence, which can move a long way while a case runs. (Disputes over whether the noteholders were also owed further premiums and interest continued in the courts for years afterwards.)</p>
+
+  <details class="deep"><summary>Out-of-court restructurings and "liability management"</summary><div class="deep-body">
+    <p>Bankruptcy is slow and expensive, so many distressed companies first try to restructure out of court: extending maturities, exchanging bonds for new ones with less principal but more security, or buying bonds back below par. Rating agencies treat many of these <b>distressed exchanges</b> as defaults. In recent years, companies with loosely written covenants have used <b>liability management</b> transactions in which some lenders provide new money ranking ahead of the rest, or assets are moved to subsidiaries outside the reach of existing creditors. The lenders left behind can see their recoveries fall sharply without any bankruptcy at all. This is why credit analysts read the documents, not just the accounts: the covenants decide what the company is allowed to do to you.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI3.4</span>
+    <ol>
+      <li>In the Recovery Waterfall, with the default claims (300, 400, 200), find each class's recovery at values of $100m, $700m and $900m, and name the fulcrum in each case.</li>
+      <li>Explain why a distressed investor who expects the value to be $650m would prefer the senior unsecured notes at 60 cents on the dollar to the secured debt at 98.</li>
+      <li>From the FI3.2 dashboard, Hertz's 2020 FCF/debt is 88.5%. Why is this a sign of distress rather than strength?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> $100m: secured 33.3%, others 0; fulcrum secured. $700m: secured and senior unsecured 100%, subordinated 0; fulcrum subordinated. $900m: all paid in full, 100% each; there is no fulcrum among the creditors and nothing left for shareholders, who would be the fulcrum at any higher value.</p>
+      <p><b>2.</b> At $650m the senior unsecured class receives \(650 - 300 = 350\) of its 400: 87.5%, against a price of 60, a gain of about 46%. The secured debt is paid in full, 100 against 98, about 2%. The notes carry the risk if the value is lower, but the reward if the value is right.</p>
+      <p><b>3.</b> Free cash flow here is operating cash flow plus net investing, and investing was +$4,591m because Hertz was selling its fleet to repay debt. It was shrinking the business, not generating surplus cash: a ratio can look strong for exactly the wrong reason.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Default and recovery">
+    <div class="q" data-answer="2">
+      <div class="q-text">Value of $500m, claims of $200m secured and $400m unsecured. The unsecured recovery is…</div>
+      <div class="q-opts"><button class="q-opt">83.3%</button><button class="q-opt">100%</button><button class="q-opt">75%</button><button class="q-opt">50%</button></div>
+      <div class="q-explain"><b>\((500 - 200)/400\)</b>. The secured class is paid first.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The fulcrum security is…</div>
+      <div class="q-opts"><button class="q-opt">The most senior class not paid in full</button><button class="q-opt">The most junior class</button><button class="q-opt">The DIP loan</button><button class="q-opt">Always the equity</button></div>
+      <div class="q-explain"><b>The class where value runs out</b>, which usually receives the new equity.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Liabilities subject to compromise are…</div>
+      <div class="q-opts"><button class="q-opt">New loans made during bankruptcy</button><button class="q-opt">Secured fleet debt</button><button class="q-opt">Debt already repaid</button><button class="q-opt">Pre-bankruptcy claims stayed by the case and to be settled under the plan</button></div>
+      <div class="q-explain"><b>Frozen claims</b>, shown separately from debt on the balance sheet during Chapter 11.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Hertz's shareholders kept value in 2021 mainly because…</div>
+      <div class="q-opts"><button class="q-opt">Creditors agreed to give up their claims</button><button class="q-opt">Used-car prices rose during the case, so the business was worth more than all the claims</button><button class="q-opt">The court ignored absolute priority</button><button class="q-opt">The SEC required it</button></div>
+      <div class="q-explain"><b>Value rose above total claims</b>, so absolute priority itself left something for the equity.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="memo">
+  <div class="section-head">
+    <span class="section-num">FI3.5</span>
+    <div><h2>The Credit Memo, and Checking It with AI</h2><p>How an analyst writes up a credit, and how to make sure the numbers underneath it are the right ones.</p></div>
+  </div>
+
+  <p class="lead-p">A credit memo is the analyst's argument, written so that a portfolio manager or credit committee can decide in a few minutes. It is short, it starts with the conclusion, and it says what would change the view. Every number in it should be traceable to a filing, because a memo built on one wrong number is worse than no memo.</p>
+
+  <h3 id="memo-shape">The shape of a credit memo</h3>
+  <ol>
+    <li><b>Summary.</b> Two or three sentences: the issuer, the view (stable, improving, deteriorating), and the main reason.</li>
+    <li><b>Business.</b> What the company sells, how steady its cash flow is, and what could interrupt it.</li>
+    <li><b>Financial profile.</b> Leverage, coverage and cash flow over several years, with your definitions stated, compared with peers.</li>
+    <li><b>Financial policy.</b> What management has said about leverage targets, dividends and buybacks, and whether it has done what it said.</li>
+    <li><b>Liquidity.</b> Cash, committed lines, maturities over the next two or three years, and a stress case: how long the company lasts if revenue falls.</li>
+    <li><b>Structure and recovery.</b> Where the bonds sit: secured or unsecured, operating company or holding company, covenants, and a rough recovery if things go wrong.</li>
+    <li><b>Risks and triggers.</b> The two or three things that would change the view, stated so that someone can check them each quarter.</li>
+  </ol>
+
+  <div class="worked"><div class="w-head">The financial core of a memo: Charter in 2025</div><div class="w-body">
+    <p>From the 10-K for 2025 (accession 0001091667-26-000017), in $m: EBITDA 21,619 (operating income 12,908 plus D&amp;A 8,711), debt 94,756, cash 477, interest 5,042, cash from operations 16,077, capital spending 11,659, buybacks 5,132, no dividend.</p>
+    <ol class="w-steps">
+      <li><b>Leverage.</b> 4.38×, 4.36× net: inside the 4.0 to 4.5 times target, measured on our EBITDA rather than the company's adjusted figure.</li>
+      <li><b>Coverage.</b> 4.29×: comfortable for a business whose revenue barely moves in a recession.</li>
+      <li><b>Free cash flow.</b> \(16{,}077 - 11{,}659 = 4{,}418\), 4.7% of debt, lower than in 2019 because capital spending rose from 7,195 to 11,659 for network expansion and upgrades.</li>
+      <li><b>Use of cash.</b> Buybacks of 5,132 exceeded free cash flow: they were funded in part by borrowing, as the policy intends while EBITDA grows.</li>
+    </ol>
+    <div class="answer">A memo would say: leverage is high but stable, inside a published target and supported by steady subscription revenue; the risk to bondholders is less a sudden default than a slow one, in which subscriber losses to wireless and fibre competitors reduce EBITDA while the leverage target keeps debt high. Triggers to watch: EBITDA growth turning negative, net leverage above 4.5×, and capital spending that does not fall as planned. This is an analysis of credit risk, not a view on whether any security is cheap or dear.</div>
+  </div></div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>An AI assistant can draft a memo in seconds, and it will read fluently whether its numbers are right or not. The danger is upstream: the extraction of numbers from filings. While this chapter was prepared, an assistant wrote the first extraction script. It used the <code>frame</code> label in the SEC's XBRL data, which looks like exactly the right tool: <code>CY2019</code> marks a fact for calendar 2019, <code>CY2019Q4I</code> a balance at the end of 2019.</p>
+  <pre data-lang="python" data-title="credit_data_frames.py: the first extraction, by frame label">&quot;&quot;&quot;The first extraction script: keep 10-K annual facts that carry a calendar &#x27;frame&#x27; label.
+Same interface and field rules as credit_data.py; only the way facts are selected differs.&quot;&quot;&quot;
+import json, os
+from credit_data import PLAN, FIELDS, OPTIONAL, pick
+
+def facts_by_frame(cf, fy):
+    out = {}
+    for concept, d in cf[&quot;facts&quot;].get(&quot;us-gaap&quot;, {}).items():
+        for r in d[&quot;units&quot;].get(&quot;USD&quot;, []):
+            if r.get(&quot;form&quot;) == &quot;10-K&quot; and r.get(&quot;fp&quot;) == &quot;FY&quot; and r.get(&quot;frame&quot;) in (f&quot;CY{fy}&quot;, f&quot;CY{fy}Q4I&quot;):
+                out[concept] = r[&quot;val&quot;] / 1e6
+    return out
+
+def extract(folder):
+    rows = []
+    for co, (fname, years) in PLAN.items():
+        cf = json.load(open(os.path.join(folder, fname), encoding=&quot;utf-8&quot;))
+        for fy, accn in years.items():
+            facts = facts_by_frame(cf, fy)
+            rec = dict(company=co, fy=fy, accn=accn, entity=cf[&quot;entityName&quot;], source={})
+            for field, options in FIELDS.items():
+                v, src = pick(facts, options)
+                if v is None and field in OPTIONAL: v, src = 0.0, &quot;not reported&quot;
+                rec[field], rec[&quot;source&quot;][field] = v, src
+            rows.append(rec)
+    return rows</pre>
+  <p>It ran without errors and produced plausible numbers. But the SEC attaches each frame label to only <b>one</b> copy of a fact, the most recently filed one, and companies report the same year again in later filings, sometimes restated. Compared with the final script, which pins every fact to the accession number of the 10-K for that year, the frame version had:</p>
+  <ul>
+    <li><b>Missing fields</b> in five of nine company-years, debt among them for AT&amp;T 2019, Charter 2025, Delta 2025 and Hertz 2019. For Hertz 2019, the frame-labelled copy of the debt was in a filing made in 2021, which is not a 10-K, so the script skipped it.</li>
+    <li><b>Different values without any warning</b>: AT&amp;T's 2019 cash came out at $9,702m instead of the $12,130m in its 2019 10-K, because the frame-labelled value came from a later filing that recast 2019; its 2025 debt was $134,718m instead of $136,100m, taken from a different concept. Hertz's 2020 lease cost was $527m instead of $669m.</li>
+  </ul>
+  <p>A second error came from the order of tags. The first version of the final script tried the gross <code>InterestExpense</code> tag before the net interest lines:</p>
+  <pre data-lang="python" data-title="credit_data_v1.py: the first tag order for interest">&quot;&quot;&quot;The first version of credit_data.py: identical except that it tried the gross InterestExpense tag first.&quot;&quot;&quot;
+import credit_data as C
+C.FIELDS[&quot;interest&quot;] = [[&quot;InterestExpense&quot;], [&quot;InterestExpenseNonoperating&quot;], [&quot;-InterestIncomeExpenseNonoperatingNet&quot;], [&quot;-InterestIncomeExpenseNet&quot;]]
+extract = C.extract</pre>
+  <p>For most companies that is harmless. For Hertz in 2020 it picked up a partial tag of $70m against the $608m of net interest the income statement reports. Hertz's coverage ratio would have looked better than it was, in the year it was bankrupt. The test file below checks the data before it checks the functions:</p>
+  <pre data-lang="python" data-title="test_credit.py: checks on the data, then properties of the functions">&quot;&quot;&quot;Checks on the extracted 10-K data and properties of the credit functions.
+Run: python test_credit.py &lt;folder of companyfacts files&gt; [extraction module, default credit_data]&quot;&quot;&quot;
+import importlib, random, sys
+from credit import ratios, runway, waterfall
+X = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;credit_data&quot;)
+rows = X.extract(sys.argv[1])
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+REQUIRED = [&quot;revenue&quot;, &quot;pretax&quot;, &quot;da&quot;, &quot;interest&quot;, &quot;debt&quot;, &quot;cash&quot;, &quot;cfo&quot;, &quot;lease&quot;, &quot;equity&quot;, &quot;assets&quot;]
+for r in rows:
+    # 1. Data: every planned company-year has every required field, from its own 10-K
+    check(&quot;every company-year has every required field&quot;, all(r[f] is not None for f in REQUIRED))
+    if any(r[f] is None for f in REQUIRED): continue
+    # 2. Data: the balance sheet holds together
+    check(&quot;debt and cash are each below total assets&quot;, r[&quot;debt&quot;] &lt; r[&quot;assets&quot;] and r[&quot;cash&quot;] &lt; r[&quot;assets&quot;])
+    # 3. Data: interest is a plausible rate on the debt (catches a partial interest tag)
+    check(&quot;implied interest rate on debt between 1% and 15%&quot;, 0.01 &lt;= r[&quot;interest&quot;] / (r[&quot;debt&quot;] + r[&quot;lstc&quot;]) &lt;= 0.15)
+    # 4. Data: EBITDA built two ways agrees when both are available (pre-tax route includes other items, so loosely)
+    if r[&quot;op_income&quot;] is not None:
+        check(&quot;EBITDA from operating income within 25% of revenue of the pre-tax route&quot;,
+              abs((r[&quot;op_income&quot;] + r[&quot;da&quot;]) - (r[&quot;pretax&quot;] + r[&quot;interest&quot;] + r[&quot;da&quot;])) &lt;= 0.25 * r[&quot;revenue&quot;])
+
+rng = random.Random(54)
+for _ in range(3000):
+    # 5. Ratios do not depend on units
+    r = dict(op_income=rng.uniform(1, 50), pretax=0, da=rng.uniform(0, 20), interest=rng.uniform(0.1, 5), debt=rng.uniform(1, 200),
+             lstc=0.0, cash=rng.uniform(0, 20), st_inv=0.0, cfo=rng.uniform(-5, 40), capex=rng.uniform(0, 20), invest=0, lease=rng.uniform(0, 20),
+             lease_cost=rng.uniform(0, 5), dividends=rng.uniform(0, 10), revenue=rng.uniform(60, 300), source={&quot;capex&quot;: &quot;x&quot;})
+    k = rng.choice([1e-3, 1e3, 1e6]); s = {a: (b * k if isinstance(b, float) else b) for a, b in r.items()}
+    a, b = ratios(r), ratios(s)
+    check(&quot;ratios are the same in $m and in $&quot;, all(abs(a[q] - b[q]) &lt;= 1e-9 * max(1, abs(a[q])) for q in (&quot;leverage&quot;, &quot;net_leverage&quot;, &quot;coverage&quot;, &quot;fcf_debt&quot;, &quot;lease_adj&quot;)))
+    check(&quot;net leverage &lt;= gross leverage when cash &gt;= 0&quot;, a[&quot;net_leverage&quot;] &lt;= a[&quot;leverage&quot;] + 1e-12)
+    # 6. Waterfall: value is conserved, priority is absolute, recoveries are in [0, 1]
+    claims = [(f&quot;c{i}&quot;, rng.uniform(0, 500)) for i in range(rng.randint(1, 5))]
+    v = rng.uniform(-100, 2000); w = waterfall(v, claims)
+    total = sum(c for _, c in claims)
+    check(&quot;waterfall pays out min(value, claims)&quot;, abs(sum(p for _, _, p, _ in w) - min(max(v, 0), total)) &lt; 1e-9)
+    check(&quot;no class is paid before seniors are paid in full&quot;,
+          all(w[i][2] == 0 or all(abs(w[j][2] - w[j][1]) &lt; 1e-9 for j in range(i)) for i in range(len(w))))
+    check(&quot;recoveries lie between 0 and 1&quot;, all(-1e-12 &lt;= rec &lt;= 1 + 1e-12 for *_, rec in w))
+    v2 = v + rng.uniform(0, 500); w2 = waterfall(v2, claims)
+    check(&quot;more value never lowers any recovery&quot;, all(w2[i][3] &gt;= w[i][3] - 1e-12 for i in range(len(w))))
+    # 7. Runway: a bigger burn never makes liquidity last longer
+    L, burn = rng.uniform(0, 100), rng.uniform(0, 10)
+    _, m1 = runway(L, [-burn]); _, m2 = runway(L, [-(burn + rng.uniform(0, 5))])
+    check(&quot;a bigger monthly burn never lengthens the runway&quot;, (m2 or 99) &lt;= (m1 or 99))
+
+print(f&quot;module {X.__name__}: {len(rows)} company-years from pinned 10-Ks, 3,000 random cases&quot;)
+for name, n in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if n == 0 else &#x27;FAIL&#x27;}  {name}&quot; + (f&quot;  ({n} failures)&quot; if n else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_credit.py &lt;folder&gt;">module credit_data: 9 company-years from pinned 10-Ks, 3,000 random cases
+  PASS  every company-year has every required field
+  PASS  debt and cash are each below total assets
+  PASS  implied interest rate on debt between 1% and 15%
+  PASS  EBITDA from operating income within 25% of revenue of the pre-tax route
+  PASS  ratios are the same in $m and in $
+  PASS  net leverage &lt;= gross leverage when cash &gt;= 0
+  PASS  waterfall pays out min(value, claims)
+  PASS  no class is paid before seniors are paid in full
+  PASS  recoveries lie between 0 and 1
+  PASS  more value never lowers any recovery
+  PASS  a bigger monthly burn never lengthens the runway</pre>
+  <pre data-lang="text" data-title="Output: python test_credit.py &lt;folder&gt; credit_data_frames">module credit_data_frames: 9 company-years from pinned 10-Ks, 3,000 random cases
+  FAIL  every company-year has every required field  (5 failures)
+  PASS  debt and cash are each below total assets
+  PASS  implied interest rate on debt between 1% and 15%
+  PASS  EBITDA from operating income within 25% of revenue of the pre-tax route
+  PASS  ratios are the same in $m and in $
+  PASS  net leverage &lt;= gross leverage when cash &gt;= 0
+  PASS  waterfall pays out min(value, claims)
+  PASS  no class is paid before seniors are paid in full
+  PASS  recoveries lie between 0 and 1
+  PASS  more value never lowers any recovery
+  PASS  a bigger monthly burn never lengthens the runway</pre>
+  <pre data-lang="text" data-title="Output: python test_credit.py &lt;folder&gt; credit_data_v1">module credit_data_v1: 9 company-years from pinned 10-Ks, 3,000 random cases
+  PASS  every company-year has every required field
+  PASS  debt and cash are each below total assets
+  FAIL  implied interest rate on debt between 1% and 15%  (1 failures)
+  PASS  EBITDA from operating income within 25% of revenue of the pre-tax route
+  PASS  ratios are the same in $m and in $
+  PASS  net leverage &lt;= gross leverage when cash &gt;= 0
+  PASS  waterfall pays out min(value, claims)
+  PASS  no class is paid before seniors are paid in full
+  PASS  recoveries lie between 0 and 1
+  PASS  more value never lowers any recovery
+  PASS  a bigger monthly burn never lengthens the runway</pre>
+  <p>Read the failures carefully, because they show the limits of testing data. The completeness check catches the frame version's missing fields, but none of the tests catches its silently different values: $9,702m of cash is as plausible as $12,130m. That error is prevented only by the design, pinning each fact to its filing, and by checking a few numbers by hand against the filing itself. The implied-interest-rate check catches the partial tag because 0.6% is not a believable rate on $11bn of claims. Plausibility checks catch large errors; only a comparison with the source catches small ones.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What catches it</th></tr></thead>
+    <tbody>
+      <tr><td>Fact missing</td><td>Completeness check on required fields</td></tr>
+      <tr><td>Value from a later, restated filing</td><td>Pinning to the filing; checks by hand</td></tr>
+      <tr><td>Partial tag (one component of a total)</td><td>Implied rates and margins in a plausible range</td></tr>
+      <tr><td>Wrong sign (expense tagged as negative income)</td><td>Signs of known items; EBITDA built two ways</td></tr>
+      <tr><td>Wrong period (quarter instead of year)</td><td>Duration of each fact about 365 days</td></tr>
+      <tr><td>Wrong units ($ instead of $m)</td><td>Ratios unchanged by units; values below total assets</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that puts an assistant to work on checks rather than on fluent prose:</p>
+  <pre data-lang="text" data-title="A prompt for checking extracted filing data">Below is a Python module that extracts credit inputs (revenue, operating
+income, D&amp;A, interest, debt, cash, cash flows, leases) from SEC XBRL
+company-facts files, and the list of 10-K filings it should use, each with
+its accession number.
+
+Do not change the module. Instead:
+
+1. For each field, say which XBRL concepts the module accepts, in what
+   order, and name any company-specific case where the first concept found
+   could be a partial or differently defined amount.
+2. List checks on the extracted data that need no knowledge of the code:
+   completeness, signs, the balance sheet, plausible implied rates and
+   margins, and the same period reported in two filings.
+3. Write tests for each check, and print every company-year and field that
+   fails, with the value and the concept it came from.
+4. Pick five values I should verify by hand against the text of the 10-K,
+   choosing those most likely to be wrong, and say why for each.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise FI3.5</span>
+    <ol>
+      <li>Why does a fact carry a frame label in one filing and not in another, and why does that make frame-based extraction unsafe for an analysis of a specific year?</li>
+      <li>Propose one more data check, not in the test file, that would catch the AT&amp;T 2019 cash discrepancy if you had both the 10-K and a later filing.</li>
+      <li>A memo says Charter's free cash flow "covers its buybacks". Using the worked example, is that true for 2025?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The SEC's frames give one value per concept per calendar period, chosen from the latest filing that reports it. Later filings recast earlier years for discontinued operations, reclassifications and corrections, and that recast value carries the label. To analyse what the company reported at the time, take facts from the filing for that year.</p>
+      <p><b>2.</b> For every field, compare the value in the year's own 10-K with the same period in the next year's 10-K and flag any difference above, say, 1%: a difference is either a restatement or an extraction error, and either way an analyst should know. (A balance-sheet identity check, assets equal to liabilities plus equity within rounding, is another useful one.)</p>
+      <p><b>3.</b> No. Free cash flow was 4,418 and buybacks 5,132; the difference came from borrowing, consistent with Charter's policy of keeping leverage within its target as EBITDA grows.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Memo and data checks">
+    <div class="q" data-answer="2">
+      <div class="q-text">A credit memo should begin with…</div>
+      <div class="q-opts"><button class="q-opt">The company's history</button><button class="q-opt">A full set of financial statements</button><button class="q-opt">The conclusion and the main reason for it</button><button class="q-opt">A list of all the bonds outstanding</button></div>
+      <div class="q-explain"><b>Conclusion first.</b> The reader decides from the first paragraph.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can frame-labelled XBRL facts give a different value from the original 10-K?</div>
+      <div class="q-opts"><button class="q-opt">The label goes to the most recently filed copy, which may be restated</button><button class="q-opt">Frames are in thousands, not dollars</button><button class="q-opt">Frames only cover quarters</button><button class="q-opt">They cannot; frames are always identical to the 10-K</button></div>
+      <div class="q-explain"><b>Latest filed.</b> Pin facts to the accession of the filing you mean.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which check caught the partial interest tag for Hertz in 2020?</div>
+      <div class="q-opts"><button class="q-opt">Every field is present</button><button class="q-opt">Ratios unchanged by units</button><button class="q-opt">Waterfall pays min(value, claims)</button><button class="q-opt">Implied interest rate on debt between 1% and 15%</button></div>
+      <div class="q-explain"><b>$70m on $11.2bn</b> of claims is 0.6%: not a believable rate.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">AT&amp;T 2019 cash extracted as $9,702m instead of $12,130m passes every plausibility check. What prevents it?</div>
+      <div class="q-opts"><button class="q-opt">A larger random test</button><button class="q-opt">Taking each fact from the 10-K for that year, and spot-checking against the filing</button><button class="q-opt">Rounding to $bn</button><button class="q-opt">Asking the assistant to double-check</button></div>
+      <div class="q-explain"><b>Design and comparison with the source.</b> Plausible errors need a source check.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">FI3.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A bank lends $25m to a company with a one-year probability of default of 3% and an expected loss given default of 55%. What is the expected loss in dollars and as a percentage of the loan?</li>
+      <li><span class="lvl e">warm-up</span>From Charter's 2025 10-K: operating income 12,908, D&amp;A 8,711, debt 94,756, cash 477, interest 5,042 ($m). Compute EBITDA, leverage, net leverage and coverage.</li>
+      <li><span class="lvl m">core</span>Charter aims for net leverage of 4.0 to 4.5 times. Suppose EBITDA grows 3% in 2026 and the company wants to end the year at the middle of the range. How much more net debt can it take on? What does that imply for funding its buybacks?</li>
+      <li><span class="lvl m">core</span>A company has liquidity of $6,000m and expects to burn $1,700m, $1,600m, $1,500m and $1,400m in the next four months. In which month does it run out, and by how much is it short?</li>
+      <li><span class="lvl h">challenge</span>A reorganised company is worth $900m. Claims: DIP loan $100m, secured $350m, senior unsecured $500m, subordinated $150m. Find each class's recovery and the fulcrum. If the senior unsecured notes trade at 70, what value of the company does the price imply, assuming they receive whatever the waterfall gives?</li>
+      <li><span class="lvl h">challenge</span>From Hertz's 2019 10-K: debt $17,089m, cash $865m, cash from operations $2,900m, net investing −$4,425m, maturities of $2,438m within a year and $6,294m in the second year, leverage 16.7× on our EBITDA. Write the liquidity paragraph of a memo dated March 2020, before the pandemic's effect was known. What would you flag, and what single assumption would decide the outcome?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(0.03 \times 0.55 \times 25{,}000{,}000 = \$412{,}500\), or 1.65% of the loan.</p>
+      <p><b>2.</b> EBITDA \(12{,}908 + 8{,}711 = 21{,}619\). Leverage \(94{,}756/21{,}619 = 4.38\times\); net \((94{,}756 - 477)/21{,}619 = 4.36\times\); coverage \(21{,}619/5{,}042 = 4.29\times\).</p>
+      <p><b>3.</b> EBITDA becomes \(21{,}619 \times 1.03 = 22{,}268\). At 4.25× the target net debt is 94,637; current net debt is 94,279, so the room is only about $358m. Almost all of next year's buybacks would have to come from free cash flow: at 4,418 in 2025, less than the 5,132 bought back. Growth in EBITDA, not borrowing capacity, sets the pace of buybacks once leverage is at target.</p>
+      <p><b>4.</b> After each month: 4,300, 2,700, 1,200, −200. It runs out in month 4, $200m short. It needs to raise money, or draw on more facilities, before the start of month 4, and in practice much earlier.</p>
+      <p><b>5.</b> DIP 100 (100%), secured 350 (100%), senior unsecured gets the remaining 450 of 500: 90%; subordinated 0. The senior unsecured notes are the fulcrum. A price of 70 implies the notes receive 350, so the value is \(100 + 350 + 350 = \$800\)m: the market is pricing a value $100m below the $900m estimate.</p>
+      <p><b>6.</b> Free cash flow after fleet investment was −$1,525m, so Hertz depended on new financing to buy cars; $8,732m was due within two years, mostly fleet debt normally refinanced as cars are sold; cash was only $865m. Flag: the business depends on continuous access to the asset-backed market, and on the resale value of the cars that secure it. The deciding assumption is used-car prices: if travel stops and used-car prices fall at the same time, fleet collateral falls and fleet debt must be paid down from cash the business no longer earns. That is what happened in the spring of 2020; the opposite, rising used-car prices, is what rescued the case in 2021.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">E. Altman, E. Hotchkiss and W. Wang, Corporate Financial Distress, Restructuring, and Bankruptcy</span><span class="rl-meta">Wiley, 4th edition, 2019</span><span class="rl-why">The standard text on default prediction, Chapter 11 and recovery, including the Z-score.</span></li>
+    <li><span class="rl-title">S. Moyer, Distressed Debt Analysis: Strategies for Speculative Investors</span><span class="rl-meta">J. Ross Publishing, 2005</span><span class="rl-why">How a distressed investor reads a capital structure, values a business in bankruptcy and finds the fulcrum.</span></li>
+    <li><span class="rl-title">M. Fridson and F. Alvarez, Financial Statement Analysis: A Practitioner's Guide</span><span class="rl-meta">Wiley, 5th edition, 2022</span><span class="rl-why">The credit analyst's reading of the accounts, with chapters on credit ratios and forecasting.</span></li>
+    <li><span class="rl-title">S&amp;P Global Ratings, Corporate Methodology, and Moody's, Rating Methodologies by industry</span><span class="rl-meta">spglobal.com/ratings; moodys.com (free registration)</span><span class="rl-why">How agencies combine business and financial risk, and how they adjust debt and EBITDA.</span></li>
+    <li><span class="rl-title">Moody's, Annual Default Study, and S&amp;P, Annual Global Corporate Default and Rating Transition Study</span><span class="rl-meta">Published each year</span><span class="rl-why">Default rates and recoveries by rating and seniority over decades.</span></li>
+    <li><span class="rl-title">Hertz Global Holdings, 10-K for 2019 and 2020; Delta Air Lines, 10-K for 2019 and 2020</span><span class="rl-meta">sec.gov EDGAR</span><span class="rl-why">The filings behind this chapter. Read the liquidity and risk-factor sections of the 2019 filings knowing what came next.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Default, ratios, liquidity, recovery and data.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Expected loss">EL = PD × LGD × EAD. 2% × 60% × $10m = $120,000.</div>
+    <div class="flash" data-front="Investment grade">BBB− / Baa3 and above. Below: high yield. Fallen angel: downgraded across the line.</div>
+    <div class="flash" data-front="Priority">Secured (up to collateral), senior unsecured, subordinated, equity.</div>
+    <div class="flash" data-front="Structural subordination">Holding-company creditors are paid only from what subsidiaries' creditors leave. Charter: CCO Holdings below Charter Operating.</div>
+    <div class="flash" data-front="Covenants">Maintenance: tested every quarter. Incurrence: tested only when the company acts.</div>
+    <div class="flash" data-front="Leverage and coverage">Debt/EBITDA, (debt − cash)/EBITDA, EBITDA/interest. AT&amp;T 2025: 3.02×, 2.62×, 6.62×.</div>
+    <div class="flash" data-front="Lease-adjusted leverage">(Debt + lease liabilities)/(EBITDA + lease cost). Matters for airlines and retailers.</div>
+    <div class="flash" data-front="FCF and RCF">FCF = CFO − capex; RCF = CFO − dividends; both over debt.</div>
+    <div class="flash" data-front="Liquidity and runway">Cash + undrawn committed lines; months until it runs out under stress.</div>
+    <div class="flash" data-front="Delta 2020">Revenue −63.6%; debt 11.2 → 29.2bn; liquidity 14.1bn; $9bn secured on SkyMiles.</div>
+    <div class="flash" data-front="Chapter 11">Company keeps operating; automatic stay; DIP financing ranks ahead; plan voted by classes.</div>
+    <div class="flash" data-front="Absolute priority and fulcrum">Each class paid in full before the next. Fulcrum: most senior class not paid in full; it gets the new equity.</div>
+    <div class="flash" data-front="Recovery convention">Senior unsecured bonds recover about 40% on average, with wide variation.</div>
+    <div class="flash" data-front="Hertz 2020–21">Filed 22 May 2020; fleet sold down; LSTC $4,965m; used-car prices rose; creditors paid in full; emerged 30 June 2021.</div>
+    <div class="flash" data-front="Testing extracted data">Pin facts to the 10-K's accession. Completeness and plausibility catch big errors; only the source catches small ones.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: an extraction module and a credit memo</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 3 of 5</span>
+    <p><b>What to build.</b> The third part of the fixed-income toolkit:</p>
+    <ol>
+      <li><b>An extraction module</b> that reads SEC company-facts files you have downloaded and returns, for each company-year, the inputs of this chapter, every value pinned to the accession number of the 10-K it came from and labelled with the XBRL concept used.</li>
+      <li><b>A data-test file</b> with at least six checks on the extracted data (completeness, signs, balance-sheet consistency, plausible implied rates, the same year in two filings) and at least five properties of your ratio, runway and waterfall functions on 1,000 or more random cases.</li>
+      <li><b>A ratio table</b> for one issuer of your choice and two peers over at least three years, with your definitions stated, and a chart of leverage and coverage over time.</li>
+      <li><b>A liquidity stress</b>: a monthly runway under a revenue shock you justify from the company's own history or its industry's, with the funding it would need.</li>
+      <li><b>A two-page credit memo</b> in the shape of FI3.5: summary, business, financial profile, policy, liquidity, structure and recovery, and three triggers to watch. State that it is an analysis, not a recommendation.</li>
+      <li><b>An AI log</b>: what you asked an assistant to extract or write, every error you found, and which check found it.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every number from the saved filings. At least five numbers are checked by hand against the 10-K text, and the log says which. Definitions differ from the company's "adjusted" figures, and the memo says how. The tests include one that fails on a deliberately broken extraction, kept in the repository.</p>
+    <p><b>How to publish.</b> Add a folder <code>03-credit/</code> to your <code>fixed-income-toolkit/</code> repository, with code, tests, outputs, charts and the memo as its README. SEC filings are public; record where and when you downloaded them. Do not publish rating agency reports or paid data.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked to walk through a company's leverage and liquidity, explain structural subordination, distribute value in a bankruptcy and name the fulcrum, and say what you would watch. A memo on a real issuer, with numbers you can trace to the filing and checks that caught a real extraction error, shows the habits a credit team looks for.</p>
+    <p><b>Time.</b> About 12 to 18 hours. <b>Feeds:</b> FI4 prices the credit risk you analysed here; FI5 builds the liquidity and funding side.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Credit Ratio Dashboard, rank the nine company-years by coverage, then by FCF/debt. Which company changes rank most, and why?</li>
+      <li>In the Liquidity Runway, find a combination of capex cut and variable cost share that keeps liquidity above zero for 24 months with no new funding at the default shock. Is it realistic for an airline?</li>
+      <li>In the Recovery Waterfall, set the claims to your chosen issuer's structure, roughly, and find the value at which its senior unsecured bonds recover 40%.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-fi-03.js"></script>
+</body>
+</html>

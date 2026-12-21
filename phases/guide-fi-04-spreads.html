@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixed Income 4 · Spreads, CDS and Relative Value — The One Guide</title>
+<meta name="description" content="Pricing credit risk: G-, I- and Z-spreads; what a credit spread pays for, with forty years of real spread data from FRED; credit default swaps, hazard rates, survival curves, upfronts and CS01; Merton's structural model and distance to default; relative value across issuers; and testing credit pricing code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="55" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Fixed Income · Chapter 4 · The One Guide Library</span>
+      <h1>Spreads, CDS and <span class="accent">Relative Value</span></h1>
+      <p class="lede">FI3 asked how likely a company is to pay. This chapter asks what the market charges for the risk that it will not. The charge is the credit spread: measured three ways on a bond, quoted directly in a credit default swap, and explained by a model that treats a company's shares as an option on its assets. Forty years of real spread data show how much that charge moves, and why it is usually far more than the expected loss.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>FI1, FI2, FI3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M48 150 C 80 140, 110 120, 172 70" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="5" stroke-linecap="round"/><path d="M48 160 C 80 156, 120 146, 172 128" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="5" stroke-linecap="round"/><line x1="140" y1="92" x2="140" y2="136" stroke="rgba(var(--phase-rgb),.7)" stroke-width="2" stroke-dasharray="3 4"/></svg>
+      <span class="num">FI4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Compute a bond's G-spread, I-spread and Z-spread, and say when each is the right measure</li>
+      <li>Explain what a credit spread pays for beyond expected loss, and read the history of spreads through two crises</li>
+      <li>Price a credit default swap: bootstrap hazard rates from par spreads, convert to an upfront at a standard coupon, and value an existing contract</li>
+      <li>Use Merton's model to link a company's equity to its credit risk, infer asset value and volatility from the share price, and explain the model's weakness at short maturities</li>
+      <li>Compare issuers on spread against leverage, compute breakeven widening and the CDS-bond basis, and test credit pricing code with properties that can catch real errors</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The spread history is <b>real</b>: two series downloaded from FRED, the Federal Reserve Bank of St. Louis's database, up to 17 December 2026. The Treasury curve is the real par curve of 18 December 2026 from FI1; the swap curve is FI2's illustrative curve. Bonds, CDS quotes, companies in the Merton examples and the relative-value issuers are <b>illustrative</b>, labelled as such, because individual bond prices and CDS quotes are not freely published. Nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The fourth part of your <b>fixed-income toolkit</b>: a spread calculator, a CDS pricer that refuses impossible curves, a Merton calibration on a real company, tests that catch the errors described in FI4.5, and a <b>relative-value note</b> comparing issuers in one sector. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="measures">
+  <div class="section-head">
+    <span class="section-num">FI4.1</span>
+    <div><h2>Measuring a Spread</h2><p>One bond, three spreads: over Treasuries, over swaps, and over the whole curve.</p></div>
+  </div>
+
+  <p class="lead-p">A corporate bond yields more than a government bond of the same maturity. The difference is its <b>credit spread</b>, and it is how credit markets quote, compare and trade. "Same maturity" hides a choice, though: compared with which government yield, at which point of which curve? Three standard answers give three different numbers for the same bond, and an analyst has to know which is being quoted.</p>
+
+  <div class="defn"><span class="defn-term">G-spread</span><p>The bond's yield to maturity minus the government bond yield at the same maturity, interpolated on the Treasury curve. Simple and widely quoted.</p></div>
+  <div class="defn"><span class="defn-term">I-spread</span><p>The bond's yield minus the swap rate of the same maturity. Banks and investors who fund at rates linked to SOFR, or hedge with swaps, think in I-spreads.</p></div>
+  <div class="defn"><span class="defn-term">Z-spread</span><p>The constant spread that, added to every Treasury spot rate, discounts the bond's cash flows to its price. It uses the whole curve, not one point, so each cash flow is discounted at the rate for its own date.</p></div>
+
+  <div class="eq"><span class="eq-label">The Z-spread</span>
+    $$P = \sum_{k=1}^{n} \frac{\text{CF}_k}{\left(1 + \dfrac{s_k + z}{f}\right)^{k}}$$
+    <dl class="eq-legend"><dt>\(P\)</dt><dd>the bond's full price</dd><dt>\(\text{CF}_k\)</dt><dd>cash flow at the \(k\)-th coupon date</dd><dt>\(s_k\)</dt><dd>Treasury spot rate to that date, compounded \(f\) times a year</dd><dt>\(z\)</dt><dd>the Z-spread, found by trial (bisection)</dd></dl>
+    <p class="eq-plain">The spread you would have to add to the government curve, everywhere at once, to make the bond's price fair. On a flat curve it equals the G-spread; on a sloped curve it differs, more so the more the bond's cash flows are spread over time.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Three spreads for one bond (illustrative bond, real Treasury curve)</div><div class="w-body">
+    <p>A 7-year bond with a 5.25% semiannual coupon trades at 97.50. Its yield to maturity is 5.6879%. On 18 December 2026 the 7-year Treasury par yield was 4.880%; the 7-year swap rate on the FI2 illustrative curve is 4.600%.</p>
+    <ol class="w-steps">
+      <li><b>G-spread.</b> \(5.6879\% - 4.880\% = 80.8\)bp.</li>
+      <li><b>I-spread.</b> \(5.6879\% - 4.600\% = 108.8\)bp. Larger, because swap rates are below Treasury yields at this maturity: the negative swap spread of FI2.</li>
+      <li><b>Z-spread.</b> Adding a constant \(z\) to every Treasury spot rate and solving for the price of 97.50 gives 80.9bp, almost the same as the G-spread because the Treasury curve between 0 and 7 years is fairly flat.</li>
+    </ol>
+    <div class="answer">The bond pays about 81bp over Treasuries or 109bp over swaps. Neither is wrong; they answer different questions. A deeply discounted bond, such as a 5-year 6.50% bond at 88.00 yielding 9.5762%, has G- and Z-spreads of 475.6bp and 475.7bp and an I-spread of 500.6bp.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="spreads.py: G-, I- and Z-spreads on the real Treasury curve">&quot;&quot;&quot;Spread measures for a fixed-rate corporate bond: yield spread over the interpolated Treasury par yield (G-spread),
+over the swap rate (I-spread), and the Z-spread over the Treasury spot curve. Curves: the real Treasury par curve of
+18 December 2026 (FI1) and the illustrative SOFR swap curve (FI2).&quot;&quot;&quot;
+import json, math
+from bondmath import price, ytm, par_grid, bootstrap as tsy_bootstrap
+from swaps import QUOTES, TENORS, par_rates
+
+def tsy_curve(path=&quot;../run/par_20261218.json&quot;):
+    par = par_grid(json.load(open(path))[&quot;curve&quot;], f=2, horizon=10)
+    D, spots = tsy_bootstrap(par, f=2)
+    return par, D, spots
+
+def interp(xs, ys, x):
+    for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
+        if x0 - 1e-12 &lt;= x &lt;= x1 + 1e-12: return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    raise ValueError(x)
+
+def price_z(c, n, spots, z, f=2, face=100.0):
+    &quot;&quot;&quot;Price with every Treasury spot rate (compounded f times a year) raised by z.&quot;&quot;&quot;
+    k = round(n * f)
+    return sum((face * c / f + (face if t == k else 0)) / (1 + (spots[t - 1] + z) / f) ** t for t in range(1, k + 1))
+
+def z_spread(P, c, n, spots, f=2):
+    lo, hi = -0.05, 0.5
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if price_z(c, n, spots, mid, f) &gt; P: lo = mid
+        else: hi = mid
+    return (lo + hi) / 2
+
+def measures(P, c, n):
+    par, D, spots = tsy_curve()
+    y = ytm(P, c, n)
+    g = y - par[round(n * 2) - 1]                       # Treasury par yield at the bond&#x27;s maturity
+    swap = par_rates(QUOTES)[round(n) - 1]              # swap rate for the same maturity (annual, act/360)
+    return dict(ytm=y, tsy=par[round(n * 2) - 1], g=g, swap=swap, i=y - swap, z=z_spread(P, c, n, spots))
+
+if __name__ == &quot;__main__&quot;:
+    for P, c, n in ((97.50, 0.0525, 7), (88.0, 0.0650, 5)):
+        m = measures(P, c, n)
+        print(f&quot;{n}y {c:.2%} bond at {P:.2f}: yield {m[&#x27;ytm&#x27;]:.4%}; Treasury {m[&#x27;tsy&#x27;]:.3%} -&gt; G-spread {m[&#x27;g&#x27;]*1e4:6.1f}bp;&quot;
+              f&quot; swap {m[&#x27;swap&#x27;]:.3%} -&gt; I-spread {m[&#x27;i&#x27;]*1e4:6.1f}bp; Z-spread {m[&#x27;z&#x27;]*1e4:6.1f}bp&quot;)
+    par, D, spots = tsy_curve()
+    print(&quot;check: a 5y bond at the Treasury par yield has a Z-spread of&quot;, f&quot;{z_spread(100.0, par[9], 5, spots)*1e4:.6f}bp&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">7y 5.25% bond at 97.50: yield 5.6879%; Treasury 4.880% -&gt; G-spread   80.8bp; swap 4.600% -&gt; I-spread  108.8bp; Z-spread   80.9bp
+5y 6.50% bond at 88.00: yield 9.5762%; Treasury 4.820% -&gt; G-spread  475.6bp; swap 4.570% -&gt; I-spread  500.6bp; Z-spread  475.7bp
+check: a 5y bond at the Treasury par yield has a Z-spread of 0.000000bp</pre>
+
+  <p>The last line of the output is a check worth copying: a bond priced exactly on the Treasury curve must have a Z-spread of zero. Any spread calculator should pass it before it is used on real bonds.</p>
+
+  <details class="deep"><summary>Option-adjusted spread, and the asset swap spread</summary><div class="deep-body">
+    <p>Many corporate bonds are <b>callable</b>: the issuer may repay early, which it will do when rates fall or its credit improves. The Z-spread treats the bond as if it will run to maturity, so for a callable bond it includes the value of the option the investor has sold. The <b>option-adjusted spread</b> (OAS) removes it: it is the spread over the curve after valuing the call with an interest-rate model, such as FI1's binomial tree. Index providers quote high-yield and investment-grade indices in OAS, which is why the CCC series in FI4.2 is an OAS. The <b>asset swap spread</b> is what an investor who buys the bond and swaps its fixed coupons into floating receives over SOFR; it is close to the I-spread for a bond trading near par, and further away for bonds far from par.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI4.1</span>
+    <ol>
+      <li>A 5-year bond yields 6.10%. The interpolated 5-year Treasury yield is 4.85% and the 5-year swap rate 4.60%. Find the G-spread and the I-spread.</li>
+      <li>Why does a bond priced on the Treasury curve have a Z-spread of exactly zero but not necessarily a G-spread of zero?</li>
+      <li>A callable bond has a Z-spread of 210bp and an OAS of 160bp. What does the 50bp difference represent, and which spread should be compared with a non-callable bond from the same issuer?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> G-spread \(6.10\% - 4.85\% = 125\)bp; I-spread \(6.10\% - 4.60\% = 150\)bp.</p>
+      <p><b>2.</b> Its price is the sum of its cash flows discounted at the spot rates, so \(z = 0\) solves the Z-spread equation exactly. Its yield to maturity is one average rate; the Treasury par yield at its maturity belongs to a bond with a different coupon, so on a sloped curve the two yields differ slightly.</p>
+      <p><b>3.</b> The value of the issuer's call option, expressed as a spread: compensation the investor receives for being called away when it suits the issuer. Compare the OAS with the non-callable bond's Z-spread: both then measure credit and liquidity only.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Spread measures">
+    <div class="q" data-answer="1">
+      <div class="q-text">The I-spread is measured over…</div>
+      <div class="q-opts"><button class="q-opt">The Treasury par yield</button><button class="q-opt">The swap rate of the same maturity</button><button class="q-opt">Every point of the Treasury spot curve</button><button class="q-opt">The issuer's other bonds</button></div>
+      <div class="q-explain"><b>Swaps.</b> G is over Treasuries, Z over the whole spot curve.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">When swap rates are below Treasury yields, a bond's I-spread is…</div>
+      <div class="q-opts"><button class="q-opt">Below its G-spread</button><button class="q-opt">Equal to its G-spread</button><button class="q-opt">Negative</button><button class="q-opt">Above its G-spread</button></div>
+      <div class="q-explain"><b>Lower base, larger spread</b>: 108.8bp against 80.8bp in the example.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The Z-spread differs from the G-spread mainly when…</div>
+      <div class="q-opts"><button class="q-opt">The curve is steep and the bond's cash flows are spread over time</button><button class="q-opt">The bond trades at par</button><button class="q-opt">The bond is rated AAA</button><button class="q-opt">Rates are low</button></div>
+      <div class="q-explain"><b>Curve shape.</b> On a flat curve they coincide.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">For a callable bond, the spread that removes the value of the call is…</div>
+      <div class="q-opts"><button class="q-opt">The G-spread</button><button class="q-opt">The Z-spread</button><button class="q-opt">The option-adjusted spread</button><button class="q-opt">The asset swap spread</button></div>
+      <div class="q-explain"><b>OAS</b>, computed with an interest-rate model.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="history">
+  <div class="section-head">
+    <span class="section-num">FI4.2</span>
+    <div><h2>What a Spread Pays For</h2><p>Expected loss is only part of the spread. Forty years of data show the rest.</p></div>
+  </div>
+
+  <p class="lead-p">If a spread only paid for expected loss, it would equal PD × LGD from FI3. For investment-grade bonds it is typically several times larger. The difference is a <b>risk premium</b>: investors demand to be paid for bearing losses that arrive together, in recessions, when they hurt most, and for holding bonds that can be hard to sell when everyone wants to sell. This gap between spreads and expected losses is old enough to have a name, the <b>credit spread puzzle</b>.</p>
+
+  <div class="eq"><span class="eq-label">A spread decomposed</span>
+    $$\begin{aligned} \text{Spread} \approx\ &amp;\underbrace{\text{PD} \times \text{LGD}}_{\text{expected loss}} \\ &amp;+ \text{risk premium} \\ &amp;+ \text{liquidity premium} \end{aligned}$$
+    <dl class="eq-legend"><dt>PD</dt><dd>annual default probability under real-world (historical) odds</dd><dt>LGD</dt><dd>loss given default, \(1 - R\)</dd></dl>
+    <p class="eq-plain">The expected-loss part is a cost. The premiums are the investor's reward, and they rise and fall with fear and with demand for cash, which is why spreads move far more than default rates.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">How much of a spread is expected loss? (illustrative)</div><div class="w-body">
+    <p>A BBB issuer has an annual default probability of 0.25% and an expected recovery of 40%. Its bonds trade at a spread of 130bp.</p>
+    <ol class="w-steps">
+      <li><b>Expected loss.</b> \(0.0025 \times 0.60 = 0.15\%\), or 15bp a year.</li>
+      <li><b>Everything else.</b> \(130 - 15 = 115\)bp: risk and liquidity premiums.</li>
+      <li><b>Reverse it.</b> If the whole spread were expected loss, the implied default rate would be \(0.0130/0.60 = 2.17\%\) a year, about nine times the assumed real-world rate.</li>
+    </ol>
+    <div class="answer">Most of an investment-grade spread is not expected loss. For high-yield bonds the expected-loss share is larger, because default rates rise steeply as ratings fall. This matters in FI4.3: default probabilities implied by market spreads are <b>risk-neutral</b>, priced with the premiums included, and are higher than historical default rates.</div>
+  </div></div>
+
+  <h3 id="spread-history">Forty years of spreads</h3>
+  <p>Two real series from FRED show how spreads move. The first is <b>Moody's seasoned Aaa corporate bond yield minus the 10-year Treasury yield</b>, published daily since 1983. Read it with care: Moody's Aaa yields are based on bonds with maturities of 20 years and more, so the series compares long corporate bonds with a 10-year Treasury, and it also moves with the slope of the curve beyond ten years. It is a long-run indicator, not an option-adjusted spread, and it has occasionally been negative. The second is the <b>ICE BofA option-adjusted spread of U.S. high-yield bonds rated CCC and below</b>, daily, of which FRED publishes the last three years.</p>
+  <pre data-lang="python" data-title="fred_spreads.py: two FRED credit spread series">&quot;&quot;&quot;Two FRED credit spread series, in percent: Moody&#x27;s seasoned Aaa corporate yield minus the 10-year Treasury yield
+(AAA10Y, daily from 1983) and the ICE BofA CCC &amp; Lower US High Yield option-adjusted spread (BAMLH0A3HYC; FRED
+publishes only the latest three years). Run: python fred_spreads.py &lt;folder with the CSVs&gt; [output json]&quot;&quot;&quot;
+import csv, json, os, sys
+
+def load(path):
+    rows = list(csv.reader(open(path, encoding=&quot;utf-8&quot;)))
+    return [(d, float(v)) for d, v in rows[1:] if v not in (&quot;&quot;, &quot;.&quot;)]
+
+def weekly(series):
+    &quot;&quot;&quot;Last observation of each ISO week, to keep the chart data small.&quot;&quot;&quot;
+    from datetime import date
+    out = {}
+    for d, v in series: out[date.fromisoformat(d).isocalendar()[:2]] = (d, v)
+    return list(out.values())
+
+def summary(name, s):
+    hi, lo = max(s, key=lambda x: x[1]), min(s, key=lambda x: x[1])
+    vals = sorted(v for _, v in s); med = vals[len(vals) // 2]
+    print(f&quot;{name}: {len(s)} days {s[0][0]} to {s[-1][0]}; latest {s[-1][1]:.2f}%; median {med:.2f}%; high {hi[1]:.2f}% on {hi[0]}; low {lo[1]:.2f}% on {lo[0]}&quot;)
+
+if __name__ == &quot;__main__&quot;:
+    folder = sys.argv[1]
+    aaa, ccc = load(os.path.join(folder, &quot;AAA10Y.csv&quot;)), load(os.path.join(folder, &quot;BAMLH0A3HYC.csv&quot;))
+    summary(&quot;AAA10Y&quot;, aaa); summary(&quot;CCC OAS&quot;, ccc)
+    for lo, hi in ((&quot;2007-01-01&quot;, &quot;2009-12-31&quot;), (&quot;2020-01-01&quot;, &quot;2020-12-31&quot;)):
+        sub = [x for x in aaa if lo &lt;= x[0] &lt;= hi]; m = max(sub, key=lambda x: x[1])
+        print(f&quot;  AAA10Y {lo[:4]}-{hi[:4]}: from {sub[0][1]:.2f}% to a high of {m[1]:.2f}% on {m[0]}, {sub[-1][1]:.2f}% at the end&quot;)
+    for lo, hi in ((&quot;2025-01-01&quot;, &quot;2025-12-31&quot;), (&quot;2026-01-01&quot;, &quot;2026-12-31&quot;)):
+        sub = [x for x in ccc if lo &lt;= x[0] &lt;= hi]; m = max(sub, key=lambda x: x[1]); n = min(sub, key=lambda x: x[1])
+        print(f&quot;  CCC {lo[:4]}: low {n[1]:.2f}% on {n[0]}, high {m[1]:.2f}% on {m[0]}, last {sub[-1][1]:.2f}% on {sub[-1][0]}&quot;)
+    a = dict(aaa)
+    both = [(d, v, a[d]) for d, v in ccc if d in a]
+    print(f&quot;  on {both[-1][0]}: CCC {both[-1][1]:.2f}% vs Aaa {both[-1][2]:.2f}%, a ratio of {both[-1][1]/both[-1][2]:.1f}&quot;)
+    if len(sys.argv) &gt; 2:
+        json.dump(dict(aaa=weekly(aaa), ccc=ccc), open(sys.argv[2], &quot;w&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python fred_spreads.py &lt;folder of FRED files&gt;">AAA10Y: 10987 days 1983-01-03 to 2026-12-17; latest 1.08%; median 1.19%; high 3.20% on 2020-03-20; low -0.44% on 1984-05-30
+CCC OAS: 786 days 2023-12-19 to 2026-12-17; latest 13.54%; median 9.09%; high 14.17% on 2026-11-25; low 6.90% on 2025-01-23
+  AAA10Y 2007-2009: from 0.66% to a high of 3.00% on 2009-03-18, 1.48% at the end
+  AAA10Y 2020-2020: from 1.12% to a high of 3.20% on 2020-03-20, 1.30% at the end
+  CCC 2025: low 6.90% on 2025-01-23, high 11.37% on 2025-04-07, last 8.85% on 2025-12-31
+  CCC 2026: low 8.38% on 2026-01-28, high 14.17% on 2026-11-25, last 13.54% on 2026-12-17
+  on 2026-12-17: CCC 13.54% vs Aaa 1.08%, a ratio of 12.5</pre>
+  <p>The Aaa spread more than quadrupled in the financial crisis, from 0.66% at the start of 2007 to 3.00% in March 2009, and rose two and a half times in four weeks in 2020, from 1.28% on 21 February to a record 3.20% on 20 March, before the Federal Reserve announced on 23 March that it would buy corporate bonds for the first time. These are the safest corporate borrowers; almost none of them defaulted in either crisis. Their spreads rose because investors demanded more to hold anything but government bonds, which is the risk premium and liquidity premium at work. The CCC spread lives on a different scale: 6.90% at its lowest in January 2025, 14.17% at its highest in November 2026, and 13.54% on 17 December 2026, more than twelve times the Aaa spread on the same day.</p>
+
+  <div class="demo"><div class="demo-head"><span>📈</span><h4>Spread History</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-hist"></div></div>
+
+  <details class="deep"><summary>Why spreads and defaults move at different times</summary><div class="deep-body">
+    <p>Spreads look forward; defaults are counted after the event. Spreads usually peak near the worst moment of a crisis, when uncertainty and the demand for cash are greatest, and fall once central banks or governments act, while default rates keep rising for a year or more as weaker companies run out of liquidity, as in FI3.3. In 2020 high-yield spreads peaked in March, before most of that year's defaults. An investor who waits for default rates to fall before buying credit has usually missed most of the recovery in prices. The reverse also holds: tight spreads in calm times do not mean defaults will stay low, only that investors are not being paid much to bear the risk.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI4.2</span>
+    <ol>
+      <li>In the Spread History, choose the 2007–2010 window and find the date of the Aaa peak. How long did it take the spread to fall back below 2%?</li>
+      <li>A single-B issuer has an annual default probability of 3% and an expected recovery of 40%, and its bonds trade at 380bp. What share of the spread is expected loss? Compare with the BBB example.</li>
+      <li>Why should a credit analyst not compare the Aaa series with the CCC series to measure the "price of risk" between the two ratings?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The daily peak was 3.00% on 18 March 2009; the lab, which plots the last value of each week, shows 2.94% that month. The spread first closed below 2% on 29 May 2009, at 1.89%, about ten weeks later, and ended 2009 at 1.48%: still more than twice its level at the start of 2007.</p>
+      <p><b>2.</b> \(0.03 \times 0.60 = 1.80\%\) = 180bp, about 47% of 380bp, against about 12% for the BBB bond. The lower the rating, the more of the spread is expected loss.</p>
+      <p><b>3.</b> They are different measures: the Aaa series is a yield difference between long corporate bonds and a 10-year Treasury, including curve effects; the CCC series is an option-adjusted spread on an index of shorter, callable high-yield bonds. A clean comparison needs the same measure on both, such as the option-adjusted spreads of indices by rating, which FRED also lists.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · What spreads pay for">
+    <div class="q" data-answer="2">
+      <div class="q-text">For investment-grade bonds, expected loss is usually…</div>
+      <div class="q-opts"><button class="q-opt">Larger than the spread</button><button class="q-opt">Equal to the spread</button><button class="q-opt">A small part of the spread</button><button class="q-opt">Zero</button></div>
+      <div class="q-explain"><b>A small part.</b> The rest is risk and liquidity premium: the credit spread puzzle.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Default probabilities implied from market spreads are…</div>
+      <div class="q-opts"><button class="q-opt">Higher than historical default rates, because they include the premiums</button><button class="q-opt">Equal to historical default rates</button><button class="q-opt">Lower than historical default rates</button><button class="q-opt">Published by rating agencies</button></div>
+      <div class="q-explain"><b>Risk-neutral</b> probabilities price in the risk premium.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The FRED Aaa series used here is…</div>
+      <div class="q-opts"><button class="q-opt">An option-adjusted spread on an index</button><button class="q-opt">The 10-year swap spread</button><button class="q-opt">A CDS index level</button><button class="q-opt">Moody's long-maturity Aaa yield minus the 10-year Treasury yield</button></div>
+      <div class="q-explain"><b>A yield difference</b> with a maturity mismatch; useful for history, not for pricing.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Aaa spreads rose sharply in March 2020 mainly because…</div>
+      <div class="q-opts"><button class="q-opt">Many Aaa companies defaulted</button><button class="q-opt">Investors demanded much more to hold anything but government bonds</button><button class="q-opt">Moody's changed its index</button><button class="q-opt">Treasury yields rose</button></div>
+      <div class="q-explain"><b>Risk and liquidity premiums</b>, not defaults.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cds">
+  <div class="section-head">
+    <span class="section-num">FI4.3</span>
+    <div><h2>Credit Default Swaps</h2><p>Insurance on a company's debt, traded as a contract: how it works, and how to price it from a curve of quotes.</p></div>
+  </div>
+
+  <p class="lead-p">A credit default swap separates credit risk from the bond. The <b>protection buyer</b> pays a regular premium; the <b>protection seller</b> pays the buyer's loss if the reference company suffers a <b>credit event</b>. The buyer need not own any bonds. That makes CDS a pure, liquid price for one company's default risk, quoted for standard maturities, and a tool to hedge, or take, that risk without buying or selling bonds.</p>
+
+  <div class="defn"><span class="defn-term">Credit event</span><p>For standard North American corporate contracts: bankruptcy or failure to pay (restructuring is usually excluded). Whether an event has occurred is decided by an industry <b>Determinations Committee</b>, and the payout by an <b>auction</b> that sets a final price for the company's bonds: the seller pays the buyer par minus that price.</p></div>
+  <div class="defn"><span class="defn-term">Standard coupons and upfront</span><p>Since the 2009 "Big Bang" changes to North American contracts, CDS pay a fixed running coupon of 100bp or 500bp a year, quarterly. The difference between the market spread and the coupon is settled as a single <b>upfront</b> payment at the start, so contracts are interchangeable and can be netted and cleared.</p></div>
+  <div class="defn"><span class="defn-term">Hazard rate</span><p>The instantaneous default rate, \(\lambda\): the probability of default in a short period \(dt\), given survival until then, is \(\lambda\,dt\). Hazard rates implied from CDS are risk-neutral, as FI4.2 explained.</p></div>
+
+  <div class="eq"><span class="eq-label">Survival and the two legs</span>
+    $$\begin{aligned} Q(t) &amp;= e^{-\int_0^t \lambda(u)\,du} \\ \text{Prem} &amp;= s \times \text{RPV01} \\ \text{RPV01} &amp;= \sum_i \alpha_i D(t_i) \tfrac{Q_{i-1} + Q_i}{2} \\ \text{Prot} &amp;= (1 - R) \sum_i D(t_i) (Q_{i-1} - Q_i) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(Q(t)\)</dt><dd>probability of surviving to \(t\); \(Q_i = Q(t_i)\)</dd><dt>Prem, Prot</dt><dd>values of the premium leg and the protection leg, per unit of notional</dd><dt>RPV01</dt><dd>risky annuity: the value of 1 a year paid quarterly until default or maturity, including half a period's accrued premium on default</dd><dt>\(\alpha_i\)</dt><dd>accrual fraction, a quarter here</dd><dt>\(D(t)\)</dt><dd>discount factor (the FI2 swap curve)</dd><dt>\(R\)</dt><dd>recovery rate, 40% by convention</dd></dl>
+    <p class="eq-plain">The par spread makes the two legs equal: \(s = \text{Prot}/\text{RPV01}\). The pricer finds, maturity by maturity, the hazard rate that reproduces each quoted spread, exactly as FI1 bootstrapped discount factors from bond prices.</p>
+  </div>
+
+  <div class="eq"><span class="eq-label">The credit triangle and the upfront</span>
+    $$\begin{aligned} \lambda &amp;\approx \frac{s}{1 - R} \\ \text{Upfront} &amp;= \text{Prot} - c \times \text{RPV01} \\ &amp;= (s - c) \times \text{RPV01} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(s\)</dt><dd>par spread for the maturity</dd><dt>\(c\)</dt><dd>the contract's standard coupon, 100bp or 500bp</dd></dl>
+    <p class="eq-plain">On a flat curve, spread equals hazard rate times loss given default. The upfront is the value of paying the coupon instead of the par spread; the buyer pays it when the spread is above the coupon and receives it when below.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Pricing a CDS (illustrative quotes)</div><div class="w-body">
+    <p>A high-yield name is quoted at par spreads of 250, 380, 450, 480 and 500bp for 1, 3, 5, 7 and 10 years. Recovery is 40%.</p>
+    <ol class="w-steps">
+      <li><b>Credit triangle first.</b> A flat 95bp curve gives \(\lambda = 0.0095/0.60 = 1.5833\%\); the full pricer gives the same, 1.5833%.</li>
+      <li><b>Bootstrap.</b> The hazard rates reproducing the five quotes are 4.17% (0–1y), 7.61% (1–3y), 9.92% (3–5y), 10.06% (5–7y) and 9.97% (7–10y). Five-year survival is 0.6756: a 32.4% risk-neutral probability of default within five years.</li>
+      <li><b>Upfront at the standard coupon.</b> The 5-year RPV01 is 3.8144. The contract pays 500bp but the par spread is 450bp, so \((0.0450 - 0.0500) \times 3.8144 = -1.9072\%\): the buyer <b>receives</b> $190,718 on $10m for paying a coupon above the market spread.</li>
+      <li><b>An existing contract.</b> Protection bought earlier at 300bp is now worth about \((0.0450 - 0.0300) \times 3.8144 \times 10{,}000{,}000 = \$572{,}160\); the full repricing gives $572,155. Its CS01, the gain per 1bp of widening, is $3,595.</li>
+    </ol>
+    <div class="answer">The same machinery as a yield curve, with survival in place of discounting. A distressed name inverts the picture: quoted 2,500bp at one year and 1,250bp at ten, its 5-year contract at a 500bp coupon needs an upfront of +24.33%, and its RPV01 is only 2.4329 because the premiums are expected to stop early. Distressed names are quoted in upfront points, not spreads.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="cds.py: hazard bootstrap, legs, upfronts and CS01">&quot;&quot;&quot;A credit default swap priced with a piecewise-constant hazard rate, in the spirit of the ISDA standard model
+but simplified: quarterly premium dates every 0.25 years, protection and accrued premium on default settled at the
+end of the quarter of default, discounting on the illustrative SOFR curve of FI2. Spreads and coupons are decimals.&quot;&quot;&quot;
+import math
+from swaps import QUOTES, bootstrap
+
+D_ANNUAL = [1.0] + bootstrap(QUOTES)                  # discount factors at 0, 1, ..., 30 years
+
+def disc(t):
+    &quot;&quot;&quot;Discount factor at t years: log-linear between the annual points.&quot;&quot;&quot;
+    i = min(int(t), 29); w = t - i
+    return math.exp((1 - w) * math.log(D_ANNUAL[i]) + w * math.log(D_ANNUAL[i + 1]))
+
+def survival(t, knots, hazards):
+    &quot;&quot;&quot;Q(t) = exp(-integral of the hazard); hazards[j] applies between knots[j-1] and knots[j] (knots[-1] = 0).&quot;&quot;&quot;
+    s, prev = 0.0, 0.0
+    for k, h in zip(knots, hazards):
+        if t &lt;= k: return math.exp(-(s + h * (t - prev)))
+        s += h * (k - prev); prev = k
+    return math.exp(-(s + hazards[-1] * (t - prev)))
+
+def legs(T, knots, hazards, R=0.4, dt=0.25):
+    &quot;&quot;&quot;Risky annuity (premium leg per unit of spread, with accrued premium on default) and protection leg, per unit notional.&quot;&quot;&quot;
+    rpv01 = prot = 0.0
+    for i in range(1, round(T / dt) + 1):
+        t0, t1 = (i - 1) * dt, i * dt
+        q0, q1, d = survival(t0, knots, hazards), survival(t1, knots, hazards), disc(t1)
+        rpv01 += dt * d * q1 + 0.5 * dt * d * (q0 - q1)   # premium if the name survives the quarter; half a quarter&#x27;s if it defaults in it
+        prot += (1 - R) * d * (q0 - q1)
+    return rpv01, prot
+
+def par_spread(T, knots, hazards, R=0.4):
+    a, p = legs(T, knots, hazards, R)
+    return p / a
+
+def bootstrap_hazards(tenors, spreads, R=0.4):
+    &quot;&quot;&quot;Hazard rates, one per tenor segment, so that each quoted CDS has its quoted par spread.
+    Raises ValueError if a quote could only be matched with a negative hazard rate (the curve is not arbitrage-free).&quot;&quot;&quot;
+    hz = []
+    for j, (T, s) in enumerate(zip(tenors, spreads)):
+        prev = tenors[j - 1] if j else 0
+        if par_spread(T, tenors[:j + 1], hz + [0.0], R) &gt; s + 1e-12:
+            raise ValueError(f&quot;the {T}y quote of {s*1e4:.1f}bp needs a negative hazard rate between {prev}y and {T}y&quot;)
+        lo, hi = 0.0, 5.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if par_spread(T, tenors[:j + 1], hz + [mid], R) &lt; s: lo = mid
+            else: hi = mid
+        hz.append((lo + hi) / 2)
+    return hz
+
+def upfront(T, tenors, spreads, coupon, R=0.4):
+    &quot;&quot;&quot;Upfront paid by the protection buyer, per unit notional, for a CDS with a fixed running coupon.
+    Positive when the par spread is above the coupon.&quot;&quot;&quot;
+    hz = bootstrap_hazards(tenors, spreads, R)
+    a, p = legs(T, tenors, hz, R)
+    return p - coupon * a, a
+
+def value_to_buyer(T, tenors, spreads, contract_spread, R=0.4):
+    &quot;&quot;&quot;Mark-to-market of protection bought at contract_spread, per unit notional.&quot;&quot;&quot;
+    hz = bootstrap_hazards(tenors, spreads, R)
+    a, p = legs(T, tenors, hz, R)
+    return p - contract_spread * a
+
+def cs01(T, tenors, spreads, contract_spread, R=0.4, notional=1.0):
+    &quot;&quot;&quot;Change in the buyer&#x27;s value when every quoted spread rises 1bp.&quot;&quot;&quot;
+    up = [s + 1e-4 for s in spreads]
+    return notional * (value_to_buyer(T, tenors, up, contract_spread, R) - value_to_buyer(T, tenors, spreads, contract_spread, R))
+
+TENORS = [1, 3, 5, 7, 10]
+NAMES = {  # illustrative CDS curves, par spreads
+    &quot;investment grade&quot;: [0.0045, 0.0070, 0.0095, 0.0110, 0.0125],
+    &quot;high yield&quot;:       [0.0250, 0.0380, 0.0450, 0.0480, 0.0500],
+    &quot;distressed&quot;:       [0.2500, 0.1800, 0.1500, 0.1350, 0.1250],
+}
+
+if __name__ == &quot;__main__&quot;:
+    for name, sp in NAMES.items():
+        hz = bootstrap_hazards(TENORS, sp)
+        q5 = survival(5, TENORS, hz)
+        print(f&quot;{name}: hazards &quot; + &quot; &quot;.join(f&quot;{h:.4%}&quot; for h in hz) + f&quot;; 5y survival {q5:.4f} (default probability {1-q5:.2%})&quot;)
+        print(&quot;   repriced par spreads (bp): &quot; + &quot; &quot;.join(f&quot;{par_spread(T, TENORS, hz)*1e4:.4f}&quot; for T in TENORS))
+    s = NAMES[&quot;investment grade&quot;][2]; hz = bootstrap_hazards(TENORS, [s] * 5)
+    print(f&quot;credit triangle, flat 95bp curve: hazard {hz[0]:.4%} vs s/(1-R) {s/0.6:.4%}&quot;)
+    for name, c in ((&quot;investment grade&quot;, 0.01), (&quot;high yield&quot;, 0.05), (&quot;distressed&quot;, 0.05)):
+        u, a = upfront(5, TENORS, NAMES[name], c)
+        print(f&quot;5y {name} at a {c*1e4:.0f}bp coupon: upfront {u:+.4%} of notional, risky annuity {a:.4f}&quot;)
+    v = value_to_buyer(5, TENORS, NAMES[&quot;high yield&quot;], 0.03)
+    print(f&quot;protection bought at 300bp, now quoted 450bp (5y): worth {v*10e6:,.0f} on $10m; CS01 {cs01(5, TENORS, NAMES[&#x27;high yield&#x27;], 0.03, notional=10e6):,.0f} per bp&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">investment grade: hazards 0.7500% 1.3937% 2.3150% 2.6266% 2.9218%; 5y survival 0.9216 (default probability 7.84%)
+   repriced par spreads (bp): 45.0000 70.0000 95.0000 110.0000 125.0000
+high yield: hazards 4.1667% 7.6091% 9.9175% 10.0556% 9.9676%; 5y survival 0.6756 (default probability 32.44%)
+   repriced par spreads (bp): 250.0000 380.0000 450.0000 480.0000 500.0000
+distressed: hazards 41.7044% 20.5616% 11.2844% 9.8252% 11.0129%; 5y survival 0.3486 (default probability 65.14%)
+   repriced par spreads (bp): 2500.0000 1800.0000 1500.0000 1350.0000 1250.0000
+credit triangle, flat 95bp curve: hazard 1.5833% vs s/(1-R) 1.5833%
+5y investment grade at a 100bp coupon: upfront -0.2157% of notional, risky annuity 4.3148
+5y high yield at a 500bp coupon: upfront -1.9072% of notional, risky annuity 3.8144
+5y distressed at a 500bp coupon: upfront +24.3294% of notional, risky annuity 2.4329
+protection bought at 300bp, now quoted 450bp (5y): worth 572,155 on $10m; CS01 3,595 per bp</pre>
+
+  <p>Every quote reprices exactly, and the code refuses any curve it cannot reproduce. That refusal matters: if the 7-year quote is too far below the 5-year, matching it would need a <b>negative</b> hazard rate between 5 and 7 years, a negative probability of default. Such a curve contains an arbitrage, or a bad quote. FI4.5 shows what an earlier version did with it instead.</p>
+
+  <div class="demo"><div class="demo-head"><span>🛡️</span><h4>CDS Pricer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-cds"></div></div>
+
+  <details class="deep"><summary>Counterparty risk, CDS indices and the 2008 lesson</summary><div class="deep-body">
+    <p>A CDS is only as good as its seller. In 2008 AIG had sold protection on a vast scale, largely on mortgage-linked securities, and could not post the collateral its contracts required as their value rose (FI2.5). Since then most standard index CDS, and many single-name contracts, are cleared through central counterparties with daily margin. The most traded contracts are <b>indices</b>, such as CDX in North America and iTraxx in Europe: a standard basket of 100 or 125 names, rolled every six months, which let investors hedge or take broad credit exposure in one trade. Single-name CDS trade for a few hundred large issuers; for most companies there is no liquid contract at all.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI4.3</span>
+    <ol>
+      <li>In the CDS Pricer, choose the investment-grade preset (45, 70, 95, 110, 125bp) and lower the 7-year quote in steps of 5bp. At what quote does the pricer refuse, and why?</li>
+      <li>Choose the high-yield preset and the 5-year contract at a 500bp coupon. Change recovery from 40% to 20%, then 60%. What happens to the 3–5 year hazard rate, to 5-year survival and to the upfront?</li>
+      <li>On a flat curve, a name trades at 240bp with 40% recovery. Estimate the hazard rate and the 5-year survival probability.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> It prices at 75bp and refuses at 70bp. With zero hazard between 5 and 7 years the 7-year par spread would be 71.8bp, because premiums keep being paid for longer while no new protection accrues. Any quote below that needs a negative hazard rate.</p>
+      <p><b>2.</b> At 20% recovery the 3–5 year hazard falls to 7.34% and 5-year survival rises to 0.747; at 60% the hazard rises to 15.30% and survival falls to 0.550. The upfront barely moves, −1.98% and −1.77% against −1.91%. Both legs are fitted to the same quotes, so the price is set by the quotes; recovery changes only how the market's spread is split between how often and how much. It matters for estimating default probability, not for valuing a standard contract against the curve.</p>
+      <p><b>3.</b> \(\lambda \approx 0.024/0.60 = 4\%\); \(Q(5) = e^{-0.20} = 81.87\%\), an 18.13% probability of default within five years.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Credit default swaps">
+    <div class="q" data-answer="1">
+      <div class="q-text">A 5-year CDS has a par spread of 180bp and a standard coupon of 100bp. At the start, the protection buyer…</div>
+      <div class="q-opts"><button class="q-opt">Receives an upfront payment</button><button class="q-opt">Pays an upfront payment</button><button class="q-opt">Pays nothing</button><button class="q-opt">Pays 180bp instead of 100bp</button></div>
+      <div class="q-explain"><b>Spread above coupon</b>: the buyer pays for the cheap running coupon up front.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">With 40% recovery, a flat 300bp spread implies a hazard rate of about…</div>
+      <div class="q-opts"><button class="q-opt">5%</button><button class="q-opt">3%</button><button class="q-opt">1.8%</button><button class="q-opt">7.5%</button></div>
+      <div class="q-explain"><b>\(0.03/0.60\)</b>, the credit triangle.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A CDS bootstrap meets a quote that needs a negative hazard rate. It should…</div>
+      <div class="q-opts"><button class="q-opt">Set the hazard to zero and continue</button><button class="q-opt">Use the previous segment's hazard</button><button class="q-opt">Ignore the quote silently</button><button class="q-opt">Refuse and report which quote is impossible</button></div>
+      <div class="q-explain"><b>Refuse.</b> A silently altered curve no longer matches the market.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The RPV01 of a distressed name is low because…</div>
+      <div class="q-opts"><button class="q-opt">Its coupon is 500bp</button><button class="q-opt">Interest rates are high</button><button class="q-opt">Premiums are expected to stop early, at default</button><button class="q-opt">Recovery is assumed to be zero</button></div>
+      <div class="q-explain"><b>Short expected life</b>: 2.43 against 3.81 for the high-yield name.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="merton">
+  <div class="section-head">
+    <span class="section-num">FI4.4</span>
+    <div><h2>Merton's Model: Equity as an Option</h2><p>A structural model that links a company's share price to its credit risk.</p></div>
+  </div>
+
+  <p class="lead-p">Robert Merton's 1974 insight was that shareholders of a company with debt own a call option. If at maturity the assets are worth more than the debt, they repay it and keep the rest; if not, they walk away and the creditors take the assets. Debt is then the assets minus that option, and a lender has, in effect, sold a put on the firm. Option pricing (the Black–Scholes formula) then values both, and gives a default probability and a credit spread from the value and volatility of the assets.</p>
+
+  <div class="eq"><span class="eq-label">Equity, debt and default in Merton's model</span>
+    $$\begin{aligned} E &amp;= V N(d_1) - F e^{-rT} N(d_2) \\ B &amp;= V - E \\ d_1 &amp;= \frac{\ln(V/F) + (r + \sigma^2/2)T}{\sigma\sqrt{T}} \\ d_2 &amp;= d_1 - \sigma\sqrt{T} \\ \text{PD} &amp;= N(-d_2) \\ s &amp;= -\frac{1}{T}\ln\frac{B}{F e^{-rT}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(V, \sigma\)</dt><dd>value and volatility of the firm's assets</dd><dt>\(F, T\)</dt><dd>face value and maturity of its single zero-coupon debt</dd><dt>\(r\)</dt><dd>risk-free rate</dd><dt>\(N\)</dt><dd>standard normal cumulative distribution</dd></dl>
+    <p class="eq-plain">The probability is risk-neutral; the spread is the extra yield of risky debt over the risk-free rate. Both rise as assets fall towards the debt, or as asset volatility rises.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A firm with assets of 100 and debt of 70 due in 5 years (illustrative)</div><div class="w-body">
+    <p>Asset volatility 25%, risk-free rate 4%.</p>
+    <ol class="w-steps">
+      <li><b>d₁ and d₂.</b> \(d_1 = (\ln(100/70) + (0.04 + 0.03125) \times 5)/(0.25\sqrt{5}) = 1.27532\); \(d_2 = 1.27532 - 0.55902 = 0.71630\).</li>
+      <li><b>Equity.</b> \(N(d_1) = 0.89890\), \(N(d_2) = 0.76310\); \(70e^{-0.2} = 57.3112\); \(E = 89.890 - 57.3112 \times 0.76310 = 46.156\).</li>
+      <li><b>Debt and spread.</b> \(B = 100 - 46.156 = 53.844\); \(s = -\ln(53.844/57.3112)/5 = 124.8\)bp.</li>
+      <li><b>Default probability.</b> \(N(-0.71630) = 23.69\%\) risk-neutral over five years.</li>
+    </ol>
+    <div class="answer">With assets of 120 the spread falls to 69.6bp; at 80 it rises to 232.4bp. Equity is the most sensitive claim: its value falls from 64.65 to 28.98 across the same range, while the debt falls only from 55.35 to 51.02.</div>
+  </div></div>
+
+  <h3 id="calibration">Inferring the assets from the share price</h3>
+  <p>Asset value and volatility cannot be observed, but the share price and its volatility can. Equity's volatility follows from the option: \(\sigma_E = N(d_1)\,\sigma V / E\). Two equations, equity value and equity volatility, fix the two unknowns. The commercial version of this idea, developed by KMV in the 1990s and now part of Moody's, converts the result into a <b>distance to default</b> and maps it to observed default frequencies (its expected default frequency, or EDF), using a default point of short-term debt plus half the long-term debt.</p>
+
+  <div class="eq"><span class="eq-label">Calibration and distance to default</span>
+    $$\begin{aligned} E_{\text{obs}} &amp;= V N(d_1) - F e^{-rT} N(d_2) \\ \sigma_{E,\text{obs}} &amp;= \frac{N(d_1)\,\sigma V}{E_{\text{obs}}} \\ \text{DD} &amp;= \frac{\ln(V/F) + (\mu - \sigma^2/2)T}{\sigma\sqrt{T}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\mu\)</dt><dd>expected (real-world) growth of the assets</dd><dt>DD</dt><dd>standard deviations by which the expected log asset value exceeds the default point at \(T\)</dd></dl>
+    <p class="eq-plain">Solve the first pair for \(V\) and \(\sigma\), then compute DD with a real-world drift. A DD of 3 or more is a comfortable company; below 1 is a distressed one.</p>
+  </div>
+
+  <p>For a company with $10bn of equity, 40% equity volatility and $15bn of debt due in a year (illustrative), the calibration gives assets of $24.41bn and asset volatility of 16.39%, a distance to default of 3.32 with 7% asset growth, a one-year risk-neutral default probability of 0.087% and a spread of 0.4bp.</p>
+  <pre data-lang="python" data-title="merton.py: Merton&#x27;s model, calibration and distance to default">&quot;&quot;&quot;Merton&#x27;s structural model: equity is a call option on the firm&#x27;s assets, struck at the face value of debt.&quot;&quot;&quot;
+import math
+from swaps import ncdf, npdf
+
+def merton(V, sigma, F, T, r):
+    &quot;&quot;&quot;Equity, debt, risk-neutral default probability and credit spread for asset value V, asset volatility sigma,
+    zero-coupon debt of face F due at T, risk-free rate r (continuously compounded).&quot;&quot;&quot;
+    d1 = (math.log(V / F) + (r + 0.5 * sigma ** 2) * T) / (sigma * math.sqrt(T))
+    d2 = d1 - sigma * math.sqrt(T)
+    E = V * ncdf(d1) - F * math.exp(-r * T) * ncdf(d2)
+    B = V - E
+    spread = -math.log(B / (F * math.exp(-r * T))) / T
+    return dict(E=E, B=B, d1=d1, d2=d2, pd=ncdf(-d2), spread=spread, sigma_E=ncdf(d1) * sigma * V / E if E &gt; 0 else float(&quot;inf&quot;))
+
+def distance_to_default(V, sigma, F, T, mu):
+    &quot;&quot;&quot;Standard deviations between expected log asset value at T and the default point (real-world drift mu).&quot;&quot;&quot;
+    return (math.log(V / F) + (mu - 0.5 * sigma ** 2) * T) / (sigma * math.sqrt(T))
+
+def calibrate(E, sigma_E, F, T, r):
+    &quot;&quot;&quot;Asset value and volatility that reproduce observed equity value and equity volatility.
+    For a trial asset volatility, equity rises with asset value, so V is found by bisection between E and E + F e^(-rT);
+    the asset volatility is then found by bisection on the equity-volatility equation.&quot;&quot;&quot;
+    def v_for(s):
+        lo, hi = E, E + F * math.exp(-r * T)
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if merton(mid, s, F, T, r)[&quot;E&quot;] &lt; E: lo = mid
+            else: hi = mid
+        return (lo + hi) / 2
+    lo, hi = 1e-4, 3.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if merton(v_for(mid), mid, F, T, r)[&quot;sigma_E&quot;] &lt; sigma_E: lo = mid
+        else: hi = mid
+    s = (lo + hi) / 2
+    return v_for(s), s
+
+if __name__ == &quot;__main__&quot;:
+    r = 0.04
+    for V, s in ((120.0, 0.25), (100.0, 0.25), (80.0, 0.25)):
+        m = merton(V, s, 70.0, 5, r)
+        print(f&quot;V {V:5.1f}, asset vol {s:.0%}, debt face 70 due in 5y: equity {m[&#x27;E&#x27;]:6.2f}, debt {m[&#x27;B&#x27;]:6.2f},&quot;
+              f&quot; risk-neutral PD {m[&#x27;pd&#x27;]:.2%}, spread {m[&#x27;spread&#x27;]*1e4:6.1f}bp&quot;)
+    print(&quot;spread by maturity for V 100, vol 25%, the same debt face of 70 at every maturity:&quot;)
+    print(&quot;  &quot; + &quot;  &quot;.join(f&quot;{T}y {merton(100.0, 0.25, 70.0, T, r)[&#x27;spread&#x27;]*1e4:.1f}bp&quot; for T in (0.25, 1, 2, 5, 10)))
+    E, sE, F, T = 10.0, 0.40, 15.0, 1.0
+    V, s = calibrate(E, sE, F, T, r)
+    m = merton(V, s, F, T, r)
+    print(f&quot;calibrated to equity $10bn, equity vol 40%, debt $15bn (1y): assets {V:.3f}bn, asset vol {s:.4f};&quot;
+          f&quot; equity check {m[&#x27;E&#x27;]:.6f}, equity vol check {m[&#x27;sigma_E&#x27;]:.6f}&quot;)
+    print(f&quot;  distance to default (drift 7%) {distance_to_default(V, s, F, T, 0.07):.3f}; risk-neutral PD {m[&#x27;pd&#x27;]:.4%}; spread {m[&#x27;spread&#x27;]*1e4:.1f}bp&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">V 120.0, asset vol 25%, debt face 70 due in 5y: equity  64.65, debt  55.35, risk-neutral PD 14.86%, spread   69.6bp
+V 100.0, asset vol 25%, debt face 70 due in 5y: equity  46.16, debt  53.84, risk-neutral PD 23.69%, spread  124.8bp
+V  80.0, asset vol 25%, debt face 70 due in 5y: equity  28.98, debt  51.02, risk-neutral PD 37.56%, spread  232.4bp
+spread by maturity for V 100, vol 25%, the same debt face of 70 at every maturity:
+  0.25y 2.9bp  1y 73.0bp  2y 114.8bp  5y 124.8bp  10y 104.6bp
+calibrated to equity $10bn, equity vol 40%, debt $15bn (1y): assets 24.411bn, asset vol 0.1639; equity check 10.000000, equity vol check 0.400000
+  distance to default (drift 7%) 3.316; risk-neutral PD 0.0866%; spread 0.4bp</pre>
+  <p>That 0.4bp exposes the model's best-known weakness. In Merton's world assets move continuously, so a firm a few standard deviations from default cannot reach it in a year: spreads at short maturities are close to zero. Real one-year spreads of sound companies are tens of basis points, because companies can <b>jump</b> to default through fraud, lawsuits, a lost contract or a sudden loss of funding, and because asset values are not known precisely. The model's spread for the 100/70 firm rises from 2.9bp at three months to 124.8bp at five years, then falls to 104.6bp at ten, with the same debt at every maturity. Use the model for ranking and for linking equity moves to credit, not for pricing short-dated debt.</p>
+
+  <div class="demo"><div class="demo-head"><span>⚖️</span><h4>Merton Credit Model</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-merton"></div></div>
+
+  <details class="deep"><summary>Real-world versus risk-neutral default probability</summary><div class="deep-body">
+    <p>The Merton PD, \(N(-d_2)\), uses the risk-free rate as the assets' growth; it is a pricing probability. Replacing \(r\) with the expected growth \(\mu\) gives the real-world probability \(N(-\text{DD})\). For the 100/70 firm, with 7% growth, DD is 0.985 and the five-year real-world probability about 16.2%, against 23.7% risk-neutral. The gap is the risk premium of FI4.2 in another form. Which to use depends on the question: pricing and hedging use risk-neutral probabilities; capital, provisioning and expected-loss estimates use real-world ones.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI4.4</span>
+    <ol>
+      <li>In the Merton Credit Model, set the assets to 100, volatility 25%, debt 70, rate 4%. Move the maturity from 5 years to 1 year and to 3 months. What happens to the spread, and why is this a weakness?</li>
+      <li>At 5 years, change asset volatility to 15% and 40%. Explain why spreads rise with volatility even though the expected asset value does not change.</li>
+      <li>Switch to "infer from equity" with equity $10bn, debt $15bn, 1 year, 4%. Raise equity volatility from 40% to 80%. What happens to asset volatility, the spread and the distance to default?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 124.8bp at 5 years, 73.0bp at 1 year, 2.9bp at 3 months. With continuous asset paths, the firm cannot fall 30% in a few weeks, so the model says short-term debt is almost riskless. Real short-dated spreads are higher because firms can default suddenly.</p>
+      <p><b>2.</b> 17.8bp at 15% and 401.8bp at 40%; risk-neutral PD 6.8% and 43.1%. Creditors have sold a put: they lose when assets fall below the debt but gain nothing extra when assets rise, so more volatility is worth more to shareholders and costs creditors. This is also why shareholders of a weak company may prefer risky projects, a conflict covenants try to limit.</p>
+      <p><b>3.</b> Asset volatility rises from 16.39% to 34.67%, the one-year spread from 0.4bp to 131.8bp, the risk-neutral PD from 0.09% to 9.27%, and the distance to default falls from 3.32 to 1.41. The share price did not move; only its volatility did. This is why equity volatility is a useful early warning for credit.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Merton's model">
+    <div class="q" data-answer="2">
+      <div class="q-text">In Merton's model, shareholders hold…</div>
+      <div class="q-opts"><button class="q-opt">A put on the assets</button><button class="q-opt">A forward on the debt</button><button class="q-opt">A call on the assets, struck at the face value of the debt</button><button class="q-opt">A CDS on the firm</button></div>
+      <div class="q-explain"><b>A call.</b> Creditors are long the assets and short a put.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Higher asset volatility, all else equal…</div>
+      <div class="q-opts"><button class="q-opt">Raises the equity value and the credit spread</button><button class="q-opt">Lowers both</button><button class="q-opt">Raises the debt value</button><button class="q-opt">Has no effect on the spread</button></div>
+      <div class="q-explain"><b>Option value rises</b> at creditors' expense.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Merton's model gives short-maturity spreads that are too low because…</div>
+      <div class="q-opts"><button class="q-opt">It ignores interest rates</button><button class="q-opt">It uses the wrong recovery rate</button><button class="q-opt">It assumes equity volatility is constant</button><button class="q-opt">Assets move continuously, so there are no sudden defaults</button></div>
+      <div class="q-explain"><b>No jumps.</b> Jump-diffusion and reduced-form models address this.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Calibration infers asset value and volatility from…</div>
+      <div class="q-opts"><button class="q-opt">The balance sheet alone</button><button class="q-opt">Equity value and equity volatility, with the debt</button><button class="q-opt">The CDS spread</button><button class="q-opt">The credit rating</button></div>
+      <div class="q-explain"><b>Two observed equity quantities</b> solve for two unknowns.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="relative-value">
+  <div class="section-head">
+    <span class="section-num">FI4.5</span>
+    <div><h2>Relative Value, and Checking It with AI</h2><p>Is this spread wide or tight for this risk? And is the code that says so correct?</p></div>
+  </div>
+
+  <p class="lead-p">Credit investors rarely ask whether a spread is "right" in absolute terms. They ask whether it is wide or tight compared with something similar: other issuers with similar ratings and leverage, the same issuer's other bonds, its CDS, or its own history. That is <b>relative value</b>. It combines FI3's fundamental analysis with this chapter's pricing, and it ends in a judgement about which risks are better paid.</p>
+
+  <div class="worked"><div class="w-head">Spread per turn of leverage (illustrative issuers)</div><div class="w-body">
+    <p>Four issuers in the same industry and rating band have 5-year bonds at these spreads:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Issuer</th><th>Leverage</th><th>Spread</th><th>Per turn</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>2.0×</td><td>95bp</td><td>47.5</td></tr>
+        <tr><td>B</td><td>2.8×</td><td>130bp</td><td>46.4</td></tr>
+        <tr><td>C</td><td>3.5×</td><td>210bp</td><td>60.0</td></tr>
+        <tr><td>D</td><td>3.1×</td><td>160bp</td><td>51.6</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><b>Scale by risk.</b> Dividing spread by leverage gives a crude price of risk: C pays the most per turn, B the least.</li>
+      <li><b>Ask why.</b> Before concluding that C is cheap, look for what the ratio misses: C may have weaker liquidity, more secured debt ahead of these bonds, a pending acquisition, or a business in decline. A wide spread is often a correct one.</li>
+      <li><b>Check the carry.</b> If the bonds have a spread duration of 6.5, a spread of 150bp can widen by \(150/6.5 = 23.1\)bp over a year before the price loss cancels the extra income over Treasuries: the <b>breakeven widening</b>.</li>
+    </ol>
+    <div class="answer">Relative value starts from a simple scaled comparison and ends with the fundamental work of FI3 to explain the outliers. An outlier that survives that work is an idea; one that does not is a warning.</div>
+  </div></div>
+
+  <div class="eq"><span class="eq-label">Breakeven widening and the CDS-bond basis</span>
+    $$\begin{aligned} \text{Breakeven} &amp;\approx \frac{\text{Spread}}{\text{Spread duration}} \\ \text{Basis} &amp;= \text{CDS spread} - \text{bond spread} \end{aligned}$$
+    <dl class="eq-legend"><dt>Spread duration</dt><dd>percentage price change per 1% change in spread, close to modified duration for a fixed-rate bond</dd><dt>Bond spread</dt><dd>Z-spread or asset swap spread of a bond of similar maturity</dd></dl>
+    <p class="eq-plain">The breakeven is the cushion that a year of spread income provides. The basis compares two prices of the same credit risk: if a bond's Z-spread is 180bp and the 5-year CDS 150bp, the basis is −30bp.</p>
+  </div>
+  <p>In theory the basis should be close to zero: buying the bond and buying CDS protection removes the credit risk and should earn the risk-free rate. In practice it is not, because buying the bond needs funding, bonds and CDS trade in different markets, and the cheapest bond to deliver into a CDS auction sets the contract's value. In late 2008 the basis on many investment-grade names became deeply negative: funding was scarce, so investors who held bonds hedged with CDS had to sell the bonds, pushing their spreads far above CDS. A negative-basis trade is only as safe as its funding.</p>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>Credit pricing code fails quietly: a wrong hazard rate or a wrong asset value still produces a plausible spread. Two errors of this kind were in the first versions of this chapter's code, both written with an AI assistant. The first was in the CDS bootstrap. When a quote could only be matched with a negative hazard rate, the bisection, searching between 0 and 5, simply returned a hazard of zero and moved on:</p>
+  <pre data-lang="diff" data-title="The fix to the first CDS bootstrap">--- cds_v1.py	2026-12-21 17:31:22.375716700 +0530
++++ cds.py	2026-12-21 18:16:18.981777300 +0530
+@@ -34,11 +34,15 @@
+     return p / a
+ 
+ def bootstrap_hazards(tenors, spreads, R=0.4):
+-    &quot;&quot;&quot;Hazard rates, one per tenor segment, so that each quoted CDS has its quoted par spread.&quot;&quot;&quot;
++    &quot;&quot;&quot;Hazard rates, one per tenor segment, so that each quoted CDS has its quoted par spread.
++    Raises ValueError if a quote could only be matched with a negative hazard rate (the curve is not arbitrage-free).&quot;&quot;&quot;
+     hz = []
+     for j, (T, s) in enumerate(zip(tenors, spreads)):
++        prev = tenors[j - 1] if j else 0
++        if par_spread(T, tenors[:j + 1], hz + [0.0], R) &gt; s + 1e-12:
++            raise ValueError(f&quot;the {T}y quote of {s*1e4:.1f}bp needs a negative hazard rate between {prev}y and {T}y&quot;)
+         lo, hi = 0.0, 5.0
+-        for _ in range(100):
++        for _ in range(60):
+             mid = (lo + hi) / 2
+             if par_spread(T, tenors[:j + 1], hz + [mid], R) &lt; s: lo = mid
+             else: hi = mid</pre>
+  <p>On the investment-grade preset with the 7-year quote lowered to 70bp, the first version returned a 5–7 year hazard rate of zero, and every later number was computed on a curve whose 7-year spread was 71.8bp, not the 70bp quoted. Nothing printed a warning. The fixed version refuses: "the 7y quote of 70.0bp needs a negative hazard rate between 5y and 7y".</p>
+  <p>The second was in the Merton calibration. The first version used a fixed-point iteration: a Newton step for the asset value, then the equity-volatility equation for the asset volatility, repeated up to 500 times, returning the last guess whether or not it had converged:</p>
+  <pre data-lang="diff" data-title="The fix to the first Merton calibration">--- merton_v1.py	2026-12-21 17:31:22.423748700 +0530
++++ merton.py	2026-12-21 18:16:41.113066700 +0530
+@@ -10,22 +10,30 @@
+     E = V * ncdf(d1) - F * math.exp(-r * T) * ncdf(d2)
+     B = V - E
+     spread = -math.log(B / (F * math.exp(-r * T))) / T
+-    return dict(E=E, B=B, d1=d1, d2=d2, pd=ncdf(-d2), spread=spread, sigma_E=ncdf(d1) * sigma * V / E)
++    return dict(E=E, B=B, d1=d1, d2=d2, pd=ncdf(-d2), spread=spread, sigma_E=ncdf(d1) * sigma * V / E if E &gt; 0 else float(&quot;inf&quot;))
+ 
+ def distance_to_default(V, sigma, F, T, mu):
+     &quot;&quot;&quot;Standard deviations between expected log asset value at T and the default point (real-world drift mu).&quot;&quot;&quot;
+     return (math.log(V / F) + (mu - 0.5 * sigma ** 2) * T) / (sigma * math.sqrt(T))
+ 
+ def calibrate(E, sigma_E, F, T, r):
+-    &quot;&quot;&quot;Asset value and volatility that reproduce observed equity value and equity volatility (fixed-point iteration).&quot;&quot;&quot;
+-    V, s = E + F * math.exp(-r * T), sigma_E * E / (E + F)
+-    for _ in range(500):
+-        m = merton(V, s, F, T, r)
+-        V_new = V + (E - m[&quot;E&quot;]) / ncdf(m[&quot;d1&quot;])               # Newton step on the equity equation
+-        s_new = sigma_E * E / (ncdf(m[&quot;d1&quot;]) * V_new)          # equity volatility = N(d1) sigma V / E
+-        if abs(V_new - V) &lt; 1e-10 * V and abs(s_new - s) &lt; 1e-12: V, s = V_new, s_new; break
+-        V, s = V_new, s_new
+-    return V, s
++    &quot;&quot;&quot;Asset value and volatility that reproduce observed equity value and equity volatility.
++    For a trial asset volatility, equity rises with asset value, so V is found by bisection between E and E + F e^(-rT);
++    the asset volatility is then found by bisection on the equity-volatility equation.&quot;&quot;&quot;
++    def v_for(s):
++        lo, hi = E, E + F * math.exp(-r * T)
++        for _ in range(60):
++            mid = (lo + hi) / 2
++            if merton(mid, s, F, T, r)[&quot;E&quot;] &lt; E: lo = mid
++            else: hi = mid
++        return (lo + hi) / 2
++    lo, hi = 1e-4, 3.0
++    for _ in range(60):
++        mid = (lo + hi) / 2
++        if merton(v_for(mid), mid, F, T, r)[&quot;sigma_E&quot;] &lt; sigma_E: lo = mid
++        else: hi = mid
++    s = (lo + hi) / 2
++    return v_for(s), s
+ 
+ if __name__ == &quot;__main__&quot;:
+     r = 0.04</pre>
+  <p>For most firms it worked. For a highly levered one it did not. Take assets of 73.35 with 19.91% volatility and debt of 102.35 due in 3.51 years: equity is worth 3.79 with 104% volatility, and the true spread is 999bp. The first version returned assets of 90.56 and volatility of 4.4%, which give equity of 0.57, not 3.79, and a spread of 266bp: a distressed firm priced as a moderately risky one. The fix uses two nested bisections, each guaranteed to converge because equity rises with asset value for any volatility. The tests:</p>
+  <pre data-lang="python" data-title="test_cds.py: properties of the CDS pricer, spreads and Merton model">&quot;&quot;&quot;Properties of the CDS pricer, the spread measures and the Merton model, on random cases.
+Run with module names to test other implementations: python test_cds.py cds_v1 merton_v1&quot;&quot;&quot;
+import importlib, math, random, sys
+C = importlib.import_module(sys.argv[1] if len(sys.argv) &gt; 1 else &quot;cds&quot;)
+from spreads import tsy_curve, price_z, z_spread
+from bondmath import price_spots
+M = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;merton&quot;)
+merton, calibrate = M.merton, M.calibrate
+
+rng = random.Random(55)
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+for _ in range(200):
+    T = C.TENORS
+    s = [rng.uniform(0.002, 0.03)]
+    for _ in range(4): s.append(max(0.001, s[-1] + rng.uniform(-0.004, 0.008)))
+    R = rng.uniform(0.0, 0.7)
+    f = rng.uniform(0.002, 0.05)
+    try:
+        hz = C.bootstrap_hazards(T, s, R)
+    except ValueError:
+        # 1b. A refusal is only justified if the curve slopes down somewhere
+        check(&quot;the bootstrap refuses only curves that slope down somewhere&quot;, any(b &lt; a for a, b in zip(s, s[1:])))
+        continue
+    # 1. The bootstrapped curve reprices every quoted CDS
+    check(&quot;bootstrapped hazards reprice every quoted CDS&quot;, all(abs(C.par_spread(t, T, hz, R) - q) &lt; 1e-9 for t, q in zip(T, s)))
+    # 2. Survival starts at 1 and never rises
+    qs = [C.survival(t / 4, T, hz) for t in range(0, 41)]
+    check(&quot;survival starts at 1 and never rises&quot;, abs(qs[0] - 1) &lt; 1e-15 and all(b &lt;= a + 1e-15 for a, b in zip(qs, qs[1:])))
+    # 3. Upfront is zero when the running coupon equals the par spread
+    u, _ = C.upfront(5, T, s, s[2], R)
+    check(&quot;upfront is zero when the coupon equals the par spread&quot;, abs(u) &lt; 1e-9)
+    # 4. Protection bought earlier gains when spreads widen
+    check(&quot;protection gains value when spreads widen&quot;, C.cs01(5, T, s, 0.01, R) &gt; 0)
+    # 5. Credit triangle: on a flat spread curve the hazard rate is s / (1 - R)
+    h = C.bootstrap_hazards(T, [f] * 5, R)
+    check(&quot;flat curve: hazard = spread / (1 - recovery)&quot;, all(abs(x / (f / (1 - R)) - 1) &lt; 0.01 for x in h))
+    # 6. Economics: with the same default probabilities, a lower recovery makes protection worth more
+    _, p_hi = C.legs(5, T, hz, R)
+    _, p_lo = C.legs(5, T, hz, max(0.0, R - 0.2))
+    check(&quot;lower recovery, same default risk: protection worth more&quot;, p_lo &gt; p_hi or R &lt; 1e-9)
+
+par, D, spots = tsy_curve()
+for _ in range(500):
+    c, n, z = rng.uniform(0.0, 0.09), rng.randint(1, 10), rng.uniform(-0.002, 0.08)
+    P = price_z(c, n, spots, z)
+    # 7. Z-spread recovers the spread used to price, and is zero for a bond priced on the Treasury curve itself
+    check(&quot;Z-spread recovers the spread used to price the bond&quot;, abs(z_spread(P, c, n, spots) - z) &lt; 1e-9)
+    check(&quot;a bond priced on the Treasury curve has a Z-spread of zero&quot;, abs(z_spread(price_spots(c, n, D), c, n, spots)) &lt; 1e-9)
+
+for _ in range(500):
+    V, s, F, T, r = rng.uniform(50, 200), rng.uniform(0.05, 0.6), rng.uniform(10, 120), rng.uniform(0.25, 10), rng.uniform(0.0, 0.06)
+    m = merton(V, s, F, T, r)
+    # 8. Merton: claims add up to the assets, spreads are non-negative and fall as assets rise
+    check(&quot;Merton: equity + debt = assets&quot;, abs(m[&quot;E&quot;] + m[&quot;B&quot;] - V) &lt; 1e-9 * V)
+    check(&quot;Merton: spread is never negative&quot;, m[&quot;spread&quot;] &gt;= -1e-12)
+    check(&quot;Merton: more assets, lower spread&quot;, merton(V * 1.1, s, F, T, r)[&quot;spread&quot;] &lt;= m[&quot;spread&quot;] + 1e-12)
+    if m[&quot;E&quot;] &gt; 0.05 * V:
+        V2, s2 = calibrate(m[&quot;E&quot;], m[&quot;sigma_E&quot;], F, T, r)
+        check(&quot;Merton calibration recovers assets and asset volatility&quot;, abs(V2 / V - 1) &lt; 1e-6 and abs(s2 / s - 1) &lt; 1e-6)
+
+print(f&quot;modules {C.__name__}, {M.__name__}: 200 CDS curves, 500 bonds, 500 firms&quot;)
+for name, n in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if n == 0 else &#x27;FAIL&#x27;}  {name}&quot; + (f&quot;  ({n} failures)&quot; if n else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_cds.py">modules cds, merton: 200 CDS curves, 500 bonds, 500 firms
+  PASS  bootstrapped hazards reprice every quoted CDS
+  PASS  survival starts at 1 and never rises
+  PASS  upfront is zero when the coupon equals the par spread
+  PASS  protection gains value when spreads widen
+  PASS  flat curve: hazard = spread / (1 - recovery)
+  PASS  lower recovery, same default risk: protection worth more
+  PASS  the bootstrap refuses only curves that slope down somewhere
+  PASS  Z-spread recovers the spread used to price the bond
+  PASS  a bond priced on the Treasury curve has a Z-spread of zero
+  PASS  Merton: equity + debt = assets
+  PASS  Merton: spread is never negative
+  PASS  Merton: more assets, lower spread
+  PASS  Merton calibration recovers assets and asset volatility</pre>
+  <pre data-lang="text" data-title="Output: python test_cds.py cds_v1 merton_v1">modules cds_v1, merton_v1: 200 CDS curves, 500 bonds, 500 firms
+  FAIL  bootstrapped hazards reprice every quoted CDS  (23 failures)
+  PASS  survival starts at 1 and never rises
+  FAIL  upfront is zero when the coupon equals the par spread  (6 failures)
+  PASS  protection gains value when spreads widen
+  PASS  flat curve: hazard = spread / (1 - recovery)
+  PASS  lower recovery, same default risk: protection worth more
+  PASS  Z-spread recovers the spread used to price the bond
+  PASS  a bond priced on the Treasury curve has a Z-spread of zero
+  PASS  Merton: equity + debt = assets
+  PASS  Merton: spread is never negative
+  PASS  Merton: more assets, lower spread
+  FAIL  Merton calibration recovers assets and asset volatility  (10 failures)</pre>
+  <p>The properties that caught the bugs share a feature: they compare the output with the <b>inputs</b> the code was given. Every quote must reprice; the upfront at the par spread must be zero; the calibration must reproduce the equity value and volatility it started from. The properties that pass on the broken versions, such as survival never rising or spreads never negative, are true of any sensible curve, including the wrong one. The same lesson ran through FI1 and FI2: test round trips, not just shapes. Common errors to look for in any credit pricer an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Hazard clamped at zero</td><td>Prices an impossible curve without warning</td></tr>
+      <tr><td>\(R\) where \(1 - R\) belongs</td><td>Protection leg wrong by a factor; triangle fails</td></tr>
+      <tr><td>Accrued premium on default ignored</td><td>RPV01 too low; small bias in upfronts</td></tr>
+      <tr><td>Upfront sign reversed</td><td>Buyer pays when it should receive</td></tr>
+      <tr><td>Unconverged iteration returned</td><td>Wrong calibration with no error</td></tr>
+      <tr><td>Risk-neutral PD reported as real-world</td><td>Overstates expected losses</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, a CDS pricer:</p>
+  <pre data-lang="text" data-title="A prompt for testing a CDS pricer">Below is a Python module that prices single-name credit default swaps:
+it bootstraps piecewise-constant hazard rates from par spreads at several
+maturities, then computes survival probabilities, the premium and protection
+legs, upfronts at a standard coupon, mark-to-market and CS01.
+
+Do not change the module. Instead:
+
+1. State the conventions it uses (payment frequency, accrued premium on
+   default, recovery, discounting) and any that differ from the ISDA
+   standard model.
+2. List properties any correct pricer must satisfy, written so that each
+   can be checked without using the module&#x27;s own formulas. Include round
+   trips to the inputs: every quote repriced, a zero upfront when the
+   coupon equals the par spread, and the flat-curve credit triangle.
+3. Say what the bootstrap should do with a curve that cannot be matched
+   with non-negative hazard rates, and write a test that builds such a
+   curve and checks that the module refuses it with a clear message.
+4. Write tests for every property on at least 200 random curves, with
+   recoveries between 0% and 70%, and print each failure with its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise FI4.5</span>
+    <ol>
+      <li>A bond with a spread of 220bp has a spread duration of 4.2. What is its breakeven widening over one year? Compare with a bond at 150bp and duration 6.5.</li>
+      <li>A bond's Z-spread is 180bp and the CDS of the same maturity trades at 150bp. Describe the negative-basis trade and the two main risks in it.</li>
+      <li>Why did "survival never rises" pass on the CDS bootstrap that clamped hazards at zero?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(220/4.2 = 52.4\)bp, more than twice the 23.1bp of the longer bond. Shorter bonds offer more protection against widening per unit of spread, which is one reason investors shorten duration when they expect spreads to widen.</p>
+      <p><b>2.</b> Buy the bond and buy CDS protection: the investor earns about 30bp a year with little credit risk, as long as it holds the position. Risks: funding (if the cost of financing the bond rises, or the financing is withdrawn, the trade must be closed at the worst time, as in 2008), and mismatch (the bond may not be deliverable into the CDS, the maturities differ, or a credit event may be defined differently).</p>
+      <p><b>3.</b> A hazard rate of zero is still non-negative, so survival is flat on that segment, not rising. The curve is internally consistent; it just does not match the market. Only repricing the quotes reveals that.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Relative value and testing">
+    <div class="q" data-answer="1">
+      <div class="q-text">Breakeven widening is approximately…</div>
+      <div class="q-opts"><button class="q-opt">Spread × duration</button><button class="q-opt">Spread ÷ spread duration</button><button class="q-opt">Duration ÷ spread</button><button class="q-opt">The CDS spread minus the bond spread</button></div>
+      <div class="q-explain"><b>One year of spread income</b> divided by the price sensitivity to spread.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A negative CDS-bond basis means…</div>
+      <div class="q-opts"><button class="q-opt">The CDS spread is above the bond spread</button><button class="q-opt">The company has defaulted</button><button class="q-opt">The bond is callable</button><button class="q-opt">The bond spread is above the CDS spread</button></div>
+      <div class="q-explain"><b>CDS below bond.</b> Basis = CDS − bond.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which test caught the CDS bootstrap that clamped hazards at zero?</div>
+      <div class="q-opts"><button class="q-opt">Every quoted CDS reprices to its quote</button><button class="q-opt">Survival never rises</button><button class="q-opt">Spreads are positive</button><button class="q-opt">CS01 is positive</button></div>
+      <div class="q-explain"><b>Round trip to the inputs.</b> The others hold on the wrong curve too.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">An issuer's spread per turn of leverage is the highest of its peers. The first thing to do is…</div>
+      <div class="q-opts"><button class="q-opt">Buy its bonds</button><button class="q-opt">Sell its CDS protection</button><button class="q-opt">Look for what the ratio misses: liquidity, structure, events, business trend</button><button class="q-opt">Assume the market is wrong</button></div>
+      <div class="q-explain"><b>Explain the outlier</b> with fundamental work before treating it as an opportunity.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">FI4.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A bond yields 6.35%; the interpolated Treasury yield is 4.90% and the swap rate 4.62%. Find the G-spread and the I-spread. If the issuer's annual default probability is 1% and recovery 40%, what share of the G-spread is expected loss?</li>
+      <li><span class="lvl e">warm-up</span>A name's CDS curve is flat at 360bp. With 40% recovery, estimate the hazard rate and the probability of default within five years. Repeat with 25% recovery.</li>
+      <li><span class="lvl m">core</span>A 5-year CDS has a par spread of 320bp and a risky annuity of 4.10. What upfront does a protection buyer pay or receive on $10m at the 100bp coupon? At the 500bp coupon?</li>
+      <li><span class="lvl m">core</span>A fund sold $20m of 5-year protection at 200bp. The spread is now 260bp and the risky annuity 4.0. Estimate the fund's mark-to-market and its CS01.</li>
+      <li><span class="lvl h">challenge</span>In Merton's model, a firm has assets of 80, asset volatility 25%, debt with face value 70 due in 5 years, and the risk-free rate is 4%. Compute \(d_1\), \(d_2\), the equity and debt values, the risk-neutral default probability, the credit spread and the equity volatility.</li>
+      <li><span class="lvl h">challenge</span>For the four issuers of FI4.5, fit a straight line of spread against leverage by least squares. Which issuers are wide of the line and by how much? Then explain what you would check before calling the widest one cheap, and why a 30bp negative basis on it would not by itself make it attractive.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> G-spread \(6.35\% - 4.90\% = 145\)bp; I-spread \(6.35\% - 4.62\% = 173\)bp. Expected loss \(0.01 \times 0.60 = 60\)bp, about 41% of the G-spread.</p>
+      <p><b>2.</b> At 40%: \(\lambda = 0.036/0.60 = 6\%\), \(Q(5) = e^{-0.30} = 74.08\%\), so 25.92% default probability. At 25%: \(\lambda = 0.036/0.75 = 4.8\%\), \(Q(5) = e^{-0.24} = 78.66\%\), 21.34%. Lower recovery means each default costs more, so fewer defaults explain the same spread.</p>
+      <p><b>3.</b> At 100bp: \((0.0320 - 0.0100) \times 4.10 = 9.02\%\): the buyer pays $902,000. At 500bp: \((0.0320 - 0.0500) \times 4.10 = -7.38\%\): the buyer receives $738,000.</p>
+      <p><b>4.</b> The seller loses \((0.0260 - 0.0200) \times 4.0 \times 20{,}000{,}000 = \$480{,}000\). CS01 \(\approx 4.0 \times 20{,}000{,}000 \times 0.0001 = \$8{,}000\) lost per further basis point of widening.</p>
+      <p><b>5.</b> \(d_1 = (\ln(80/70) + 0.07125 \times 5)/0.55902 = 0.87615\), \(d_2 = 0.31713\); \(N(d_1) = 0.80953\), \(N(d_2) = 0.62443\). \(E = 80 \times 0.80953 - 57.3112 \times 0.62443 = 28.975\); \(B = 51.025\). PD \(= N(-0.31713) = 37.56\%\). Spread \(= -\ln(51.025/57.3112)/5 = 232.4\)bp. \(\sigma_E = 0.80953 \times 0.25 \times 80/28.975 = 55.9\%\).</p>
+      <p><b>6.</b> The fitted line is spread ≈ −61.5 + 73.8 × leverage (bp). Fitted values 86.0, 145.1, 196.7 and 167.2bp; residuals A +9.0, B −15.1, C +13.3, D −7.2. A and C are wide of the line, C the most in absolute terms. Before calling C cheap: its liquidity and maturities, secured debt ranking ahead, covenants, any pending acquisition or buyback programme, the trend of its EBITDA (leverage on a falling EBITDA will rise), and the size and liquidity of the bond. With four points the line itself is fragile. A negative basis says the bond is cheap relative to the CDS, not that the credit is cheap; and capturing it requires funding the bond, which is the risk that hurt basis trades in 2008.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">D. O'Kane, Modelling Single-name and Multi-name Credit Derivatives</span><span class="rl-meta">Wiley, 2008</span><span class="rl-why">The standard practitioner text on CDS pricing, hazard-rate bootstrapping, upfronts and indices.</span></li>
+    <li><span class="rl-title">R. C. Merton, "On the Pricing of Corporate Debt: The Risk Structure of Interest Rates"</span><span class="rl-meta">Journal of Finance, 1974</span><span class="rl-why">The original structural model, short and readable.</span></li>
+    <li><span class="rl-title">J. Hull, Options, Futures, and Other Derivatives, chapters on credit risk and credit derivatives</span><span class="rl-meta">Pearson, 11th edition, 2021</span><span class="rl-why">A clear treatment of hazard rates, risk-neutral and real-world probabilities, CDS and Merton's model.</span></li>
+    <li><span class="rl-title">ISDA, CDS Standard Model, and Markit, "The CDS Big Bang"</span><span class="rl-meta">cdsmodel.com; 2009</span><span class="rl-why">The conventions behind standard coupons, upfronts and auction settlement.</span></li>
+    <li><span class="rl-title">J. Huang and M. Huang, "How Much of the Corporate-Treasury Yield Spread Is Due to Credit Risk?"</span><span class="rl-meta">Review of Asset Pricing Studies, 2012</span><span class="rl-why">The credit spread puzzle: structural models explain only a small part of investment-grade spreads.</span></li>
+    <li><span class="rl-title">FRED, Federal Reserve Bank of St. Louis: AAA10Y and the ICE BofA option-adjusted spread series</span><span class="rl-meta">fred.stlouisfed.org</span><span class="rl-why">The data behind FI4.2, with series definitions and sources.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Measures, premiums, CDS, Merton and relative value.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="G-, I- and Z-spread">Over the Treasury yield, over the swap rate, and a constant over the whole spot curve. 7y example: 80.8, 108.8, 80.9bp.</div>
+    <div class="flash" data-front="OAS">Spread after removing the value of embedded options; used for callable bonds and indices.</div>
+    <div class="flash" data-front="Credit spread puzzle">Investment-grade spreads are several times expected loss; the rest is risk and liquidity premium.</div>
+    <div class="flash" data-front="Aaa spread history">0.66% in early 2007 to 3.00% in March 2009; 1.28% to 3.20% between 21 February and 20 March 2020.</div>
+    <div class="flash" data-front="CCC spread">6.90% low (Jan 2025), 14.17% high (Nov 2026), 13.54% on 17 Dec 2026: 12.5 times Aaa.</div>
+    <div class="flash" data-front="CDS">Buyer pays a premium; seller pays par minus the auction price after a credit event.</div>
+    <div class="flash" data-front="Standard coupons">100bp or 500bp since the 2009 Big Bang; the rest is paid as an upfront.</div>
+    <div class="flash" data-front="Survival">Q(t) = exp(−∫λ). Flat λ: Q = e^(−λt).</div>
+    <div class="flash" data-front="Credit triangle">λ ≈ s/(1 − R). 95bp, 40%: 1.58%.</div>
+    <div class="flash" data-front="Upfront and MTM">(s − c) × RPV01. Bought at 300, now 450, RPV01 3.81, $10m: about $572,000.</div>
+    <div class="flash" data-front="Negative hazard">A quote below the zero-hazard spread is impossible: refuse, do not clamp.</div>
+    <div class="flash" data-front="Merton">Equity = call on assets struck at debt. PD = N(−d₂). 100/70, 25%, 5y: 124.8bp.</div>
+    <div class="flash" data-front="Distance to default">(ln(V/F) + (μ − σ²/2)T)/(σ√T). KMV maps it to observed default rates.</div>
+    <div class="flash" data-front="Breakeven and basis">Breakeven ≈ spread/spread duration. Basis = CDS − bond spread; negative basis needs funding.</div>
+    <div class="flash" data-front="Testing credit pricers">Reprice every quote; zero upfront at par; calibration reproduces its inputs.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a credit pricing kit and a relative-value note</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 4 of 5</span>
+    <p><b>What to build.</b> The fourth part of the fixed-income toolkit:</p>
+    <ol>
+      <li><b>A spread calculator</b> for G-, I- and Z-spreads on the real Treasury curve from FI1, with the Z-spread-of-zero check.</li>
+      <li><b>A spread history</b>: download two or more FRED credit spread series (keep the files, with source and download date), chart them through 2008 and 2020, and write half a page on what moved and why, stating clearly what each series measures.</li>
+      <li><b>A CDS pricer</b>: hazard bootstrap that refuses impossible curves, survival, upfront at the standard coupons, mark-to-market and CS01, on illustrative quotes labelled as such.</li>
+      <li><b>A Merton calibration</b> on one real listed company: equity value from its share count and price, equity volatility from a year of daily returns, debt from its 10-K (FI3's extraction), with distance to default and a comparison of the implied spread with whatever market spread information you can find for free, such as FINRA's public bond data.</li>
+      <li><b>A relative-value note</b> of one or two pages comparing four to six issuers in one sector on spread, leverage and coverage, explaining the outliers with FI3's analysis. It must say plainly that it is an analysis, not a recommendation.</li>
+      <li><b>Tests and an AI log</b>: at least ten properties on 1,000 or more random cases, including the round trips of FI4.5; and a record of what you asked an assistant to write, the errors you found, and which test found each.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every number. Every quoted CDS reprices to within 0.0001bp. Your calibration reproduces the observed equity value and volatility. At least one test fails on a deliberately broken version of your code, kept in the repository. Every illustrative number is labelled; every real one has a source and date.</p>
+    <p><b>How to publish.</b> Add a folder <code>04-spreads-cds/</code> to your <code>fixed-income-toolkit/</code> repository, with code, tests, outputs, charts and the note as its README. FRED and FINRA data may be used with attribution; check each source's terms before republishing raw files. Do not publish dealer quotes or paid data.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked to compute a Z-spread, explain why spreads exceed expected losses, price a CDS upfront from a spread and an annuity, explain the credit triangle, describe Merton's model and its weakness, and defend a relative-value comparison. The pricer that refuses an impossible curve, and the test that proves it, show the care a risk or trading desk looks for.</p>
+    <p><b>Time.</b> About 12 to 18 hours. <b>Feeds:</b> FI5 adds funding, repo and collateral, and turns the margin and liquidity work of FI2 and FI3 into a liquidity framework.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Spread History, choose "both" and find a day in 2025 when the CCC spread was below 8%. What was the Aaa spread that day?</li>
+      <li>In the CDS Pricer, build a curve on which the 1-year contract at a 500bp coupon has an upfront close to zero, and explain what that curve says about default risk in the first year.</li>
+      <li>In the Merton Credit Model, find the asset value at which a 5-year spread reaches 500bp with debt of 70 and 25% volatility.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-fi-04.js"></script>
+</body>
+</html>

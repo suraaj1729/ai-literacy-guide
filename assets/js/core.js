@@ -121,10 +121,10 @@
       blurb: "Prices, yields, accrued interest and day counts; spot and forward rates bootstrapped from the real Treasury curve; duration, DV01, convexity and hedging; binomial trees for callable and putable bonds, OAS and negative convexity; testing AI-written bond code." },
     { id: 53, label: "FI2", guide: "fi", chapter: 2, file: "guide-fi-02-swaps.html", title: "Curves, Swaps and Margin", short: "Curves & swaps", rgb: "20,184,166", icon: "🔁", ready: true, sections: 5,
       blurb: "SOFR compounded from real New York Fed data; interest-rate swaps, the swap curve, swap value and bucketed DV01; SOFR futures, caps and floors; variation and initial margin under a CSA and at a clearing house; testing AI-written curve and margin code." },
-    { id: 54, label: "FI3", guide: "fi", chapter: 3, file: "guide-fi-03-credit.html", title: "Credit Analysis", short: "Credit analysis", rgb: "20,184,166", icon: "🏦", ready: false, sections: 5,
-      blurb: "Reading an issuer the way a credit analyst does: leverage, coverage, liquidity and covenants, the capital structure and recovery, and real cases of upgrades, downgrades and default." },
-    { id: 55, label: "FI4", guide: "fi", chapter: 4, file: "guide-fi-04-spreads.html", title: "Spreads, CDS and Relative Value", short: "Spreads & CDS", rgb: "20,184,166", icon: "📏", ready: false, sections: 5,
-      blurb: "Credit spreads and what they pay for, credit default swaps and the basis, default probabilities from prices, and comparing bonds across issuers and the curve." },
+    { id: 54, label: "FI3", guide: "fi", chapter: 3, file: "guide-fi-03-credit.html", title: "Credit Analysis", short: "Credit analysis", rgb: "20,184,166", icon: "🏦", ready: true, sections: 5,
+      blurb: "Default, loss given default and expected loss; ratings, priority and structural subordination; leverage, coverage and cash-flow ratios from real 10-Ks (AT&T, Charter, Delta, Hertz); liquidity under stress with Delta in 2020; bankruptcy, the fulcrum and recovery with Hertz; testing AI-extracted filing data." },
+    { id: 55, label: "FI4", guide: "fi", chapter: 4, file: "guide-fi-04-spreads.html", title: "Spreads, CDS and Relative Value", short: "Spreads & CDS", rgb: "20,184,166", icon: "📏", ready: true, sections: 5,
+      blurb: "G-, I- and Z-spreads; what a spread pays for, with forty years of real FRED spread data; CDS hazard bootstrap, upfronts and CS01; Merton's model, calibration and distance to default; relative value, breakeven and the basis; testing AI-written credit pricers." },
     { id: 56, label: "FI5", guide: "fi", chapter: 5, file: "guide-fi-05-collateral.html", title: "Collateral and Market Plumbing", short: "Collateral & plumbing", rgb: "20,184,166", icon: "🔗", ready: false, sections: 5,
       blurb: "Margin, collateral, repo and central clearing, and what happens when they fail: the 2022 UK pension crisis, Archegos and the lessons for risk management." }
   ];
