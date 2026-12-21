@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixed Income 5 · Collateral and Market Plumbing — The One Guide</title>
+<meta name="description" content="The plumbing under the bond market: collateral, haircuts and the cheapest collateral to post; repo, leverage and margin calls, with real New York Fed data on SOFR and the September 2019 repo spike; central clearing, netting and the default waterfall; liquidity spirals in the UK pension crisis of 2022, with real Bank of England gilt data, and the Archegos fire sale; a liquidity stress test; and testing plumbing code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="56" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Fixed Income · Chapter 5 · The One Guide Library</span>
+      <h1>Collateral and <span class="accent">Market Plumbing</span></h1>
+      <p class="lede">The first four chapters priced bonds, swaps and credit. This one is about the pipes underneath: the collateral that secures every trade, the repo market that finances most bond positions overnight, and the clearing houses that stand between buyers and sellers. When the pipes work nobody notices them. When they fail, as in New York in September 2019, London in September 2022 and the Archegos collapse of 2021, a solvent firm can be forced to sell at any price because it cannot find cash by the end of the day.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>FI1 to FI4</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M50 80 H100 V140 H170" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M50 140 H80 V100 H170" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="100" cy="110" r="9" fill="none" stroke="rgba(var(--phase-rgb),.8)" stroke-width="3"/></svg>
+      <span class="num">FI5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Value a collateral pool after haircuts, choose the cheapest collateral to post, and explain wrong-way risk and rehypothecation</li>
+      <li>Work out the cash flows, leverage and margin calls of a repo, and read the overnight funding rates the New York Fed publishes every day</li>
+      <li>Explain how a central counterparty nets exposures, size a default fund by the cover-2 standard, and run a loss through the default waterfall</li>
+      <li>Model a liquidity spiral, explain what happened to UK pension funds in September 2022 and to Archegos's lenders in March 2021, and say what stops a spiral</li>
+      <li>Build a liquidity stress test for a leveraged fixed-income book, and test plumbing code with properties that catch real errors</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The funding-market data is <b>real</b>: SOFR, TGCR, the effective federal funds rate and the Fed's overnight reverse repo volumes from the Federal Reserve Bank of New York, April 2018 to 18 December 2026, and the Bank of England's 5-, 10- and 20-year gilt yields from January 2021 to June 2023. The haircut schedule is the published BCBS-IOSCO standard. Collateral pools, repo trades, clearing members, the spiral model and the fund in the stress test are <b>illustrative</b>, labelled as such. Figures about real events come from public reports and are rounded. Nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The final part of your <b>fixed-income toolkit</b>: a collateral and repo calculator, a clearing-house model with a default waterfall, a liquidity spiral simulator, a liquidity stress test of a leveraged book, a money-market monitor on real New York Fed data, and a <b>toolkit README</b> that ties all five chapters into one integrated stress day. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="collateral">
+  <div class="section-head">
+    <span class="section-num">FI5.1</span>
+    <div><h2>Collateral and Haircuts</h2><p>What secures a trade, how much it counts for, and which assets to give up.</p></div>
+  </div>
+
+  <p class="lead-p">In FI2 a swap's value moved every day and the losing side paid variation margin; in FI3 a lender worried about being repaid. Collateral joins the two ideas. A firm that owes, or might come to owe, money to a counterparty hands over assets the counterparty can sell if the firm defaults. The question is never only "how much collateral?" but "how much is this collateral worth on the day it is needed?", which is a question about the asset's price risk, its liquidity, and how it behaves when the firm that posted it is in trouble.</p>
+
+  <div class="defn"><span class="defn-term">Variation margin (VM)</span><p>Collateral that settles the current mark-to-market of a position, usually daily and usually in cash. It pays for losses that have already happened.</p></div>
+  <div class="defn"><span class="defn-term">Initial margin (IM)</span><p>Collateral posted at the start and topped up as risk grows, to cover the losses that could build up between a default and the moment the position is closed out. It pays for losses that might happen.</p></div>
+  <div class="defn"><span class="defn-term">Haircut</span><p>The percentage cut to an asset's market value when it is counted as collateral. A 2% haircut means $100 of bonds counts as $98. It protects the receiver against the asset falling in price before it can be sold.</p></div>
+
+  <p>Haircuts are larger for assets whose prices move more and that take longer to sell. For initial margin on derivatives that are not centrally cleared, the Basel Committee and IOSCO publish a standardised schedule that firms may use instead of their own models:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Collateral</th><th>≤ 1y</th><th>1–5y</th><th>&gt; 5y</th></tr></thead>
+    <tbody>
+      <tr><td>Cash in the currency of settlement</td><td>0%</td><td>0%</td><td>0%</td></tr>
+      <tr><td>High-quality government and central bank debt</td><td>0.5%</td><td>2%</td><td>4%</td></tr>
+      <tr><td>High-quality corporate and covered bonds</td><td>1%</td><td>4%</td><td>8%</td></tr>
+      <tr><td>Equities in major indices, and gold</td><td>15%</td><td>15%</td><td>15%</td></tr>
+      <tr><td>Currency different from settlement</td><td colspan="3">add 8%</td></tr>
+    </tbody>
+  </table></div>
+  <p>Maturity is the residual maturity of the bond. The currency add-on exists because a euro bond posted to cover a dollar obligation can lose value through the exchange rate as well as through its own price.</p>
+
+  <div class="eq"><span class="eq-label">The value of a collateral pool</span>
+    $$C = \sum_{i} \text{MV}_i \left(1 - h_i - h^{\text{FX}}_i\right)$$
+    <dl class="eq-legend"><dt>\(\text{MV}_i\)</dt><dd>market value of asset \(i\)</dd><dt>\(h_i\)</dt><dd>its haircut, from the schedule or a model</dd><dt>\(h^{\text{FX}}_i\)</dt><dd>8% if its currency differs from the currency of settlement, else 0</dd></dl>
+    <p class="eq-plain">Each asset counts for its market value less its haircuts. The pool covers an obligation if \(C\) is at least the amount owed.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A collateral pool, and the cheapest way to post $150m (illustrative)</div><div class="w-body">
+    <p>A dealer must post $150m of initial margin, measured after haircuts, in a dollar agreement. It holds $40m of cash, $60m of 2-year Treasuries, $50m of 10-year German government bonds (Bunds), $80m of a 7-year high-quality corporate bond and $100m of index equities. Posting an asset has a cost: the return the dealer gives up by not using it elsewhere, which it estimates at 35bp a year for cash, 10bp for the Treasuries, 8bp for the Bunds, 25bp for the corporate bond and 60bp for equities.</p>
+    <ol class="w-steps">
+      <li><b>Haircuts.</b> Cash 0%; Treasuries 2%; Bunds 4% + 8% for the currency = 12%; corporate 8%; equities 15%.</li>
+      <li><b>Pool value.</b> \(40 + 60(0.98) + 50(0.88) + 80(0.92) + 100(0.85) = 40 + 58.8 + 44 + 73.6 + 85 = 301.4\). The $330m pool is worth $301.40m as collateral.</li>
+      <li><b>Cost per dollar of collateral value.</b> Divide each cost by \(1 - h\): Bunds \(8/0.88 = 9.1\), Treasuries \(10/0.98 = 10.2\), corporate \(25/0.92 = 27.2\), cash 35, equities \(60/0.85 = 70.6\)bp.</li>
+      <li><b>Post in that order.</b> All the Bunds (count for 44.00), all the Treasuries (58.80), leaving \(150 - 102.80 = 47.20\) to cover with the corporate bond: \(47.20/0.92 = 51.30\) of market value.</li>
+    </ol>
+    <div class="answer">Post $50m of Bunds, $60m of Treasuries and $51.30m of the corporate bond, at a cost of about $228,000 a year. The Bunds go first despite the largest haircut, because they are the cheapest to give up. Cash, the "best" collateral, is kept back, because it is the most useful to keep. This choice is the <b>cheapest-to-post</b> decision that collateral desks make every day.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="collateral.py: haircuts, pool value, cheapest to post, repo and margin calls">&quot;&quot;&quot;Collateral and repo arithmetic: haircuts on the BCBS-IOSCO standardised schedule, the value of a collateral pool,
+choosing the cheapest collateral to post, and the cash flows of a repo. Amounts in $m unless stated.&quot;&quot;&quot;
+
+# BCBS-IOSCO standardised haircut schedule for initial margin collateral (% of market value), by residual maturity.
+SCHEDULE = {
+    &quot;cash&quot;:       {None: 0.0},
+    &quot;sovereign&quot;:  {1: 0.5, 5: 2.0, None: 4.0},     # high-quality government and central bank debt
+    &quot;corporate&quot;:  {1: 1.0, 5: 4.0, None: 8.0},     # high-quality corporate and covered bonds
+    &quot;equity&quot;:     {None: 15.0},                    # equities in major indices, and gold
+}
+FX_ADDON = 8.0   # added when the collateral&#x27;s currency differs from the currency of settlement
+
+def haircut(kind, years=None, currency=&quot;USD&quot;, settle=&quot;USD&quot;):
+    &quot;&quot;&quot;Haircut in % of market value.&quot;&quot;&quot;
+    h = None
+    for limit, value in SCHEDULE[kind].items():
+        if limit is None or (years is not None and years &lt;= limit):
+            h = value; break
+    return h + (FX_ADDON if currency != settle else 0.0)
+
+def collateral_value(pool, settle=&quot;USD&quot;):
+    &quot;&quot;&quot;Value after haircuts of a list of holdings: dicts with mv, kind, years, currency.&quot;&quot;&quot;
+    return sum(a[&quot;mv&quot;] * (1 - haircut(a[&quot;kind&quot;], a.get(&quot;years&quot;), a.get(&quot;currency&quot;, &quot;USD&quot;), settle) / 100) for a in pool)
+
+def cheapest_to_post(pool, required, settle=&quot;USD&quot;):
+    &quot;&quot;&quot;Post enough collateral to cover `required` (after haircuts) at the lowest cost. Each asset has a cost in bp a year
+    of market value (what the firm gives up by posting it). Assets may be posted in part. Greedy by cost per unit of
+    collateral value, which is optimal for this fractional problem. Returns [(name, mv posted, value)], shortfall.&quot;&quot;&quot;
+    def unit_cost(a):
+        return a[&quot;cost_bp&quot;] / (1 - haircut(a[&quot;kind&quot;], a.get(&quot;years&quot;), a.get(&quot;currency&quot;, &quot;USD&quot;), settle) / 100)
+    left, out = required, []
+    for a in sorted(pool, key=unit_cost):
+        if left &lt;= 0: break
+        keep = 1 - haircut(a[&quot;kind&quot;], a.get(&quot;years&quot;), a.get(&quot;currency&quot;, &quot;USD&quot;), settle) / 100
+        mv = min(a[&quot;mv&quot;], left / keep)
+        out.append((a[&quot;name&quot;], mv, mv * keep)); left -= mv * keep
+    return out, max(left, 0.0)
+
+def repo(mv, haircut_pct, rate, days):
+    &quot;&quot;&quot;A repo against collateral worth mv: cash lent, interest (act/360) and the repurchase price.&quot;&quot;&quot;
+    cash = mv * (1 - haircut_pct / 100)
+    interest = cash * rate * days / 360
+    return dict(cash=cash, interest=interest, repurchase=cash + interest)
+
+def max_leverage(haircut_pct):
+    &quot;&quot;&quot;Assets per unit of own capital when every asset is financed in repo at this haircut.&quot;&quot;&quot;
+    return 100 / haircut_pct
+
+def margin_call(mv_now, cash_lent, haircut_pct):
+    &quot;&quot;&quot;Extra collateral value the borrower must deliver so that collateral after the haircut covers the cash again.&quot;&quot;&quot;
+    return max(cash_lent / (1 - haircut_pct / 100) - mv_now, 0.0)
+
+if __name__ == &quot;__main__&quot;:
+    print(&quot;haircuts (%):&quot;, &quot;, &quot;.join(f&quot;{k}{&#x27; &#x27; + str(y) + &#x27;y&#x27; if y else &#x27;&#x27;} {haircut(k, y)}&quot; for k, y in ((&quot;sovereign&quot;, 0.5), (&quot;sovereign&quot;, 3), (&quot;sovereign&quot;, 10),
+                                                                           (&quot;corporate&quot;, 7), (&quot;equity&quot;, None))),
+          &quot;| 10y bund posted against USD:&quot;, haircut(&quot;sovereign&quot;, 10, &quot;EUR&quot;))
+    pool = [dict(name=&quot;cash&quot;, mv=40, kind=&quot;cash&quot;, cost_bp=35),                          # cash could earn 35bp more elsewhere
+            dict(name=&quot;2y Treasury&quot;, mv=60, kind=&quot;sovereign&quot;, years=2, cost_bp=10),     # given up: little; repo-able
+            dict(name=&quot;10y Bund&quot;, mv=50, kind=&quot;sovereign&quot;, years=10, currency=&quot;EUR&quot;, cost_bp=8),
+            dict(name=&quot;7y corporate&quot;, mv=80, kind=&quot;corporate&quot;, years=7, cost_bp=25),
+            dict(name=&quot;index equities&quot;, mv=100, kind=&quot;equity&quot;, cost_bp=60)]
+    print(f&quot;pool of ${sum(a[&#x27;mv&#x27;] for a in pool):.0f}m is worth ${collateral_value(pool):.2f}m after haircuts&quot;)
+    posted, short = cheapest_to_post(pool, 150)
+    for n, mv, v in posted: print(f&quot;  post {n:15s} mv {mv:7.2f}  counts as {v:7.2f}&quot;)
+    print(f&quot;  shortfall {short:.2f}&quot;)
+    r = repo(100, 2, 0.0418, 1)
+    print(f&quot;overnight repo, $100m of Treasuries, 2% haircut, 4.18%: cash {r[&#x27;cash&#x27;]:.2f}, interest ${r[&#x27;interest&#x27;]*1e6:,.0f}, repurchase {r[&#x27;repurchase&#x27;]:.6f}&quot;)
+    r = repo(100, 2, 0.0418, 30)
+    print(f&quot;30-day term repo at the same rate: interest ${r[&#x27;interest&#x27;]*1e6:,.0f}&quot;)
+    print(f&quot;maximum leverage at 2% haircut: {max_leverage(2):.0f}x; at 5%: {max_leverage(5):.0f}x; at 15%: {max_leverage(15):.2f}x&quot;)
+    print(f&quot;collateral falls from 100 to 97 with $98m lent at a 2% haircut: margin call ${margin_call(97, 98, 2):.2f}m&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">haircuts (%): sovereign 0.5y 0.5, sovereign 3y 2.0, sovereign 10y 4.0, corporate 7y 8.0, equity 15.0 | 10y bund posted against USD: 12.0
+pool of $330m is worth $301.40m after haircuts
+  post 10y Bund        mv   50.00  counts as   44.00
+  post 2y Treasury     mv   60.00  counts as   58.80
+  post 7y corporate    mv   51.30  counts as   47.20
+  shortfall 0.00
+overnight repo, $100m of Treasuries, 2% haircut, 4.18%: cash 98.00, interest $11,379, repurchase 98.011379
+30-day term repo at the same rate: interest $341,367
+maximum leverage at 2% haircut: 50x; at 5%: 20x; at 15%: 6.67x
+collateral falls from 100 to 97 with $98m lent at a 2% haircut: margin call $3.00m</pre>
+
+  <p>The greedy rule, cheapest cost per unit of collateral value first, is optimal here because any asset can be posted in part. In practice agreements list the eligible assets, set concentration limits (no more than a given share of one issuer), and may require cash for variation margin, so the real problem has constraints the simple rule ignores. Firms also <b>substitute</b> collateral: they take back an asset they now need and post another.</p>
+
+  <h3 id="wrong-way">Wrong-way risk and rehypothecation</h3>
+  <p>A haircut assumes the collateral and the counterparty are independent. When they are not, collateral is worth least exactly when it is needed. A bank that accepts its counterparty's own shares or bonds as collateral, or bonds issued by the counterparty's government, takes <b>wrong-way risk</b>: if the counterparty defaults, its securities fall at the same moment. Margin agreements usually forbid a party to post its own securities for this reason.</p>
+  <p>Collateral received can often be reused. A dealer that receives bonds as margin may lend them out or pledge them in turn: <b>rehypothecation</b>. It makes collateral go further, and it is how dealers fund clients' positions cheaply. It also means the original owner's assets may not be there if the dealer fails. When Lehman Brothers failed in 2008, clients whose assets its London broker-dealer had rehypothecated found that they had a claim in the bankruptcy, not their securities, and some waited years to recover them. Since then, rules for initial margin on uncleared derivatives require it to be held apart from the receiver's own assets, usually at a third-party custodian, and generally not reused, and investors negotiate limits on rehypothecation in their prime brokerage agreements.</p>
+
+  <details class="deep"><summary>Collateral agreements: thresholds, minimum transfers and eligibility</summary><div class="deep-body">
+    <p>Bilateral derivatives are collateralised under a <b>credit support annex</b> (CSA) to the ISDA master agreement. Its terms decide how much protection collateral really gives. The <b>threshold</b> is exposure that may build up before any collateral is due; for regulated firms exchanging variation margin it is now zero. The <b>minimum transfer amount</b> stops small daily calls (it is often a few hundred thousand dollars). <b>Eligible collateral</b> and its haircuts are listed; the <b>margin period of risk</b>, often 10 business days for bilateral trades against 5 for cleared ones, is the time assumed between the last margin payment and the close-out, and it drives the size of initial margin. A CSA that lets one party post any of several bond types gives it an option to post the cheapest, which affects the value of the derivative itself: banks discount collateralised trades at the rate earned on the collateral, which is why the choice of OIS discounting in FI2 matters.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI5.1</span>
+    <ol>
+      <li>Using the schedule, what is $20m of 4-year corporate bonds denominated in euros worth as collateral in a dollar agreement?</li>
+      <li>In the worked example, suppose the Bunds were denominated in dollars. Would the order of posting change, and what would the cheapest allocation be?</li>
+      <li>A hedge fund posts shares of a bank as collateral to that same bank. Name the risk and explain why a haircut of 15% may be far too small.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Haircut 4% + 8% = 12%, so \(20 \times 0.88 = \$17.6\)m.</p>
+      <p><b>2.</b> The Bunds' haircut falls to 4%, so their cost per unit of value is \(8/0.96 = 8.3\)bp: still first. They now count for 48.00, the Treasuries for 58.80, leaving \(150 - 106.80 = 43.20\) from the corporate bond, \(43.20/0.92 = 46.96\) of market value. The order is the same; less of the corporate bond is needed.</p>
+      <p><b>3.</b> Wrong-way risk. If the bank gets into trouble its shares fall, perhaps by far more than 15%, at the same time as the fund may need its collateral back or as the bank's own exposure to the fund is largest. The haircut is calibrated to ordinary price moves, not to the collapse of the issuer that holds the collateral.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Collateral">
+    <div class="q" data-answer="2">
+      <div class="q-text">Initial margin covers…</div>
+      <div class="q-opts"><button class="q-opt">Losses that have already happened</button><button class="q-opt">The coupon on the collateral</button><button class="q-opt">Losses that could build up between a default and the close-out</button><button class="q-opt">The counterparty's legal fees</button></div>
+      <div class="q-explain"><b>Potential future losses.</b> Variation margin settles the losses already incurred.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Under the standardised schedule, a 10-year government bond in another currency has a haircut of…</div>
+      <div class="q-opts"><button class="q-opt">12%</button><button class="q-opt">4%</button><button class="q-opt">8%</button><button class="q-opt">15%</button></div>
+      <div class="q-explain"><b>4% + 8%</b> for the currency mismatch.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The cheapest-to-post rule ranks assets by…</div>
+      <div class="q-opts"><button class="q-opt">Haircut, smallest first</button><button class="q-opt">Market value, largest first</button><button class="q-opt">Credit rating</button><button class="q-opt">Cost of posting per unit of collateral value</button></div>
+      <div class="q-explain"><b>Cost divided by \(1 - h\)</b>: what each dollar of cover costs.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Rehypothecation means…</div>
+      <div class="q-opts"><button class="q-opt">Raising the haircut after a downgrade</button><button class="q-opt">Reusing collateral received, by lending or pledging it again</button><button class="q-opt">Substituting one collateral asset for another</button><button class="q-opt">Posting the same asset to two clearing houses</button></div>
+      <div class="q-explain"><b>Reuse.</b> Efficient, but the original owner may become an unsecured creditor if the dealer fails.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="repo">
+  <div class="section-head">
+    <span class="section-num">FI5.2</span>
+    <div><h2>Repo and the Price of Overnight Cash</h2><p>How bond positions are financed, how leverage is set, and the rates that measure it.</p></div>
+  </div>
+
+  <p class="lead-p">A <b>repurchase agreement</b> (repo) is a sale of securities with an agreement to buy them back later at a slightly higher price. Economically it is a loan secured by the securities: the seller borrows cash, the buyer lends it, and the difference between the two prices is the interest. It is how dealers, hedge funds and banks finance bond holdings, how money-market funds invest cash safely overnight, and how central banks inject or drain cash. Several trillion dollars of repo are traded in the United States every day.</p>
+
+  <div class="eq"><span class="eq-label">The cash flows of a repo</span>
+    $$\begin{aligned} \text{Cash} &amp;= \text{MV}\,(1 - h) \\ \text{Repurchase} &amp;= \text{Cash}\left(1 + r\,\frac{d}{360}\right) \\ \text{Leverage} &amp;\le \frac{1}{h} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\text{MV}\)</dt><dd>market value of the securities delivered</dd><dt>\(h\)</dt><dd>haircut, as a fraction</dd><dt>\(r\)</dt><dd>repo rate, quoted on an actual/360 basis in dollars</dd><dt>\(d\)</dt><dd>days to the repurchase date</dd></dl>
+    <p class="eq-plain">The borrower receives less cash than its bonds are worth and repays a little more than it borrowed. The haircut is the equity it must put in: with a 2% haircut every $100 of bonds needs $2 of its own money, so it can hold at most fifty times its capital.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">An overnight repo and a margin call (illustrative trade, real rate)</div><div class="w-body">
+    <p>A fund delivers $100m of Treasuries in overnight repo at a 2% haircut. SOFR on 18 December 2026 was 4.18%; assume the trade is done at that rate.</p>
+    <ol class="w-steps">
+      <li><b>Cash.</b> \(100 \times 0.98 = \$98.00\)m.</li>
+      <li><b>Interest.</b> \(98 \times 0.0418 \times 1/360 = \$0.011379\)m, or $11,379 for one night. The repurchase price is $98.011379m. For 30 days at the same rate the interest would be $341,367.</li>
+      <li><b>Leverage.</b> At 2% the fund can hold 50 times its capital; at 5%, 20 times; at 15%, 6.67 times.</li>
+      <li><b>Margin call.</b> If the bonds fall to $97m, the lender wants collateral worth \(98/0.98 = 100\) for its $98m, so it calls for $3.00m. A 3% fall in price costs the fund 150% of its original $2m of equity in collateral.</li>
+    </ol>
+    <div class="answer">Repo is cheap, short and highly levered, and the leverage cuts both ways: a small price fall becomes a large demand for cash. If lenders also raise the haircut, the demand grows even when prices do not move. This is the mechanism behind every case in FI5.4.</div>
+  </div></div>
+
+  <h3 id="repo-market">How the market is organised</h3>
+  <p>Most U.S. repo falls into a few segments. In <b>tri-party repo</b> a clearing bank holds the collateral, values it, applies haircuts and moves it between the parties' accounts; money-market funds lend cash to dealers here. In <b>bilateral repo</b> the two parties deal directly, and many such trades are cleared through the Fixed Income Clearing Corporation (FICC), either between dealers or through <b>sponsored repo</b>, in which a member sponsors a client such as a money fund or hedge fund. Repo against any Treasury is <b>general collateral</b> (GC); repo against one particular bond that is in demand, often because many investors want to sell it short, is <b>special</b> and trades at a lower rate, because the cash lender is really borrowing the bond.</p>
+  <p>The New York Fed publishes three rates from these trades each morning for the previous business day. <b>TGCR</b> covers tri-party general collateral repo; <b>BGCR</b> adds FICC's GCF repo; <b>SOFR</b>, the Secured Overnight Financing Rate, adds bilateral repo cleared through FICC. Each is a volume-weighted median, and SOFR filters out trades likely to be specials. SOFR is also the benchmark that replaced dollar LIBOR in swaps and loans, which is why FI2's swap curve is a SOFR curve.</p>
+  <p>The Fed brackets these rates. Its <b>overnight reverse repo facility</b> (ON RRP) borrows cash from money funds and others against Treasuries at a fixed rate, setting a floor: nobody with access to it lends more cheaply. Its <b>standing repo facility</b>, made permanent in July 2021, lends cash against Treasuries to eligible dealers and banks at a rate near the top of the policy range, setting a ceiling. Between them, the level of bank reserves decides where repo trades.</p>
+
+  <pre data-lang="python" data-title="plumbing_data.py: New York Fed and Bank of England data">&quot;&quot;&quot;Money-market and gilt data for FI5, from files downloaded once:
+New York Fed reference rates (SOFR, TGCR, BGCR, EFFR) and overnight reverse repo operations (markets.newyorkfed.org API),
+and Bank of England nominal zero-coupon gilt yields (IUDSNZC 5y, IUDMNZC 10y, IUDLNZC 20y; BoE database).
+Run: python plumbing_data.py &lt;folder with the downloads&gt; [output json]&quot;&quot;&quot;
+import csv, json, os, sys
+from datetime import datetime
+
+def num(x):
+    &quot;&quot;&quot;A published number, or None: a few days carry &#x27;NA&#x27; instead of a percentile.&quot;&quot;&quot;
+    return float(x) if isinstance(x, (int, float)) else None
+
+def rates(path, kind):
+    rows = json.load(open(path, encoding=&quot;utf-8&quot;))[&quot;refRates&quot;]
+    out = {}
+    for r in rows:
+        assert r[&quot;type&quot;] == kind, (path, r[&quot;type&quot;])
+        v = float(r[&quot;percentRate&quot;]); assert -1 &lt; v &lt; 20, (kind, r[&quot;effectiveDate&quot;], v)
+        out[r[&quot;effectiveDate&quot;][:10]] = dict(rate=v, p1=num(r.get(&quot;percentPercentile1&quot;)), p99=num(r.get(&quot;percentPercentile99&quot;)), vol=num(r.get(&quot;volumeInBillions&quot;)))
+    return dict(sorted(out.items()))
+
+def rrp(path):
+    ops = json.load(open(path, encoding=&quot;utf-8&quot;))[&quot;repo&quot;][&quot;operations&quot;]
+    out = {}
+    for o in ops:
+        if o[&quot;operationType&quot;] != &quot;Reverse Repo&quot;: continue
+        d = o[&quot;operationDate&quot;][:10]
+        out[d] = out.get(d, 0.0) + float(o[&quot;totalAmtAccepted&quot;]) / 1e9     # some days have two operations
+    return dict(sorted(out.items()))
+
+def gilts(path):
+    rows = list(csv.reader(open(path, encoding=&quot;utf-8&quot;)))
+    head = rows[0]; assert head[0] == &quot;DATE&quot;, head
+    out = {}
+    for r in rows[1:]:
+        if len(r) &lt; 2: continue
+        d = datetime.strptime(r[0], &quot;%d %b %Y&quot;).strftime(&quot;%Y-%m-%d&quot;)
+        out.setdefault(d, {})[r[1]] = float(r[2])
+    return dict(sorted(out.items()))
+
+def peak(series, lo, hi, key=lambda v: v):
+    window = [(d, key(v)) for d, v in series.items() if lo &lt;= d &lt;= hi]
+    return max(window, key=lambda x: x[1]), min(window, key=lambda x: x[1])
+
+if __name__ == &quot;__main__&quot;:
+    F = sys.argv[1]
+    S, T, B, E = (rates(os.path.join(F, f + &quot;.json&quot;), f.upper()) for f in (&quot;sofr&quot;, &quot;tgcr&quot;, &quot;bgcr&quot;, &quot;effr&quot;))
+    R = rrp(os.path.join(F, &quot;rrp.json&quot;))
+    G = gilts(os.path.join(F, &quot;boe_long.csv&quot;))
+    last = max(S)
+    na = [d for d, v in S.items() if v[&quot;p99&quot;] is None]
+    print(f&quot;SOFR {len(S)} days {min(S)} to {last}; latest {S[last][&#x27;rate&#x27;]:.2f}% (TGCR {T[last][&#x27;rate&#x27;]:.2f}%, BGCR {B[last][&#x27;rate&#x27;]:.2f}%, EFFR {E[last][&#x27;rate&#x27;]:.2f}%), volume ${S[last][&#x27;vol&#x27;]:,.0f}bn; percentiles not published on {len(na)} days ({&#x27;, &#x27;.join(na)})&quot;)
+    for d in (&quot;2019-09-13&quot;, &quot;2019-09-16&quot;, &quot;2019-09-17&quot;, &quot;2019-09-18&quot;, &quot;2019-09-19&quot;):
+        print(f&quot;  {d}: SOFR {S[d][&#x27;rate&#x27;]:.2f}% (99th percentile {S[d][&#x27;p99&#x27;]:.2f}%), TGCR {T[d][&#x27;rate&#x27;]:.2f}%, EFFR {E[d][&#x27;rate&#x27;]:.2f}%&quot;)
+    (hd, hv), _ = peak(S, &quot;2018-04-02&quot;, last, lambda v: v[&quot;rate&quot;])
+    print(f&quot;  highest SOFR in the data: {hv:.2f}% on {hd}&quot;)
+    for y in range(2018, 2026):
+        d = f&quot;{y}-12-31&quot; if f&quot;{y}-12-31&quot; in S else max(k for k in S if k &lt;= f&quot;{y}-12-31&quot;)
+        p = max(k for k in S if k &lt; d)
+        print(f&quot;  year end {y}: SOFR {S[p][&#x27;rate&#x27;]:.2f}% -&gt; {S[d][&#x27;rate&#x27;]:.2f}% on {d}&quot;)
+    gaps = sorted(((S[d][&quot;rate&quot;] - E[d][&quot;rate&quot;], d) for d in S if d in E and d &gt;= &quot;2024-12-01&quot;), reverse=True)[:3]
+    print(&quot;  largest SOFR - EFFR gaps since December 2024:&quot;, &quot;, &quot;.join(f&quot;{g*100:+.0f}bp on {d}&quot; for g, d in gaps))
+    sp = [S[d][&quot;rate&quot;] - T[d][&quot;rate&quot;] for d in S if d in T]
+    print(f&quot;  SOFR - TGCR: average {sum(sp)/len(sp)*100:.1f}bp, largest {max(sp)*100:.0f}bp&quot;)
+    (rd, rv), _ = peak(R, &quot;2018-04-02&quot;, max(R))
+    print(f&quot;ON RRP {len(R)} days; peak ${rv:,.1f}bn on {rd}; latest ${R[max(R)]:,.1f}bn on {max(R)}&quot;)
+    for d in (&quot;2021-03-31&quot;, &quot;2021-06-30&quot;, &quot;2021-12-31&quot;, &quot;2023-06-30&quot;, &quot;2023-12-29&quot;, &quot;2024-12-31&quot;, &quot;2025-06-30&quot;):
+        if d in R: print(f&quot;  {d}: ${R[d]:,.1f}bn&quot;)
+    print(f&quot;Gilts {len(G)} days {min(G)} to {max(G)} (20y / 10y / 5y nominal zero-coupon yields)&quot;)
+    for d in (&quot;2022-09-22&quot;, &quot;2022-09-23&quot;, &quot;2022-09-26&quot;, &quot;2022-09-27&quot;, &quot;2022-09-28&quot;, &quot;2022-10-11&quot;, &quot;2022-10-14&quot;, &quot;2022-10-31&quot;):
+        g = G[d]; print(f&quot;  {d}: 20y {g[&#x27;IUDLNZC&#x27;]:.2f}%  10y {g[&#x27;IUDMNZC&#x27;]:.2f}%  5y {g[&#x27;IUDSNZC&#x27;]:.2f}%&quot;)
+    (gd, gv), _ = peak(G, &quot;2022-01-01&quot;, &quot;2022-12-31&quot;, lambda v: v[&quot;IUDLNZC&quot;])
+    print(f&quot;  highest 20y yield in 2022: {gv:.2f}% on {gd}; change 22 Sep -&gt; 27 Sep: {(G[&#x27;2022-09-27&#x27;][&#x27;IUDLNZC&#x27;] - G[&#x27;2022-09-22&#x27;][&#x27;IUDLNZC&#x27;])*100:+.0f}bp&quot;)
+    out = dict(sofr=[[d, v[&quot;rate&quot;], v[&quot;p99&quot;]] for d, v in S.items()], tgcr=[[d, v[&quot;rate&quot;]] for d, v in T.items()],
+               effr=[[d, v[&quot;rate&quot;]] for d, v in E.items()], rrp=[[d, round(v, 1)] for d, v in R.items()],
+               gilt=[[d, v[&quot;IUDLNZC&quot;], v[&quot;IUDMNZC&quot;], v[&quot;IUDSNZC&quot;]] for d, v in G.items() if len(v) == 3])
+    json.dump(out, open(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;plumbing.json&quot;, &quot;w&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python plumbing_data.py &lt;folder of downloads&gt; plumbing.json">SOFR 2177 days 2018-04-02 to 2026-12-18; latest 4.18% (TGCR 4.14%, BGCR 4.14%, EFFR 4.14%), volume $3,266bn; percentiles not published on 2 days (2019-05-31, 2021-08-05)
+  2019-09-13: SOFR 2.20% (99th percentile 2.40%), TGCR 2.19%, EFFR 2.14%
+  2019-09-16: SOFR 2.43% (99th percentile 4.60%), TGCR 2.42%, EFFR 2.25%
+  2019-09-17: SOFR 5.25% (99th percentile 9.00%), TGCR 5.25%, EFFR 2.30%
+  2019-09-18: SOFR 2.55% (99th percentile 5.00%), TGCR 2.50%, EFFR 2.25%
+  2019-09-19: SOFR 1.95% (99th percentile 2.50%), TGCR 1.90%, EFFR 1.90%
+  highest SOFR in the data: 5.40% on 2023-12-28
+  year end 2018: SOFR 2.46% -&gt; 3.00% on 2018-12-31
+  year end 2019: SOFR 1.54% -&gt; 1.55% on 2019-12-31
+  year end 2020: SOFR 0.09% -&gt; 0.07% on 2020-12-31
+  year end 2021: SOFR 0.05% -&gt; 0.05% on 2021-12-31
+  year end 2022: SOFR 4.30% -&gt; 4.30% on 2022-12-30
+  year end 2023: SOFR 5.40% -&gt; 5.38% on 2023-12-29
+  year end 2024: SOFR 4.37% -&gt; 4.49% on 2024-12-31
+  year end 2025: SOFR 3.71% -&gt; 3.87% on 2025-12-31
+  largest SOFR - EFFR gaps since December 2024: +36bp on 2025-10-31, +26bp on 2025-11-03, +23bp on 2025-12-31
+  SOFR - TGCR: average 1.8bp, largest 13bp
+ON RRP 2177 days; peak $2,553.7bn on 2022-12-30; latest $0.5bn on 2026-12-18
+  2021-03-31: $134.3bn
+  2021-06-30: $991.9bn
+  2021-12-31: $1,904.6bn
+  2023-06-30: $2,034.3bn
+  2023-12-29: $1,018.5bn
+  2024-12-31: $473.5bn
+  2025-06-30: $460.7bn
+Gilts 627 days 2021-01-04 to 2023-06-30 (20y / 10y / 5y nominal zero-coupon yields)
+  2022-09-22: 20y 3.88%  10y 3.55%  5y 3.50%
+  2022-09-23: 20y 4.09%  10y 3.84%  5y 3.96%
+  2022-09-26: 20y 4.47%  10y 4.18%  5y 4.37%
+  2022-09-27: 20y 4.87%  10y 4.43%  5y 4.52%
+  2022-09-28: 20y 4.02%  10y 4.05%  5y 4.23%
+  2022-10-11: 20y 4.96%  10y 4.48%  5y 4.44%
+  2022-10-14: 20y 4.93%  10y 4.39%  5y 4.20%
+  2022-10-31: 20y 3.86%  10y 3.62%  5y 3.57%
+  highest 20y yield in 2022: 5.04% on 2022-10-12; change 22 Sep -&gt; 27 Sep: +99bp</pre>
+
+  <p>The output tells the story of the plumbing in a few lines. On 17 September 2019 SOFR reached 5.25%, while the Fed's target for overnight rates was 2.00% to 2.25%, and the 99th percentile of trades was 9.00%. Mid-September brought two drains on cash at once, quarterly corporate tax payments and the settlement of Treasury auctions, at a time when reserves had fallen as the Fed shrank its balance sheet, and the banks that held the remaining reserves did not lend them into repo. The New York Fed lent in repo that morning for the first time since 2008, and SOFR fell back to 1.95% within two days. Year-ends show the same pressure on a smaller scale: on 31 December 2018 SOFR jumped from 2.46% to 3.00%. In 2021 and 2022 the opposite problem appeared: so much cash that money funds placed up to $2,553.7bn a day at the Fed's reverse repo facility, on 30 December 2022. By 18 December 2026 the facility held $0.5bn, and SOFR had begun trading above the fed funds rate at month-ends, by 36bp on 31 October 2025: a sign that cash in repo had become scarcer again.</p>
+
+  <div class="demo"><div class="demo-head"><span>🚰</span><h4>Money Market Monitor</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-money"></div></div>
+
+  <details class="deep"><summary>The Treasury basis trade, and why repo matters for the safest market in the world</summary><div class="deep-body">
+    <p>A Treasury futures contract and the cheapest Treasury to deliver into it should move together. When the futures price is a little above the bond's price after financing costs, a hedge fund can buy the bond, finance it in repo and sell the futures, locking in the difference. The spread is tiny, so the trade is run with very high leverage, made possible by low haircuts on Treasury repo. In March 2020, as investors around the world sold Treasuries to raise dollars, prices of cash bonds and futures diverged, margins on futures rose, and funds unwinding the trade added to the selling in a market that dealers could not absorb. The Fed bought Treasuries in unprecedented size to restore order. The episode is one reason the SEC adopted rules in December 2023 requiring most Treasury trades and repo to be centrally cleared, with compliance phased in over 2026 and 2027, and one reason regulators watch the size of the basis trade and the haircuts that finance it.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI5.2</span>
+    <ol>
+      <li>A dealer finances $250m of Treasuries for 7 days at 4.20% with a 2% haircut. Find the cash received, the interest, and the repurchase price.</li>
+      <li>In the Money Market Monitor, choose Sep 2019 and move the date to 17 September. How far was SOFR above the fed funds rate, and how far was the 99th percentile above SOFR?</li>
+      <li>Why does a bond that is "special" in repo trade at a lower repo rate than general collateral, and who benefits?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Cash \(250 \times 0.98 = \$245\)m. Interest \(245 \times 0.042 \times 7/360 = \$0.200083\)m, or $200,083. Repurchase price $245.200083m.</p>
+      <p><b>2.</b> SOFR 5.25% against EFFR 2.30%: 295bp. The 99th percentile was 9.00%, 375bp above SOFR: some borrowers paid far more than the median.</p>
+      <p><b>3.</b> Investors who want the specific bond, for example to deliver against a short sale, will lend cash cheaply to get it. The owner of the special bond benefits: it can borrow cash against it at a low rate, which adds to the bond's return and is one reason newly issued Treasuries trade at a slightly higher price than older ones.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Repo">
+    <div class="q" data-answer="1">
+      <div class="q-text">Economically, a repo is…</div>
+      <div class="q-opts"><button class="q-opt">An outright sale of bonds</button><button class="q-opt">A loan secured by securities</button><button class="q-opt">An interest rate swap</button><button class="q-opt">An unsecured deposit</button></div>
+      <div class="q-explain"><b>A secured loan</b> written as a sale and repurchase.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">With a 4% haircut, the most a fund can hold per $1 of capital, financing everything in repo, is…</div>
+      <div class="q-opts"><button class="q-opt">$4</button><button class="q-opt">$40</button><button class="q-opt">$25</button><button class="q-opt">$96</button></div>
+      <div class="q-explain"><b>\(1/0.04 = 25\)</b>.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">SOFR differs from TGCR because it also includes…</div>
+      <div class="q-opts"><button class="q-opt">Bilateral repo cleared through FICC</button><button class="q-opt">Unsecured interbank loans</button><button class="q-opt">Repo against corporate bonds</button><button class="q-opt">The Fed's reverse repo facility</button></div>
+      <div class="q-explain"><b>TGCR ⊂ BGCR ⊂ SOFR</b>: tri-party, then GCF, then cleared bilateral.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In September 2019 SOFR spiked mainly because…</div>
+      <div class="q-opts"><button class="q-opt">The Fed raised rates</button><button class="q-opt">A large bank defaulted</button><button class="q-opt">Treasuries were downgraded</button><button class="q-opt">Tax payments and Treasury settlements drained cash when reserves were already low</button></div>
+      <div class="q-explain"><b>A shortage of cash</b>, not of credit quality.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="clearing">
+  <div class="section-head">
+    <span class="section-num">FI5.3</span>
+    <div><h2>Central Clearing and the Default Waterfall</h2><p>One counterparty for everyone: what it nets, what it concentrates, and who pays when a member fails.</p></div>
+  </div>
+
+  <p class="lead-p">After 2008, governments decided that standardised derivatives should not sit in a web of bilateral contracts that nobody could see whole. At the G20 summit in Pittsburgh in 2009 they agreed that such contracts should be cleared through <b>central counterparties</b> (CCPs). A CCP becomes the buyer to every seller and the seller to every buyer. Each member then has one net position against the CCP instead of many gross positions against each other, and the CCP collects margin from all of them. FI2's margin calculator was a CCP's view of one portfolio; this section looks at the whole system.</p>
+
+  <div class="defn"><span class="defn-term">Multilateral netting</span><p>Offsetting each member's trades with all other members into one net position against the CCP. Exposures that cancel around a circle of members disappear.</p></div>
+  <div class="defn"><span class="defn-term">Default fund</span><p>A pool of prefunded contributions from all clearing members, used when a defaulting member's own margin does not cover the loss of closing out its positions.</p></div>
+  <div class="defn"><span class="defn-term">Default waterfall</span><p>The order in which resources absorb that loss: first the defaulter's own, then the CCP's capital, then the other members'.</p></div>
+
+  <div class="eq"><span class="eq-label">Exposure with and without a CCP</span>
+    $$\begin{aligned} E_{\text{bil}} &amp;= \sum_i \sum_{j \ne i} \max(M_{ij},\, 0) \\ E_{\text{CCP}} &amp;= \sum_i \max\Big(\sum_{j \ne i} M_{ij},\, 0\Big) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(M_{ij}\)</dt><dd>value to member \(i\) of its trades with member \(j\), so \(M_{ji} = -M_{ij}\)</dd><dt>\(E_{\text{bil}}\)</dt><dd>what members could lose to each other if every pair has its own netting agreement</dd><dt>\(E_{\text{CCP}}\)</dt><dd>what is at risk when every member faces the CCP</dd></dl>
+    <p class="eq-plain">Bilaterally, each member is exposed to each counterparty that owes it money. Against a CCP, a member's gains and losses with everyone are added first, and only the net amount is at risk. Netting can only reduce exposure: \(E_{\text{CCP}} \le E_{\text{bil}}\).</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Netting four dealers, and a default fund (illustrative)</div><div class="w-body">
+    <p>Four dealers have these positions with each other, in $m: each row shows the value to that member of its trades with the member in each column.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>Net</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>·</td><td>100</td><td>−100</td><td>40</td><td>40</td></tr>
+        <tr><td>B</td><td>−100</td><td>·</td><td>100</td><td>−20</td><td>−20</td></tr>
+        <tr><td>C</td><td>100</td><td>−100</td><td>·</td><td>30</td><td>30</td></tr>
+        <tr><td>D</td><td>−40</td><td>20</td><td>−30</td><td>·</td><td>−50</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><b>Bilateral exposure.</b> Add the positive entries: \(100 + 40 + 100 + 100 + 30 + 20 = 390\).</li>
+      <li><b>Against a CCP.</b> Net each row: A +40, B −20, C +30, D −50. Only A and C are owed money: \(40 + 30 = 70\). The circle A → B → C → A of 100 each cancels completely.</li>
+      <li><b>Size the default fund.</b> The CCP's stress test says closing out each member in extreme but plausible conditions would lose 420, 380, 300 and 150, against initial margin of 250, 240, 200 and 120. The losses beyond margin are 170, 140, 100 and 30. The <b>cover-2</b> standard requires the fund to survive the default of the two members with the largest such losses: \(170 + 140 = 310\).</li>
+      <li><b>Contributions.</b> Split 310 in proportion to the losses beyond margin: A 119.8, B 98.6, C 70.5, D 21.1.</li>
+    </ol>
+    <div class="answer">Netting cut the exposure from $390m to $70m, an 82% reduction. The price is concentration: all of it now sits with one institution, which must be able to survive its largest members failing. The cover-2 standard comes from the CPMI-IOSCO Principles for Financial Market Infrastructures of 2012, which require it of CCPs that are systemically important in several jurisdictions or have complex risk profiles; others must at least cover their largest member.</div>
+  </div></div>
+
+  <p>Now suppose member A defaults. The CCP must replace A's trades, usually by auctioning its portfolio to the other members, and any loss on the close-out runs down the waterfall. A has $250m of initial margin and $119.8m in the default fund; the CCP has committed $25m of its own capital, often called <b>skin in the game</b>; the survivors' contributions total $190.2m, and the rules let the CCP call on them for up to as much again in <b>assessments</b>.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Loss →</th><th>200</th><th>420</th><th>700</th><th>900</th></tr></thead>
+    <tbody>
+      <tr><td>A's IM (250)</td><td>200</td><td>250</td><td>250</td><td>250</td></tr>
+      <tr><td>A's fund (120)</td><td>0</td><td>120</td><td>120</td><td>120</td></tr>
+      <tr><td>CCP capital (25)</td><td>0</td><td>25</td><td>25</td><td>25</td></tr>
+      <tr><td>Survivors' fund (190)</td><td>0</td><td>25</td><td>190</td><td>190</td></tr>
+      <tr><td>Assessments (190)</td><td>0</td><td>0</td><td>115</td><td>190</td></tr>
+      <tr><td>Uncovered</td><td>0</td><td>0</td><td>0</td><td>125</td></tr>
+    </tbody>
+  </table></div>
+  <p>The table shows how much of each layer, in $m, losses of different sizes use. A loss of 420, A's stress loss, uses its own resources and the CCP's capital and takes 25 from the survivors: the cover-2 fund is sized so that this is affordable. A loss beyond every resource, 900 here, leaves 125 uncovered, and the CCP's <b>recovery plan</b> takes over: for example, cutting the variation margin it pays to members whose positions gained, or tearing up some contracts. Such tools are rarely used, but their existence decides who bears the last loss.</p>
+
+  <pre data-lang="python" data-title="ccp.py: netting, cover-2 and the default waterfall">&quot;&quot;&quot;Central clearing: multilateral netting, the default waterfall and cover-2 sizing of a default fund. Amounts in $m.&quot;&quot;&quot;
+
+def exposures(M):
+    &quot;&quot;&quot;M[i][j] = value to member i of its trades with member j (so M[j][i] = -M[i][j]).
+    Returns total bilateral exposure (what members could lose to each other) and total exposure when every trade
+    faces a CCP (each member&#x27;s trades are netted into one position against the CCP).&quot;&quot;&quot;
+    n = len(M)
+    bilateral = sum(max(M[i][j], 0.0) for i in range(n) for j in range(n) if i != j)
+    net = [sum(M[i][j] for j in range(n) if j != i) for i in range(n)]
+    return bilateral, sum(max(x, 0.0) for x in net), net
+
+LAYERS = (&quot;defaulter&#x27;s initial margin&quot;, &quot;defaulter&#x27;s default fund&quot;, &quot;CCP&#x27;s own capital&quot;, &quot;survivors&#x27; default fund&quot;, &quot;assessments on survivors&quot;)
+
+def waterfall(loss, im, df_defaulter, sitg, df_survivors, assessment):
+    &quot;&quot;&quot;Absorb a close-out loss layer by layer, in the order of LAYERS. Returns [(layer, size, used)] and what is
+    left uncovered (to be met by the CCP&#x27;s recovery tools, such as haircutting variation margin gains).&quot;&quot;&quot;
+    left, out = loss, []
+    for name, size in zip(LAYERS, (im, df_defaulter, sitg, df_survivors, assessment)):
+        used = min(size, max(left, 0.0))
+        out.append((name, size, used)); left -= used
+    return out, max(left, 0.0)
+
+def cover2(stress_losses, ims):
+    &quot;&quot;&quot;Default fund needed to cover the default of the two members with the largest stress losses beyond their IM.&quot;&quot;&quot;
+    uncovered = sorted((max(s - m, 0.0) for s, m in zip(stress_losses, ims)), reverse=True)
+    return sum(uncovered[:2])
+
+def contributions(fund, stress_losses, ims):
+    &quot;&quot;&quot;Split a default fund among members in proportion to their stress losses beyond IM.&quot;&quot;&quot;
+    u = [max(s - m, 0.0) for s, m in zip(stress_losses, ims)]
+    tot = sum(u)
+    return [fund * x / tot if tot else fund / len(u) for x in u]
+
+if __name__ == &quot;__main__&quot;:
+    # Four dealers (illustrative). A circle of offsetting trades plus some one-way positions.
+    M = [[0, 100, -100, 40],
+         [-100, 0, 100, -20],
+         [100, -100, 0, 30],
+         [-40, 20, -30, 0]]
+    bil, ccp, net = exposures(M)
+    print(f&quot;bilateral exposure {bil:.0f}; against a CCP {ccp:.0f}; net positions {net}&quot;)
+    stress, ims = [420, 380, 300, 150], [250, 240, 200, 120]
+    f = cover2(stress, ims)
+    print(f&quot;stress losses {stress}, IM {ims}: cover-2 default fund {f:.0f}; contributions {[round(c, 1) for c in contributions(f, stress, ims)]}&quot;)
+    c = contributions(f, stress, ims)
+    print(f&quot;member A defaults: its IM 250 and default fund share {c[0]:.1f}; survivors&#x27; share {f - c[0]:.1f}; CCP capital 25; assessments up to 1x&quot;)
+    for loss in (200, 420, 700, 900):
+        w, gap = waterfall(loss, im=250, df_defaulter=c[0], sitg=25, df_survivors=f - c[0], assessment=f - c[0])
+        print(f&quot;loss {loss}: &quot; + &quot;; &quot;.join(f&quot;{n} {u:.0f}/{s:.0f}&quot; for n, s, u in w if u &gt; 0) + f&quot;; uncovered {gap:.0f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">bilateral exposure 390; against a CCP 70; net positions [40, -20, 30, -50]
+stress losses [420, 380, 300, 150], IM [250, 240, 200, 120]: cover-2 default fund 310; contributions [119.8, 98.6, 70.5, 21.1]
+member A defaults: its IM 250 and default fund share 119.8; survivors&#x27; share 190.2; CCP capital 25; assessments up to 1x
+loss 200: defaulter&#x27;s initial margin 200/250; uncovered 0
+loss 420: defaulter&#x27;s initial margin 250/250; defaulter&#x27;s default fund 120/120; CCP&#x27;s own capital 25/25; survivors&#x27; default fund 25/190; uncovered 0
+loss 700: defaulter&#x27;s initial margin 250/250; defaulter&#x27;s default fund 120/120; CCP&#x27;s own capital 25/25; survivors&#x27; default fund 190/190; assessments on survivors 115/190; uncovered 0
+loss 900: defaulter&#x27;s initial margin 250/250; defaulter&#x27;s default fund 120/120; CCP&#x27;s own capital 25/25; survivors&#x27; default fund 190/190; assessments on survivors 190/190; uncovered 125</pre>
+
+  <div class="demo"><div class="demo-head"><span>🏛️</span><h4>Clearing House</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-ccp"></div></div>
+
+  <p>The waterfall is not only theory. In September 2018 a single member of Nasdaq Clearing, an individual trader with a large position in the spread between Nordic and German power prices, defaulted when the spread moved sharply. His margin did not cover the loss of closing the position out; Nasdaq used about €7m of its own capital, and then about €107m of the other members' default fund, around two thirds of it. Members then had to replenish the fund. The episode showed that a small member can hurt a fund sized for large ones, and that skin in the game small enough to be used up first gives the CCP little reason to be careful.</p>
+
+  <details class="deep"><summary>March 2020: when margin itself became a source of stress</summary><div class="deep-body">
+    <p>CCP margin models use recent volatility. When volatility jumped in March 2020, margin requirements jumped too: a review by the Basel Committee, CPMI and IOSCO found that initial margin at CCPs rose by about $300bn during the month, on top of very large variation margin payments. No major CCP failed, and every member paid. But the calls arrived when everyone needed cash, and they forced some firms to sell assets, adding to the dash for cash in FI5.2. This is <b>procyclicality</b>: margin that rises in a crisis protects the CCP and drains liquidity from everyone else. CCPs reduce it with floors on volatility, buffers built in calm times, and longer look-back periods, at the cost of higher margin in normal markets. The trade-off has no free answer, which is why FI5.5 treats margin increases as an outflow to plan for.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI5.3</span>
+    <ol>
+      <li>Three members each have trades worth +50 against the next member and −50 against the previous one, in a circle. Find the bilateral exposure and the exposure against a CCP.</li>
+      <li>In the worked example, what close-out loss on A's default would exactly use up the survivors' default fund without any assessments?</li>
+      <li>In the Clearing House lab, set the CCP's own capital to 0 and the defaulter's default fund to 0. What happens to the loss of 420, and why do members prefer CCPs to put more of their own capital first?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Bilateral \(3 \times 50 = 150\); each member's net position is \(50 - 50 = 0\), so against a CCP the exposure is 0.</p>
+      <p><b>2.</b> \(250 + 119.8 + 25 + 190.2 = 585\).</p>
+      <p><b>3.</b> After A's initial margin of 250, the remaining 170 falls straight on the survivors' fund. Capital that a CCP loses first gives its owners a reason to set margin and admit members carefully; a CCP whose own money comes last, or is small, earns fees from volume while its members carry the risk.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Clearing">
+    <div class="q" data-answer="3">
+      <div class="q-text">A circle of offsetting trades between three members, cleared through a CCP, leaves an exposure of…</div>
+      <div class="q-opts"><button class="q-opt">The sum of the trades</button><button class="q-opt">The largest trade</button><button class="q-opt">Half the sum</button><button class="q-opt">Zero</button></div>
+      <div class="q-explain"><b>Zero.</b> Each member's net position is nil.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In a default waterfall, the first resource used is…</div>
+      <div class="q-opts"><button class="q-opt">The defaulter's initial margin</button><button class="q-opt">The survivors' default fund</button><button class="q-opt">The CCP's capital</button><button class="q-opt">Assessments on survivors</button></div>
+      <div class="q-explain"><b>Defaulter pays first.</b> Then its default fund share, the CCP's capital, and only then the survivors.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">"Cover-2" means the default fund must cover…</div>
+      <div class="q-opts"><button class="q-opt">Twice the largest member's margin</button><button class="q-opt">Two days of variation margin</button><button class="q-opt">The default of the two members with the largest stress losses beyond margin</button><button class="q-opt">Two standard deviations of daily losses</button></div>
+      <div class="q-explain"><b>Two largest uncovered stress losses</b>, in extreme but plausible conditions.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Margin that rises sharply in a crisis is called procyclical because it…</div>
+      <div class="q-opts"><button class="q-opt">Rises with interest rates</button><button class="q-opt">Drains cash from firms exactly when cash is scarcest</button><button class="q-opt">Is set by the business cycle</button><button class="q-opt">Rewards members that trade most</button></div>
+      <div class="q-explain"><b>It amplifies stress</b>, as in March 2020.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="spirals">
+  <div class="section-head">
+    <span class="section-num">FI5.4</span>
+    <div><h2>When the Plumbing Fails</h2><p>Liquidity spirals in UK pension funds in 2022, and the race to sell after Archegos in 2021.</p></div>
+  </div>
+
+  <p class="lead-p">Each tool in this chapter makes the system safer in normal times: collateral protects lenders, haircuts protect against price falls, margin calls keep exposures small. Together they can also turn a price move into a forced sale, because each of them demands cash at the moment prices fall. When the firms that must sell are large and hold the same assets, their sales move prices further, which triggers new calls. Markus Brunnermeier and Lasse Pedersen called this a <b>liquidity spiral</b>. It is how solvent investors end up selling at the worst prices, and why central banks sometimes step into markets that have no credit problem at all.</p>
+
+  <h3 id="ldi">The UK pension crisis of September 2022</h3>
+  <p>Many UK defined-benefit pension schemes promise payments decades ahead. As long-term gilt yields fall, the present value of those promises rises, so schemes hedge with <b>liability-driven investment</b> (LDI): funds that hold long gilts, often financed in gilt repo, and receive fixed in interest rate swaps. The hedges were leveraged, so that a scheme could hedge most of its interest rate risk while keeping assets in equities and other growth investments. When yields rise, the scheme's liabilities fall, which is good for its solvency, but the hedges lose value at once, and the losses are payable in cash and collateral the next day. Solvency improves while liquidity drains.</p>
+  <p>On Friday 23 September 2022 the government announced large unfunded tax cuts in a fiscal statement. Gilt yields rose faster than in any comparable period in decades. LDI funds needed collateral, sold gilts to raise it, and the sales pushed yields higher. The Bank of England's data show how fast:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>2022</th><th>20y</th><th>10y</th><th>5y</th><th>Event</th></tr></thead>
+    <tbody>
+      <tr><td>22 Sep</td><td>3.88%</td><td>3.55%</td><td>3.50%</td><td>The day before</td></tr>
+      <tr><td>23 Sep</td><td>4.09%</td><td>3.84%</td><td>3.96%</td><td>Fiscal statement</td></tr>
+      <tr><td>26 Sep</td><td>4.47%</td><td>4.18%</td><td>4.37%</td><td></td></tr>
+      <tr><td>27 Sep</td><td>4.87%</td><td>4.43%</td><td>4.52%</td><td>+99bp at 20 years since 22 Sep</td></tr>
+      <tr><td>28 Sep</td><td>4.02%</td><td>4.05%</td><td>4.23%</td><td>Bank of England will buy long gilts</td></tr>
+      <tr><td>11 Oct</td><td>4.96%</td><td>4.48%</td><td>4.44%</td><td></td></tr>
+      <tr><td>14 Oct</td><td>4.93%</td><td>4.39%</td><td>4.20%</td><td>Last day of purchases</td></tr>
+      <tr><td>31 Oct</td><td>3.86%</td><td>3.62%</td><td>3.57%</td><td>After the reversal of the tax cuts</td></tr>
+    </tbody>
+  </table></div>
+  <p>The 20-year yield rose 99bp in three business days. On 28 September the Bank announced temporary purchases of long-dated gilts, up to £5bn a day at first, to restore orderly market conditions, and stated that they would end on 14 October. The 20-year yield fell 85bp that day, although the Bank bought only about £1bn in its first operation: the promise of a buyer was enough to stop forced sellers driving prices. Yields rose again before the end date, peaking at 5.04% on 12 October, and fell after the government reversed most of the tax cuts. In total the Bank bought about £19bn of gilts. The 5-year yield rose less than the 20-year in the first days, which points at the cause: forced selling was concentrated in the long gilts that LDI funds held.</p>
+
+  <div class="eq"><span class="eq-label">How much a spiral amplifies a shock</span>
+    $$\Delta y_{\text{total}} = \frac{\Delta y_0}{1 - k}, \qquad k = v \times \lambda$$
+    <dl class="eq-legend"><dt>\(\Delta y_0\)</dt><dd>the initial shock to yields, in bp</dd><dt>\(v\)</dt><dd>collateral needed per 1bp rise in yields (£bn per bp)</dd><dt>\(\lambda\)</dt><dd>price impact: the rise in yields per £1bn of forced sales (bp per £bn)</dd><dt>\(k\)</dt><dd>the feedback: the extra collateral called for by selling £1bn</dd></dl>
+    <p class="eq-plain">Each round of selling raises yields by a fraction \(k\) of the round before, so the total is a geometric series. If \(k\) is near 1 the shock is multiplied many times; if \(k \ge 1\) there is no limit except running out of things to sell. A cash buffer \(B\) removes the first \(B\) of sales and cuts the total to \(\Delta y_0 + \lambda (v\,\Delta y_0 - B)/(1 - k)\).</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A liquidity spiral, day by day (illustrative model)</div><div class="w-body">
+    <p>LDI funds need £0.15bn of collateral for each 1bp rise in yields and hold £5bn of spare cash. Each £1bn of gilts they sell raises yields by 4bp, and the market can absorb at most £6bn of their sales a day. Yields jump 100bp.</p>
+    <ol class="w-steps">
+      <li><b>Day 1.</b> Call \(0.15 \times 100 = 15.00\). Cash pays 5.00; they sell the maximum 6.00; 4.00 is unmet.</li>
+      <li><b>Day 2.</b> Yesterday's sales raise yields \(6 \times 4 = 24\)bp: a new call of 3.60, plus the 4.00 unmet. They sell 6.00 again; 1.60 is still unmet.</li>
+      <li><b>Day 3.</b> Another 24bp: call 3.60 plus 1.60 = 5.20, all sold. Day 4: \(5.2 \times 4 = 20.8\)bp, and from then on each day's move is 0.6 of the day before.</li>
+      <li><b>Total.</b> \(k = 0.15 \times 4 = 0.6\), so \(\Delta y = 100 + 4(15 - 5)/0.4 = 200\)bp, with £25bn of gilts sold. The daily limit delayed the sales but did not reduce them.</li>
+    </ol>
+    <div class="answer">A 100bp shock became 200bp. The model then shows what helps. If pension schemes add £3bn of cash a day from day 2, yields rise 142bp and sales fall to £10.6bn. If a central bank buys up to £5bn a day of what is sold from day 2, yields rise 128bp. If the market were deeper, so that sales moved yields only 1bp per £1bn, the total would be 112bp. These numbers come from an illustrative model, not an estimate of 2022, but the direction of each effect matches what happened.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="spiral.py: a liquidity spiral and a fire sale">&quot;&quot;&quot;Two fire sales, as simple models (illustrative parameters, not estimates).
+1. A liquidity spiral in leveraged liability-driven investment (LDI) funds: yields rise, swap and repo positions need
+   collateral, funds sell gilts to raise it, the sales push yields up further, and that creates new collateral calls.
+2. Prime brokers selling a defaulted client&#x27;s shares one after another: the first to sell gets the best prices.&quot;&quot;&quot;
+
+def ldi_spiral(shock_bp, pv01, buffer, holdings, impact, sell_cap, recap=0.0, recap_from=3, cb_buy=0.0, cb_from=99, days=15):
+    &quot;&quot;&quot;Day-by-day simulation, amounts in GBP bn, yields in bp.
+    pv01: collateral needed per 1bp rise in yields; buffer: cash available on day 1; holdings: gilts the funds can sell;
+    impact: bp yields rise per GBP 1bn of net gilt sales; sell_cap: most the market absorbs from the funds in a day;
+    recap: cash pension schemes add each day from day recap_from; cb_buy: the most a central bank buys a day, from day
+    cb_from, of the gilts the funds sell (it buys only what is being sold, so it cannot push yields below where they started).
+    Returns one dict per day.&quot;&quot;&quot;
+    move, cash, unmet, out = float(shock_bp), buffer, 0.0, []
+    for day in range(1, days + 1):
+        call = pv01 * move                     # collateral to post (negative: collateral returned)
+        if day &gt;= recap_from: cash += recap
+        need = call + unmet
+        pay = min(cash, max(need, 0.0)) if need &gt; 0 else need
+        cash -= pay; need -= pay
+        sold = min(max(need, 0.0), holdings, sell_cap)
+        holdings -= sold; need -= sold
+        unmet = max(need, 0.0)
+        cb = min(cb_buy, sold) if day &gt;= cb_from else 0.0
+        out.append(dict(day=day, move=move, call=call, paid_cash=max(pay, 0.0), sold=sold, cb=cb, unmet=unmet, cash=cash, holdings=holdings))
+        move = impact * (sold - cb)            # tomorrow&#x27;s yield change comes from today&#x27;s net sales
+    return out
+
+def summary(path):
+    return dict(total_bp=sum(d[&quot;move&quot;] for d in path), sold=sum(d[&quot;sold&quot;] for d in path),
+                max_unmet=max(d[&quot;unmet&quot;] for d in path), days_unmet=sum(1 for d in path if d[&quot;unmet&quot;] &gt; 1e-9))
+
+def fire_sale(shares, banks, impact, p0):
+    &quot;&quot;&quot;Banks each hold `shares` (millions) of the same stock against one client and sell in turn, in the order given.
+    The price falls linearly by `impact` per million shares sold. Returns each bank&#x27;s average sale price.&quot;&quot;&quot;
+    out, sold = [], 0.0
+    for b in banks:
+        start = p0 - impact * sold
+        end = start - impact * shares
+        out.append((b, (start + end) / 2)); sold += shares
+    return out
+
+if __name__ == &quot;__main__&quot;:
+    base = dict(shock_bp=100, pv01=0.15, buffer=5, holdings=40, impact=4.0, sell_cap=6)
+    for label, kw in ((&quot;no help&quot;, {}), (&quot;schemes add 3bn of cash a day from day 2&quot;, dict(recap=3, recap_from=2)),
+                      (&quot;central bank buys up to 5bn a day from day 2&quot;, dict(cb_buy=5, cb_from=2)),
+                      (&quot;smaller price impact (1bp per bn)&quot;, dict(impact=1.0))):
+        p = ldi_spiral(**{**base, **kw}); s = summary(p)
+        print(f&quot;{label:42s} yields {s[&#x27;total_bp&#x27;]:+.0f}bp, gilts sold {s[&#x27;sold&#x27;]:.1f}bn, largest unmet call {s[&#x27;max_unmet&#x27;]:.1f}bn, days with unmet calls {s[&#x27;days_unmet&#x27;]}&quot;)
+    print(&quot;day by day, no help:&quot;)
+    for d in ldi_spiral(**base)[:6]:
+        print(f&quot;  day {d[&#x27;day&#x27;]}: yields {d[&#x27;move&#x27;]:+.1f}bp, call {d[&#x27;call&#x27;]:.2f}, paid from cash {d[&#x27;paid_cash&#x27;]:.2f}, sold {d[&#x27;sold&#x27;]:.2f}, unmet {d[&#x27;unmet&#x27;]:.2f}&quot;)
+    for order in ([&quot;A&quot;, &quot;B&quot;, &quot;C&quot;, &quot;D&quot;],):
+        print(&quot;fire sale, 4 banks x 30m shares, price 100, impact 0.4 per m shares:&quot;,
+              &quot;, &quot;.join(f&quot;{b} {p:.0f}&quot; for b, p in fire_sale(30, order, 0.4, 100)))</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">no help                                    yields +200bp, gilts sold 25.0bn, largest unmet call 4.0bn, days with unmet calls 2
+schemes add 3bn of cash a day from day 2   yields +142bp, gilts sold 10.6bn, largest unmet call 4.0bn, days with unmet calls 1
+central bank buys up to 5bn a day from day 2 yields +128bp, gilts sold 14.2bn, largest unmet call 4.0bn, days with unmet calls 2
+smaller price impact (1bp per bn)          yields +112bp, gilts sold 11.8bn, largest unmet call 4.0bn, days with unmet calls 1
+day by day, no help:
+  day 1: yields +100.0bp, call 15.00, paid from cash 5.00, sold 6.00, unmet 4.00
+  day 2: yields +24.0bp, call 3.60, paid from cash 0.00, sold 6.00, unmet 1.60
+  day 3: yields +24.0bp, call 3.60, paid from cash 0.00, sold 5.20, unmet 0.00
+  day 4: yields +20.8bp, call 3.12, paid from cash 0.00, sold 3.12, unmet 0.00
+  day 5: yields +12.5bp, call 1.87, paid from cash 0.00, sold 1.87, unmet 0.00
+  day 6: yields +7.5bp, call 1.12, paid from cash 0.00, sold 1.12, unmet 0.00
+fire sale, 4 banks x 30m shares, price 100, impact 0.4 per m shares: A 94, B 82, C 70, D 58</pre>
+
+  <div class="demo"><div class="demo-head"><span>🌀</span><h4>Liquidity Spiral</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-spiral"></div></div>
+
+  <p>After the crisis the Bank's Financial Policy Committee recommended that LDI funds hold enough resilience to withstand a rise in yields of about 250bp without help, far more than the buffers many held in 2022. In the model's terms that is a larger \(B\), which makes it far less likely that the first round of selling starts at all. Schemes that could not meet calls in time had their positions closed by their counterparties, who then sold the gilts themselves: the same sales, by someone else.</p>
+
+  <h3 id="archegos">Archegos: the race to sell first</h3>
+  <p>Archegos Capital Management was a family office that built very large positions in a handful of stocks in 2020 and 2021, mostly through <b>total return swaps</b> with several prime brokers. A total return swap pays the client the return on a stock and charges it a financing rate; the bank holds the stock as its hedge and asks the client for margin. Because Archegos held swaps, not shares, it did not have to disclose its stakes, and each bank saw only its own positions, not that the same few stocks were being financed by its competitors as well. In late March 2021 one of those stocks, ViacomCBS, fell after the company announced a share sale; Archegos could not meet its margin calls, and its prime brokers had to sell the hedges.</p>
+  <p>All of them held the same stocks, and all needed to sell. The ones that sold large blocks quickly got the best prices; the slower ones sold into a falling market. Credit Suisse lost about $5.5bn and Nomura about $2.9bn. A report commissioned by Credit Suisse's board, published in July 2021, found that the bank's margin on Archegos's swaps had been set when trades were opened and did not rise as the positions grew and became more concentrated. Archegos's founder, Bill Hwang, was convicted of fraud and market manipulation in 2024.</p>
+
+  <div class="worked"><div class="w-head">Who loses in a fire sale (illustrative)</div><div class="w-body">
+    <p>Four banks each hold 30m shares of the same stock, at $100, as hedges for one client's swaps. The client has posted margin of $20 a share and defaults. Each million shares sold pushes the price down $0.40, and the banks sell one after another.</p>
+    <ol class="w-steps">
+      <li><b>Bank A sells first</b>: price falls from 100 to 88, average 94. Loss per share 6, covered by the $20 margin.</li>
+      <li><b>Bank B</b>: 88 to 76, average 82. Loss 18, still covered.</li>
+      <li><b>Bank C</b>: 76 to 64, average 70. Loss 30, of which 10 is not covered: \(10 \times 30\text{m} = \$300\)m.</li>
+      <li><b>Bank D</b>: 64 to 52, average 58. Loss 42, of which 22 is not covered: $660m.</li>
+    </ol>
+    <div class="answer">The same margin, the same stock and the same client produce no loss for the first two banks and $960m for the last two. The order does not change the total fall in the price; it changes who bears it. A bank that knows it may have to sell into a crowded trade needs margin set for the whole market's position, not only its own.</div>
+  </div></div>
+
+  <details class="deep"><summary>Brunnermeier and Pedersen: loss spirals and margin spirals</summary><div class="deep-body">
+    <p>In "Market Liquidity and Funding Liquidity" (2009), Brunnermeier and Pedersen describe two spirals that feed each other. In a <b>loss spiral</b>, a leveraged investor's losses reduce its capital, so it must sell to keep its leverage, and its sales cause further losses. In a <b>margin spiral</b>, falling prices raise volatility, lenders raise margins and haircuts, and the investor must sell even more to fund a smaller position. Market liquidity (how easily an asset can be sold) and funding liquidity (how easily a trader can borrow against it) then dry up together. The LDI crisis was mainly a margin spiral on collateral calls; Archegos was a fire sale by lenders; the September 2019 repo spike was a pure shortage of funding liquidity. The common lesson is that liquidity is not a property of an asset alone: it depends on who else holds it and how they are financed.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI5.4</span>
+    <ol>
+      <li>In the Liquidity Spiral lab, keep the defaults and raise the cash buffer until no call goes unmet. What buffer does it take, and how much does the total yield rise fall?</li>
+      <li>With \(v = 0.15\) and no buffer or limits, what price impact \(\lambda\) makes the spiral explode? Check it in the lab.</li>
+      <li>In the fire-sale example, what margin per share would have left Bank D with no loss? What would that margin have been as a percentage of the initial price?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> With a buffer of 9 the first day's call of 15 is met by 9 of cash and 6 of sales, and every later call fits within the daily limit. The total falls to \(100 + 4(15 - 9)/0.4 = 160\)bp, against 200bp with a buffer of 5. A buffer of 8 is not quite enough: 1.0 goes unmet on day 1.</p>
+      <p><b>2.</b> The spiral explodes when \(k = 0.15\lambda \ge 1\), so \(\lambda \ge 6.67\)bp per £bn. In the lab, set \(\lambda\) to 7: the funds sell all £40bn of their gilts, calls go unmet every day, and yields rise 380bp in fifteen days. Even 6.5 does the same in the lab: with \(k = 0.975\) the funds would need to sell \(10/0.025 = 400\), ten times what they hold.</p>
+      <p><b>3.</b> Bank D's average price is 58, a loss of 42 a share, so a margin of $42 a share, or 42% of the price. Banks that financed concentrated positions needed far larger margins than they would set for a small, liquid holding.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Spirals">
+    <div class="q" data-answer="1">
+      <div class="q-text">When gilt yields rose in 2022, UK pension schemes using LDI were…</div>
+      <div class="q-opts"><button class="q-opt">Insolvent, because their assets fell</button><button class="q-opt">Better funded, but short of cash for collateral calls</button><button class="q-opt">Unaffected, because they were hedged</button><button class="q-opt">Forced to buy gilts</button></div>
+      <div class="q-explain"><b>Solvency up, liquidity down.</b> Liabilities fell more than assets, but hedge losses were payable at once.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">In the spiral formula, \(k = v \times \lambda\) is…</div>
+      <div class="q-opts"><button class="q-opt">The initial shock</button><button class="q-opt">The cash buffer</button><button class="q-opt">The extra collateral called for by each £1bn of forced sales</button><button class="q-opt">The central bank's purchases</button></div>
+      <div class="q-explain"><b>The feedback ratio.</b> Total move \(= \Delta y_0/(1 - k)\).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why could Archegos build such large positions unnoticed?</div>
+      <div class="q-opts"><button class="q-opt">It held total return swaps with several banks, so it disclosed no stakes and each bank saw only its own trades</button><button class="q-opt">It bought shares through a CCP</button><button class="q-opt">It used only cash</button><button class="q-opt">Its trades were in government bonds</button></div>
+      <div class="q-explain"><b>Swaps split across prime brokers</b> hid the concentration.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">On 28 September 2022 the 20-year gilt yield fell 85bp mainly because…</div>
+      <div class="q-opts"><button class="q-opt">The Bank of England bought £19bn that day</button><button class="q-opt">Inflation data were better than expected</button><button class="q-opt">The tax cuts were reversed</button><button class="q-opt">The Bank announced it would buy long gilts, so forced sellers had a buyer</button></div>
+      <div class="q-explain"><b>The announcement.</b> It bought about £1bn that day; the reversal of the tax cuts came later.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="liquidity">
+  <div class="section-head">
+    <span class="section-num">FI5.5</span>
+    <div><h2>A Liquidity Stress Test, and Checking It with AI</h2><p>Will the cash be there on the bad day? And is the code that says so correct?</p></div>
+  </div>
+
+  <p class="lead-p">Every case in FI5.4 had the same shape: a firm that was not insolvent could not produce cash fast enough. A <b>liquidity stress test</b> asks the question before the event. It lists every way a scenario can demand cash or collateral, measures the assets that could meet the demand after haircuts, and compares the two. Banks have had to do this since Basel III introduced the <b>liquidity coverage ratio</b>, which requires high-quality liquid assets to cover 30 days of stressed net outflows. Funds that use swaps and repo need the same discipline, and the UK regulator now expects it of LDI funds.</p>
+
+  <div class="eq"><span class="eq-label">Liquidity coverage under stress</span>
+    $$\text{Coverage} = \frac{\sum_i \text{MV}_i\,(1 - h_i)}{\text{VM} + \Delta\text{IM} + \text{Repo margin}}$$
+    <dl class="eq-legend"><dt>\(\text{MV}_i\), \(h_i\)</dt><dd>unencumbered liquid assets and their haircuts</dd><dt>VM</dt><dd>variation margin on derivatives in the scenario</dd><dt>\(\Delta\)IM</dt><dd>the rise in initial margin as volatility rises</dd><dt>Repo margin</dt><dd>\(\text{Cash} - \text{MV}_{\text{after}}\,(1 - h - \Delta h)\): falling bond prices and rising haircuts</dd></dl>
+    <p class="eq-plain">Coverage above 1 means the buffer meets the outflows. Below 1, the firm must sell assets, cut positions or find new funding in the middle of the stress, exactly when all three are hardest.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Three scenarios for a leveraged bond fund (illustrative)</div><div class="w-body">
+    <p>A fund receives fixed in swaps with a DV01 of $0.40m, has $60m of initial margin at a CCP, and finances $900m of bonds (DV01 $0.70m) in repo at a 2% haircut. Its buffer is $80m of cash, $60m of 6-month Treasury bills and $50m of unencumbered 5-year Treasuries. In the severe scenario, rates rise 100bp, initial margin rises 50% and repo haircuts rise 3 points.</p>
+    <ol class="w-steps">
+      <li><b>Variation margin.</b> \(0.40 \times 100 = \$40.0\)m.</li>
+      <li><b>Initial margin.</b> \(60 \times 0.50 = \$30.0\)m.</li>
+      <li><b>Repo margin.</b> Cash borrowed \(900 \times 0.98 = 882\). The bonds fall to \(900 - 0.70 \times 100 = 830\), which at a 5% haircut cover \(830 \times 0.95 = 788.5\). The call is \(882 - 788.5 = \$93.5\)m: 68.6 from the fall in price, 24.9 from the higher haircut.</li>
+      <li><b>Buffer.</b> \(80 + 60(0.995) + 50(0.98) = 188.7\). Coverage \(188.7/163.5 = 1.15\).</li>
+    </ol>
+    <div class="answer">The fund survives the severe scenario with 15% to spare. In the moderate one coverage is 2.52; in the extreme one (+150bp, IM doubled, haircuts +5 points) outflows reach $262.7m and coverage falls to 0.72, a shortfall of $74m. The largest outflow in every scenario is repo, not derivatives: the financing of the bond book, not the hedges, is what drains cash.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="liquidity.py: a liquidity stress test">&quot;&quot;&quot;A liquidity stress test for a fund that uses swaps and repo: how much cash and collateral a stress scenario
+demands, and whether the buffer covers it. Amounts in $m; the book and the scenarios are illustrative.&quot;&quot;&quot;
+from collateral import haircut
+
+BOOK = dict(
+    swap_dv01=0.40,          # $m gained or lost per 1bp move in swap rates (here: receiver swaps lose when rates rise)
+    im_posted=60.0,          # initial margin posted at the CCP
+    repo_bonds=900.0,        # market value of bonds financed in repo
+    repo_haircut=2.0,        # % haircut on that repo today
+    repo_bonds_dv01=0.70,    # $m change in value of those bonds per 1bp
+    buffer=[dict(name=&quot;cash&quot;, mv=80, kind=&quot;cash&quot;),
+            dict(name=&quot;Treasury bills&quot;, mv=60, kind=&quot;sovereign&quot;, years=0.5),
+            dict(name=&quot;5y Treasuries (unencumbered)&quot;, mv=50, kind=&quot;sovereign&quot;, years=5)],
+)
+
+SCENARIOS = {
+    &quot;moderate: +50bp, IM +20%, haircut +1pt&quot;: dict(rates_bp=50, im_up=0.20, haircut_up=1.0),
+    &quot;severe: +100bp, IM +50%, haircut +3pt&quot;: dict(rates_bp=100, im_up=0.50, haircut_up=3.0),
+    &quot;extreme: +150bp, IM +100%, haircut +5pt&quot;: dict(rates_bp=150, im_up=1.00, haircut_up=5.0),
+}
+
+def stress(book, sc):
+    &quot;&quot;&quot;Outflows by source and the buffer after haircuts. Bonds financed in repo lose value as rates rise, which
+    needs more collateral at the same haircut, and the lender may raise the haircut as well.&quot;&quot;&quot;
+    vm = book[&quot;swap_dv01&quot;] * sc[&quot;rates_bp&quot;]
+    im = book[&quot;im_posted&quot;] * sc[&quot;im_up&quot;]
+    bonds_after = book[&quot;repo_bonds&quot;] - book[&quot;repo_bonds_dv01&quot;] * sc[&quot;rates_bp&quot;]
+    cash_lent = book[&quot;repo_bonds&quot;] * (1 - book[&quot;repo_haircut&quot;] / 100)
+    repo_call = cash_lent - bonds_after * (1 - (book[&quot;repo_haircut&quot;] + sc[&quot;haircut_up&quot;]) / 100)
+    flows = dict(variation_margin=vm, initial_margin=im, repo_margin=max(repo_call, 0.0))
+    buf = sum(a[&quot;mv&quot;] * (1 - haircut(a[&quot;kind&quot;], a.get(&quot;years&quot;)) / 100) for a in book[&quot;buffer&quot;])
+    total = sum(flows.values())
+    return dict(flows=flows, total=total, buffer=buf, coverage=buf / total if total else float(&quot;inf&quot;))
+
+if __name__ == &quot;__main__&quot;:
+    for name, sc in SCENARIOS.items():
+        r = stress(BOOK, sc)
+        f = r[&quot;flows&quot;]
+        print(f&quot;{name}: VM {f[&#x27;variation_margin&#x27;]:.1f}, IM {f[&#x27;initial_margin&#x27;]:.1f}, repo {f[&#x27;repo_margin&#x27;]:.1f} -&gt; &quot;
+              f&quot;outflows {r[&#x27;total&#x27;]:.1f} vs buffer {r[&#x27;buffer&#x27;]:.1f}: coverage {r[&#x27;coverage&#x27;]:.2f}x&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">moderate: +50bp, IM +20%, haircut +1pt: VM 20.0, IM 12.0, repo 43.0 -&gt; outflows 75.0 vs buffer 188.7: coverage 2.52x
+severe: +100bp, IM +50%, haircut +3pt: VM 40.0, IM 30.0, repo 93.5 -&gt; outflows 163.5 vs buffer 188.7: coverage 1.15x
+extreme: +150bp, IM +100%, haircut +5pt: VM 60.0, IM 60.0, repo 142.7 -&gt; outflows 262.7 vs buffer 188.7: coverage 0.72x</pre>
+
+  <p>A real framework adds what this sketch leaves out: outflows inside the day, before the overnight margin cycle; collateral that cannot be moved in time, or that is in the wrong currency or the wrong place; the risk that a counterparty refuses to roll a repo at any haircut; investor redemptions in the same scenario; and actions with their own cost, such as selling the least liquid assets last. The test is only useful if it is linked to limits: a minimum coverage that triggers action before the stress, not during it.</p>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>Plumbing code fails in two ways: it reads real data wrongly, or it models a mechanism with a hidden assumption. This chapter's first drafts, written with an AI assistant, did both. The first was in the script that reads the New York Fed's files. It took each percentile straight from the JSON. On two days, 31 May 2019 and 5 August 2021, the Fed published the text "NA" instead of a number, and the first version stored that text in the data file without complaint:</p>
+  <pre data-lang="diff" data-title="The fix to the first data reader">--- plumbing_data_v1.py	2026-12-21 22:18:10.039510900 +0530
++++ plumbing_data.py	2026-12-21 22:18:10.151874600 +0530
+@@ -5,13 +5,17 @@
+ import csv, json, os, sys
+ from datetime import datetime
+ 
++def num(x):
++    &quot;&quot;&quot;A published number, or None: a few days carry &#x27;NA&#x27; instead of a percentile.&quot;&quot;&quot;
++    return float(x) if isinstance(x, (int, float)) else None
++
+ def rates(path, kind):
+     rows = json.load(open(path, encoding=&quot;utf-8&quot;))[&quot;refRates&quot;]
+     out = {}
+     for r in rows:
+         assert r[&quot;type&quot;] == kind, (path, r[&quot;type&quot;])
+         v = float(r[&quot;percentRate&quot;]); assert -1 &lt; v &lt; 20, (kind, r[&quot;effectiveDate&quot;], v)
+-        out[r[&quot;effectiveDate&quot;][:10]] = dict(rate=v, p1=r.get(&quot;percentPercentile1&quot;), p99=r.get(&quot;percentPercentile99&quot;), vol=r.get(&quot;volumeInBillions&quot;))
++        out[r[&quot;effectiveDate&quot;][:10]] = dict(rate=v, p1=num(r.get(&quot;percentPercentile1&quot;)), p99=num(r.get(&quot;percentPercentile99&quot;)), vol=num(r.get(&quot;volumeInBillions&quot;)))
+     return dict(sorted(out.items()))
+ 
+ def rrp(path):
+@@ -43,7 +47,8 @@
+     R = rrp(os.path.join(F, &quot;rrp.json&quot;))
+     G = gilts(os.path.join(F, &quot;boe_long.csv&quot;))
+     last = max(S)
+-    print(f&quot;SOFR {len(S)} days {min(S)} to {last}; latest {S[last][&#x27;rate&#x27;]:.2f}% (TGCR {T[last][&#x27;rate&#x27;]:.2f}%, BGCR {B[last][&#x27;rate&#x27;]:.2f}%, EFFR {E[last][&#x27;rate&#x27;]:.2f}%), volume ${S[last][&#x27;vol&#x27;]:,}bn&quot;)
++    na = [d for d, v in S.items() if v[&quot;p99&quot;] is None]
++    print(f&quot;SOFR {len(S)} days {min(S)} to {last}; latest {S[last][&#x27;rate&#x27;]:.2f}% (TGCR {T[last][&#x27;rate&#x27;]:.2f}%, BGCR {B[last][&#x27;rate&#x27;]:.2f}%, EFFR {E[last][&#x27;rate&#x27;]:.2f}%), volume ${S[last][&#x27;vol&#x27;]:,.0f}bn; percentiles not published on {len(na)} days ({&#x27;, &#x27;.join(na)})&quot;)
+     for d in (&quot;2019-09-13&quot;, &quot;2019-09-16&quot;, &quot;2019-09-17&quot;, &quot;2019-09-18&quot;, &quot;2019-09-19&quot;):
+         print(f&quot;  {d}: SOFR {S[d][&#x27;rate&#x27;]:.2f}% (99th percentile {S[d][&#x27;p99&#x27;]:.2f}%), TGCR {T[d][&#x27;rate&#x27;]:.2f}%, EFFR {E[d][&#x27;rate&#x27;]:.2f}%&quot;)
+     (hd, hv), _ = peak(S, &quot;2018-04-02&quot;, last, lambda v: v[&quot;rate&quot;])</pre>
+  <p>The data test found it, by crashing. Python will not compare a number with a piece of text, so the check that SOFR never exceeds its own 99th percentile stopped with an error that pointed at the bad rows:</p>
+  <pre data-lang="text" data-title="Output: python test_plumbing.py on the first version&#x27;s data file (folders removed from the paths)">Traceback (most recent call last):
+  File &quot;test_plumbing.py&quot;, line 21, in &lt;module&gt;
+    check(&quot;SOFR never above its own 99th percentile&quot;, all(r[2] is None or r[1] &lt;= r[2] for r in D[&quot;sofr&quot;]))
+  File &quot;test_plumbing.py&quot;, line 21, in &lt;genexpr&gt;
+    check(&quot;SOFR never above its own 99th percentile&quot;, all(r[2] is None or r[1] &lt;= r[2] for r in D[&quot;sofr&quot;]))
+TypeError: &#x27;&lt;=&#x27; not supported between instances of &#x27;float&#x27; and &#x27;str&#x27;</pre>
+  <p>That crash was the useful outcome. In a spreadsheet, functions such as AVERAGE skip text cells silently, and in JavaScript the same comparison quietly returns false. Missing values should be turned into an explicit "missing" at the moment the data are read, and counted in the output, as the fixed version does.</p>
+  <p>The second error was in the spiral model. The first version let the central bank buy its full daily amount every day from its start date, whether or not anyone was selling:</p>
+  <pre data-lang="diff" data-title="The fix to the first spiral model">--- spiral_v1.py	2026-12-21 22:17:22.951326200 +0530
++++ spiral.py	2026-12-21 22:16:44.531056300 +0530
+@@ -1,6 +1,4 @@
+-&quot;&quot;&quot;The first version of spiral.py, kept to show the error the tests catch: the central bank buys cb_buy every day
+-whether or not anyone is selling.
+-Two fire sales, as simple models (illustrative parameters, not estimates).
++&quot;&quot;&quot;Two fire sales, as simple models (illustrative parameters, not estimates).
+ 1. A liquidity spiral in leveraged liability-driven investment (LDI) funds: yields rise, swap and repo positions need
+    collateral, funds sell gilts to raise it, the sales push yields up further, and that creates new collateral calls.
+ 2. Prime brokers selling a defaulted client&#x27;s shares one after another: the first to sell gets the best prices.&quot;&quot;&quot;
+@@ -22,7 +20,7 @@
+         sold = min(max(need, 0.0), holdings, sell_cap)
+         holdings -= sold; need -= sold
+         unmet = max(need, 0.0)
+-        cb = cb_buy if day &gt;= cb_from else 0.0
++        cb = min(cb_buy, sold) if day &gt;= cb_from else 0.0
+         out.append(dict(day=day, move=move, call=call, paid_cash=max(pay, 0.0), sold=sold, cb=cb, unmet=unmet, cash=cash, holdings=holdings))
+         move = impact * (sold - cb)            # tomorrow&#x27;s yield change comes from today&#x27;s net sales
+     return out</pre>
+  <p>With the central bank buying up to £5bn a day from day 2, the first version reported that yields ended 103bp <i>below</i> where they started: from day 4, when the funds had stopped selling, the "central bank" kept buying gilts nobody offered and pushed yields down 20bp a day. The test that central bank purchases never raise yields passed, because the error made yields fall. What caught it was a bound taken from the economics: a buyer of last resort buys what forced sellers offer, so yields can never end below where the shock left them. The full tests:</p>
+  <pre data-lang="python" data-title="test_plumbing.py: data checks and properties of the collateral, clearing and spiral code">&quot;&quot;&quot;Checks on the downloaded data and properties of the collateral, clearing and spiral code on random cases.
+Run: python test_plumbing.py &lt;plumbing.json&gt; [spiral module, default spiral]&quot;&quot;&quot;
+import importlib, json, random, sys
+from collateral import haircut, collateral_value, cheapest_to_post, repo, margin_call
+from ccp import exposures, waterfall, cover2, contributions
+from liquidity import BOOK, stress
+SP = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;spiral&quot;)
+D = json.load(open(sys.argv[1]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data: dates strictly increasing, no weekends, values in range; two published facts reproduced
+from datetime import date
+for key in (&quot;sofr&quot;, &quot;tgcr&quot;, &quot;effr&quot;, &quot;rrp&quot;, &quot;gilt&quot;):
+    ds = [r[0] for r in D[key]]
+    check(&quot;dates strictly increasing and on weekdays&quot;, all(a &lt; b for a, b in zip(ds, ds[1:])) and all(date.fromisoformat(d).weekday() &lt; 5 for d in ds))
+check(&quot;rates and volumes in plausible ranges&quot;, all(-1 &lt; r[1] &lt; 20 for k in (&quot;sofr&quot;, &quot;tgcr&quot;, &quot;effr&quot;) for r in D[k]) and all(r[1] &gt;= 0 for r in D[&quot;rrp&quot;])
+      and all(-1 &lt; x &lt; 10 for r in D[&quot;gilt&quot;] for x in r[1:]))
+check(&quot;SOFR never above its own 99th percentile&quot;, all(r[2] is None or r[1] &lt;= r[2] for r in D[&quot;sofr&quot;]))
+S = {r[0]: r[1] for r in D[&quot;sofr&quot;]}
+check(&quot;published values: SOFR 5.25% on 17 Sep 2019, 4.17% on 17 Dec 2026&quot;, S[&quot;2019-09-17&quot;] == 5.25 and S[&quot;2026-12-17&quot;] == 4.17)
+
+rng = random.Random(56)
+KINDS = [(&quot;cash&quot;, None), (&quot;sovereign&quot;, 0.5), (&quot;sovereign&quot;, 3), (&quot;sovereign&quot;, 12), (&quot;corporate&quot;, 0.7), (&quot;corporate&quot;, 4), (&quot;corporate&quot;, 9), (&quot;equity&quot;, None)]
+for _ in range(3000):
+    # 2. Haircuts: never fall as maturity lengthens; the FX add-on is exactly 8 points
+    k = rng.choice([&quot;sovereign&quot;, &quot;corporate&quot;]); y1, y2 = sorted(rng.uniform(0.01, 30) for _ in range(2))
+    check(&quot;haircut never falls with maturity&quot;, haircut(k, y1) &lt;= haircut(k, y2))
+    check(&quot;FX mismatch adds exactly 8 points&quot;, abs(haircut(k, y1, &quot;EUR&quot;) - haircut(k, y1) - 8) &lt; 1e-12)
+    pool = []
+    for i in range(rng.randint(1, 6)):
+        kind, yrs = rng.choice(KINDS)
+        pool.append(dict(name=f&quot;a{i}&quot;, mv=rng.uniform(1, 100), kind=kind, years=yrs, currency=rng.choice([&quot;USD&quot;, &quot;USD&quot;, &quot;EUR&quot;]), cost_bp=rng.uniform(0, 80)))
+    total = collateral_value(pool)
+    check(&quot;collateral value is between 0 and market value&quot;, 0 &lt;= total &lt;= sum(a[&quot;mv&quot;] for a in pool) + 1e-9)
+    # 3. Cheapest to post: covers min(required, pool), never posts more than held, and costs no more than a random choice
+    req = rng.uniform(0, 1.2 * total)
+    posted, short = cheapest_to_post(pool, req)
+    byname = {a[&quot;name&quot;]: a for a in pool}
+    check(&quot;posts enough, or reports the shortfall&quot;, abs(sum(v for _, _, v in posted) + short - req) &lt; 1e-6 * max(req, 1) or (short == 0 and sum(v for _, _, v in posted) &gt;= req - 1e-6))
+    check(&quot;never posts more than is held&quot;, all(mv &lt;= byname[n][&quot;mv&quot;] + 1e-9 for n, mv, _ in posted))
+    cost = sum(mv * byname[n][&quot;cost_bp&quot;] for n, mv, _ in posted)
+    if short == 0:
+        order = pool[:]; rng.shuffle(order); left, alt = req, 0.0
+        for a in order:
+            keep = 1 - haircut(a[&quot;kind&quot;], a[&quot;years&quot;], a[&quot;currency&quot;]) / 100
+            mv = min(a[&quot;mv&quot;], max(left, 0) / keep); alt += mv * a[&quot;cost_bp&quot;]; left -= mv * keep
+        check(&quot;cheapest allocation costs no more than a random one&quot;, cost &lt;= alt + 1e-6)
+    # 4. Repo and margin calls
+    mv, h, r, d = rng.uniform(1, 500), rng.uniform(0, 20), rng.uniform(0, 0.08), rng.randint(1, 90)
+    x = repo(mv, h, r, d)
+    check(&quot;repurchase price = cash x (1 + r d/360)&quot;, abs(x[&quot;repurchase&quot;] - x[&quot;cash&quot;] * (1 + r * d / 360)) &lt; 1e-9 * mv)
+    lent, now = x[&quot;cash&quot;], mv * rng.uniform(0.7, 1.2)
+    c = margin_call(now, lent, h)
+    check(&quot;after the margin call, collateral covers the cash&quot;, (now + c) * (1 - h / 100) &gt;= lent - 1e-9)
+    # 5. Clearing: netting never increases exposure; positions net to zero; the waterfall in order
+    n = rng.randint(2, 6); M = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            v = rng.uniform(-100, 100); M[i][j], M[j][i] = v, -v
+    bil, cc, net = exposures(M)
+    check(&quot;CCP exposure &lt;= bilateral exposure&quot;, cc &lt;= bil + 1e-9)
+    check(&quot;net positions against the CCP sum to zero&quot;, abs(sum(net)) &lt; 1e-9)
+    sizes = [rng.uniform(0, 300) for _ in range(5)]; loss = rng.uniform(0, 1500)
+    w, gap = waterfall(loss, *sizes)
+    used = [u for _, _, u in w]
+    check(&quot;waterfall absorbs min(loss, resources); the rest is uncovered&quot;, abs(sum(used) - min(loss, sum(sizes))) &lt; 1e-9 and abs(gap - max(loss - sum(sizes), 0)) &lt; 1e-9)
+    check(&quot;no layer is used before the layers above it are exhausted&quot;, all(used[i] == 0 or all(abs(used[k] - sizes[k]) &lt; 1e-9 for k in range(i)) for i in range(5)))
+    st = [rng.uniform(0, 500) for _ in range(n)]; im = [rng.uniform(0, 400) for _ in range(n)]
+    f = cover2(st, im)
+    check(&quot;cover-2 fund covers any one member and contributions add up&quot;, all(f &gt;= s - m - 1e-9 for s, m in zip(st, im)) and abs(sum(contributions(f, st, im)) - f) &lt; 1e-9)
+    # 6. Spiral: more price impact or a bigger shock never means less selling; help never makes things worse;
+    #    and the central bank cannot push yields below where the shock left them
+    kw = dict(shock_bp=rng.uniform(0, 200), pv01=rng.uniform(0.01, 0.4), buffer=rng.uniform(0, 20), holdings=rng.uniform(5, 80),
+              impact=rng.uniform(0, 8), sell_cap=rng.uniform(1, 15), days=12)
+    s0 = SP.summary(SP.ldi_spiral(**kw))
+    s1 = SP.summary(SP.ldi_spiral(**{**kw, &quot;impact&quot;: kw[&quot;impact&quot;] * 1.5}))
+    check(&quot;more price impact never means less selling&quot;, s1[&quot;sold&quot;] &gt;= s0[&quot;sold&quot;] - 1e-9)
+    s2 = SP.summary(SP.ldi_spiral(**kw, recap=rng.uniform(0, 5), recap_from=rng.randint(1, 5)))
+    check(&quot;pension schemes adding cash never increases sales&quot;, s2[&quot;sold&quot;] &lt;= s0[&quot;sold&quot;] + 1e-9)
+    s3 = SP.summary(SP.ldi_spiral(**kw, cb_buy=rng.uniform(0, 10), cb_from=rng.randint(1, 5)))
+    check(&quot;central bank purchases never raise yields&quot;, s3[&quot;total_bp&quot;] &lt;= s0[&quot;total_bp&quot;] + 1e-9)
+    check(&quot;yields never end below where the shock left them&quot;, s3[&quot;total_bp&quot;] &gt;= kw[&quot;shock_bp&quot;] - 1e-9)
+    # 7. Fire sale: earlier sellers get better prices; the order does not change the total
+    banks = list(&quot;ABCDE&quot;)[:rng.randint(2, 5)]; sh, imp = rng.uniform(1, 50), rng.uniform(0, 1)
+    fs = SP.fire_sale(sh, banks, imp, 100)
+    rev = SP.fire_sale(sh, banks[::-1], imp, 100)
+    check(&quot;earlier sellers get better prices; order does not change the total&quot;,
+          all(a[1] &gt;= b[1] for a, b in zip(fs, fs[1:])) and abs(sum(p for _, p in fs) - sum(p for _, p in rev)) &lt; 1e-9)
+
+# 8. Liquidity stress: a harsher scenario never needs less
+for _ in range(1000):
+    a = dict(rates_bp=rng.uniform(0, 200), im_up=rng.uniform(0, 1.5), haircut_up=rng.uniform(0, 8))
+    b = {k: v * rng.uniform(1, 1.5) for k, v in a.items()}
+    check(&quot;a harsher scenario never needs less cash&quot;, stress(BOOK, b)[&quot;total&quot;] &gt;= stress(BOOK, a)[&quot;total&quot;] - 1e-9)
+
+print(f&quot;module {SP.__name__}: data checks plus 3,000 random cases&quot;)
+for name, n in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if n == 0 else &#x27;FAIL&#x27;}  {name}&quot; + (f&quot;  ({n} failures)&quot; if n else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_plumbing.py plumbing.json">module spiral: data checks plus 3,000 random cases
+  PASS  dates strictly increasing and on weekdays
+  PASS  rates and volumes in plausible ranges
+  PASS  SOFR never above its own 99th percentile
+  PASS  published values: SOFR 5.25% on 17 Sep 2019, 4.17% on 17 Dec 2026
+  PASS  haircut never falls with maturity
+  PASS  FX mismatch adds exactly 8 points
+  PASS  collateral value is between 0 and market value
+  PASS  posts enough, or reports the shortfall
+  PASS  never posts more than is held
+  PASS  cheapest allocation costs no more than a random one
+  PASS  repurchase price = cash x (1 + r d/360)
+  PASS  after the margin call, collateral covers the cash
+  PASS  CCP exposure &lt;= bilateral exposure
+  PASS  net positions against the CCP sum to zero
+  PASS  waterfall absorbs min(loss, resources); the rest is uncovered
+  PASS  no layer is used before the layers above it are exhausted
+  PASS  cover-2 fund covers any one member and contributions add up
+  PASS  more price impact never means less selling
+  PASS  pension schemes adding cash never increases sales
+  PASS  central bank purchases never raise yields
+  PASS  yields never end below where the shock left them
+  PASS  earlier sellers get better prices; order does not change the total
+  PASS  a harsher scenario never needs less cash</pre>
+  <pre data-lang="text" data-title="Output: python test_plumbing.py plumbing.json spiral_v1">module spiral_v1: data checks plus 3,000 random cases
+  PASS  dates strictly increasing and on weekdays
+  PASS  rates and volumes in plausible ranges
+  PASS  SOFR never above its own 99th percentile
+  PASS  published values: SOFR 5.25% on 17 Sep 2019, 4.17% on 17 Dec 2026
+  PASS  haircut never falls with maturity
+  PASS  FX mismatch adds exactly 8 points
+  PASS  collateral value is between 0 and market value
+  PASS  posts enough, or reports the shortfall
+  PASS  never posts more than is held
+  PASS  cheapest allocation costs no more than a random one
+  PASS  repurchase price = cash x (1 + r d/360)
+  PASS  after the margin call, collateral covers the cash
+  PASS  CCP exposure &lt;= bilateral exposure
+  PASS  net positions against the CCP sum to zero
+  PASS  waterfall absorbs min(loss, resources); the rest is uncovered
+  PASS  no layer is used before the layers above it are exhausted
+  PASS  cover-2 fund covers any one member and contributions add up
+  PASS  more price impact never means less selling
+  PASS  pension schemes adding cash never increases sales
+  PASS  central bank purchases never raise yields
+  FAIL  yields never end below where the shock left them  (2432 failures)
+  PASS  earlier sellers get better prices; order does not change the total
+  PASS  a harsher scenario never needs less cash</pre>
+  <p>The checks that found both errors compare the output with something outside the code: published values, the data's own internal limits, and economic bounds that any correct model must respect. Checks that only confirm an effect goes in the expected direction pass on the broken version too. The same lesson ran through every chapter of this guide: test round trips and bounds, not just shapes. Common errors to look for in plumbing code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Text such as "NA" kept as data</td><td>Crashes later, or is skipped silently</td></tr>
+      <tr><td>A response not bounded by what it responds to</td><td>A buyer buys what nobody sells</td></tr>
+      <tr><td>Cash × (1 + h) instead of cash ÷ (1 − h)</td><td>Margin calls slightly too small</td></tr>
+      <tr><td>Actual/365 for dollar repo</td><td>Interest 1.4% too low</td></tr>
+      <tr><td>Waterfall layers in the wrong order</td><td>Survivors pay before the defaulter</td></tr>
+      <tr><td>Netting across parties with no CCP or agreement</td><td>Exposure understated</td></tr>
+      <tr><td>Rates in percent mixed with decimals</td><td>Interest 100 times too large</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, a liquidity model:</p>
+  <pre data-lang="text" data-title="A prompt for testing a liquidity model">Below is a Python model of a leveraged fund&#x27;s liquidity under stress: margin
+calls on swaps, rising initial margin, repo margin from falling bond prices
+and rising haircuts, a buffer of liquid assets after haircuts, and a
+day-by-day simulation of forced sales in which each sale moves prices and
+an outside buyer may step in.
+
+Do not change the model. Instead:
+
+1. List every assumption it makes about timing (when calls are due, when
+   sales settle, when the buyer acts), units (percent or decimal, bp, $m)
+   and day counts, and say which could be wrong for a real fund.
+2. List properties any correct version must satisfy, written so that each
+   can be checked without using the model&#x27;s own formulas. Include bounds
+   from the economics, not only the direction of each effect: for example,
+   an outside buyer can only buy what is being sold, so prices can never
+   end above where the initial fall left them.
+3. Say how the code should treat missing or non-numeric values in its input
+   data, and write a test that feeds it such values and checks that they are
+   counted and reported, not silently dropped or compared as text.
+4. Write tests for every property on at least 1,000 random scenarios, and
+   print each failure with its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise FI5.5</span>
+    <ol>
+      <li>In the worked example, how large a cash buffer would bring coverage in the extreme scenario to exactly 1?</li>
+      <li>The fund could cut its repo-financed bonds from $900m to $600m (with DV01 falling in proportion). Recompute the repo margin in the severe scenario.</li>
+      <li>Why did "central bank purchases never raise yields" pass on the broken spiral model?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Outflows are $262.7m against $188.7m of buffer, so $74.0m more, for $154.0m of cash in place of $80m.</p>
+      <p><b>2.</b> DV01 \(0.70 \times 600/900 = 0.4667\). Cash borrowed \(600 \times 0.98 = 588\); bonds fall to \(600 - 46.67 = 553.33\), covering \(553.33 \times 0.95 = 525.67\). Call \(588 - 525.67 = \$62.3\)m, against $93.5m: two-thirds, as expected for a two-thirds book. Total outflows $132.3m, coverage 1.43.</p>
+      <p><b>3.</b> The bug made the central bank buy too much, which pushed yields down, not up. A test of the direction of an effect cannot see an effect that is too large in the right direction. Only a bound, yields never below the starting shock, rules it out.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Liquidity stress and testing">
+    <div class="q" data-answer="2">
+      <div class="q-text">In the worked example, the largest outflow in every scenario comes from…</div>
+      <div class="q-opts"><button class="q-opt">Variation margin on swaps</button><button class="q-opt">Initial margin at the CCP</button><button class="q-opt">Repo margin on the financed bonds</button><button class="q-opt">Investor redemptions</button></div>
+      <div class="q-explain"><b>Repo.</b> A large financed book, falling prices and rising haircuts.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Coverage of 0.72 means…</div>
+      <div class="q-opts"><button class="q-opt">The buffer meets only 72% of the outflows; the rest must come from sales or new funding</button><button class="q-opt">The fund is insolvent</button><button class="q-opt">The fund has 72% spare cash</button><button class="q-opt">The haircut is 72%</button></div>
+      <div class="q-explain"><b>A liquidity shortfall</b>, not necessarily insolvency.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The best place to deal with "NA" values in a data file is…</div>
+      <div class="q-opts"><button class="q-opt">In the chart</button><button class="q-opt">Nowhere: spreadsheets skip them</button><button class="q-opt">In the tests</button><button class="q-opt">When the data are read, turning them into an explicit missing value and counting them</button></div>
+      <div class="q-explain"><b>At the edge.</b> Everything downstream then sees a number or a clear gap.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which check caught the spiral model's unbounded central bank?</div>
+      <div class="q-opts"><button class="q-opt">Central bank purchases never raise yields</button><button class="q-opt">Yields never end below where the shock left them</button><button class="q-opt">More price impact never means less selling</button><button class="q-opt">Dates are on weekdays</button></div>
+      <div class="q-explain"><b>An economic bound.</b> The direction test passed on the broken code.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">FI5.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A dealer posts $50m of 7-year high-quality corporate bonds denominated in euros under a dollar margin agreement that uses the standardised schedule. What are they worth as collateral? What market value of 3-year Treasuries would count for the same amount?</li>
+      <li><span class="lvl e">warm-up</span>A fund delivers $200m of Treasuries in a 7-day repo at 4.20% with a 2% haircut. Find the cash received, the interest and the repurchase price.</li>
+      <li><span class="lvl m">core</span>A fund with $10m of capital finances Treasuries in repo at a 2% haircut and borrows as much as it can. How large is its position? The bonds fall 1%: what is the margin call? If the lender also raises the haircut to 4% on the same day, what is the call then?</li>
+      <li><span class="lvl m">core</span>Three members have these positions, value to the row member: A vs B +50, A vs C −30, B vs C +20. Find each member's net position against a CCP, the bilateral exposure and the exposure against the CCP. Then do the same for a circle in which each member is owed 50 by the next.</li>
+      <li><span class="lvl h">challenge</span>A member defaults with $300m of initial margin and $80m in the default fund. The CCP has $20m of capital in the waterfall, the survivors' contributions are $400m, and assessments are capped at 1× their contributions. How is a close-out loss of $600m shared? At what loss does the CCP's recovery plan start, and how much would be uncovered at $1,300m?</li>
+      <li><span class="lvl h">challenge</span>In the spiral model with no buffer and no daily limit, a 50bp shock hits funds that need £0.2bn of collateral per bp, and each £1bn of sales moves yields 3bp. Find the total rise in yields, the total sales, and the first four daily moves. What happens if the price impact is 6bp per £1bn? How much does a £5bn cash buffer reduce the total at 3bp?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> Haircut 8% for a corporate bond over 5 years, plus 8% for the currency: 16%. \(50 \times 0.84 = \$42\)m. Three-year Treasuries have a 2% haircut, so \(42/0.98 = \$42.86\)m of them count for the same.</p>
+      <p><b>2.</b> Cash \(200 \times 0.98 = \$196\)m. Interest \(196 \times 0.042 \times 7/360 = \$0.160067\)m, or $160,067. Repurchase price $196.160067m.</p>
+      <p><b>3.</b> Position \(10/0.02 = \$500\)m, with $490m borrowed. After a 1% fall the bonds are worth 495; the lender wants \(490/0.98 = 500\), a call of $5.0m, half the fund's capital. At a 4% haircut it wants \(490/0.96 = 510.42\): a call of $15.42m, more than the fund's entire capital, from a 1% price move and a 2-point change in haircut.</p>
+      <p><b>4.</b> Net positions: A \(50 - 30 = 20\), B \(-50 + 20 = -30\), C \(30 - 20 = 10\). Bilateral exposure \(50 + 20 + 30 = 100\); against the CCP \(20 + 10 = 30\). In the circle, bilateral exposure is 150 and every net position is zero, so the exposure against the CCP is 0.</p>
+      <p><b>5.</b> $600m: initial margin 300, default fund share 80, CCP capital 20, then 200 from the survivors' fund; no assessments. Total resources are \(300 + 80 + 20 + 400 + 400 = 1{,}200\), so recovery tools start above $1,200m, and a $1,300m loss leaves $100m uncovered.</p>
+      <p><b>6.</b> \(k = 0.2 \times 3 = 0.6\). Total \(50/0.4 = 125\)bp; sales \(0.2 \times 50/0.4 = £25\)bn. Daily moves 50, 30, 18, 10.8bp. At 6bp, \(k = 1.2\): each round is larger than the last and the spiral has no limit until the funds run out of gilts (run for 80 days with £10,000bn to sell, the model sells all of it and yields rise more than 60,000bp: the formula no longer applies). With a £5bn buffer at 3bp, the first-day sales fall from 10 to 5: total \(50 + 3 \times 5/0.4 = 87.5\)bp and sales £12.5bn, half as much selling from a buffer equal to half the first call.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">M. Brunnermeier and L. Pedersen, "Market Liquidity and Funding Liquidity"</span><span class="rl-meta">Review of Financial Studies, 2009</span><span class="rl-why">The theory of loss and margin spirals behind FI5.4.</span></li>
+    <li><span class="rl-title">Bank of England, Financial Stability Report</span><span class="rl-meta">December 2022</span><span class="rl-why">The Bank's account of the LDI episode, its intervention and the lessons for leveraged funds.</span></li>
+    <li><span class="rl-title">Paul, Weiss, report to the Special Committee of the Board of Credit Suisse Group on Archegos Capital Management</span><span class="rl-meta">July 2021</span><span class="rl-why">A detailed, public account of how a prime broker's risk management failed.</span></li>
+    <li><span class="rl-title">CPMI-IOSCO, Principles for Financial Market Infrastructures</span><span class="rl-meta">BIS, April 2012</span><span class="rl-why">The standards for CCPs, including cover-2 and the default waterfall.</span></li>
+    <li><span class="rl-title">BCBS-IOSCO, Margin requirements for non-centrally cleared derivatives</span><span class="rl-meta">BIS, 2015, amended 2020</span><span class="rl-why">The source of the standardised haircut schedule and the rules on segregating initial margin.</span></li>
+    <li><span class="rl-title">BCBS, CPMI and IOSCO, Review of margining practices</span><span class="rl-meta">BIS, September 2022</span><span class="rl-why">What happened to margin calls in March 2020, and the debate on procyclicality.</span></li>
+    <li><span class="rl-title">Federal Reserve Bank of New York, reference rates and reverse repo data</span><span class="rl-meta">newyorkfed.org</span><span class="rl-why">The data behind FI5.2, with the methodology for SOFR, BGCR and TGCR.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Collateral, repo, clearing, spirals and liquidity.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="VM and IM">Variation margin settles losses already incurred; initial margin covers losses that could build up before a close-out.</div>
+    <div class="flash" data-front="Standard haircuts">Government 0.5 / 2 / 4%, corporate 1 / 4 / 8% by maturity; equities 15%; plus 8% for a currency mismatch.</div>
+    <div class="flash" data-front="Cheapest to post">Rank assets by cost ÷ (1 − h). Example: Bunds, then Treasuries, then the corporate bond; keep the cash.</div>
+    <div class="flash" data-front="Wrong-way risk">Collateral that falls when the counterparty fails, such as its own shares.</div>
+    <div class="flash" data-front="Repo">A secured loan. Cash = MV(1 − h); repurchase = cash(1 + rd/360); leverage ≤ 1/h.</div>
+    <div class="flash" data-front="Margin call in repo">Cash ÷ (1 − h) − MV now. $98m lent at 2%, bonds 100 → 97: $3m.</div>
+    <div class="flash" data-front="TGCR, BGCR, SOFR">Tri-party; plus GCF; plus cleared bilateral repo. Volume-weighted medians, published daily by the New York Fed.</div>
+    <div class="flash" data-front="17 September 2019">SOFR 5.25%, 99th percentile 9.00%, against a 2.00–2.25% target: a shortage of cash.</div>
+    <div class="flash" data-front="ON RRP">The Fed's floor for repo rates. Peak $2,553.7bn on 30 Dec 2022; $0.5bn on 18 Dec 2026.</div>
+    <div class="flash" data-front="Netting">E(CCP) ≤ E(bilateral). Four dealers: $390m to $70m. A circle nets to zero.</div>
+    <div class="flash" data-front="Waterfall">Defaulter's IM, its default fund, CCP capital, survivors' fund, assessments, then recovery tools.</div>
+    <div class="flash" data-front="Cover-2">The default fund survives the two members with the largest stress losses beyond margin.</div>
+    <div class="flash" data-front="LDI 2022">20-year gilt +99bp in three days to 4.87%; −85bp on 28 Sep when the Bank said it would buy.</div>
+    <div class="flash" data-front="Spiral">Total = shock ÷ (1 − k), k = collateral per bp × bp per £bn sold. Buffers and buyers cut it.</div>
+    <div class="flash" data-front="Liquidity coverage">Buffer after haircuts ÷ (VM + ΔIM + repo margin). Severe: 188.7 ÷ 163.5 = 1.15.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a liquidity kit and the finished toolkit</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 5 of 5</span>
+    <p><b>What to build.</b> The last part of the fixed-income toolkit, and the piece that ties it together:</p>
+    <ol>
+      <li><b>A collateral and repo calculator</b>: haircuts on the standardised schedule, pool value, cheapest-to-post with concentration limits, repo cash flows, leverage and margin calls.</li>
+      <li><b>A money-market monitor</b>: download SOFR, TGCR, EFFR and the reverse repo series from the New York Fed's public API (keep the files, with source and download date), handle missing values explicitly, chart them, and write half a page on September 2019, March 2020 and the most recent quarter-end.</li>
+      <li><b>A clearing model</b>: multilateral netting, cover-2 sizing and the default waterfall, with a worked example of a member default.</li>
+      <li><b>A spiral simulator</b> with buffers, daily limits and an outside buyer, checked against the closed form \(\Delta y_0/(1 - k)\), and a one-page note comparing it with the 2022 gilt data from the Bank of England.</li>
+      <li><b>A liquidity stress test</b> of an illustrative leveraged book under three scenarios, reporting outflows by source, the buffer after haircuts and coverage.</li>
+      <li><b>An integrated stress day</b>: one scenario (for example, rates +100bp, credit spreads +150bp, haircuts +3 points, initial margin +50%) run through every chapter's code: bond and portfolio repricing (FI1), swap P&amp;L and margin (FI2), credit metrics of the issuers you analysed (FI3), spread and CDS marks (FI4) and liquidity coverage (FI5). Present it as a two-page risk memo: what was lost, what cash was demanded, whether the buffer held, and what you would change.</li>
+      <li><b>A toolkit README</b> at the top of the repository: what each of the five folders does, one command that runs every test, the data sources and dates, and an AI log for the whole toolkit, listing every error found and which test found it.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every number in every folder. At least twenty properties are tested on 1,000 or more random cases across the toolkit, including the bounds of FI5.5, and at least one test fails on a deliberately broken version kept in the repository. The stress day uses the same scenario numbers in every chapter's code, with no figures copied by hand. Every illustrative number is labelled; every real one has a source and date.</p>
+    <p><b>How to publish.</b> Add <code>05-collateral-liquidity/</code> to your <code>fixed-income-toolkit/</code> repository, and the README and stress-day memo at its top level. New York Fed and Bank of England data may be used with attribution; check each source's terms before republishing raw files. Do not publish dealer quotes or paid data.</p>
+    <p><b>How to use it in an interview.</b> Prepare a ten-minute walkthrough of the stress day: the scenario, the losses, the cash it demanded, and the one number you would watch first. Expect to be asked to explain a haircut and a margin call, what SOFR measures, why repo rates spiked in 2019, how a CCP's waterfall works, why the 2022 gilt crisis was about liquidity rather than solvency, and what a firm should have done differently in Archegos. A toolkit whose tests caught real errors, and which says so, shows the habits a risk, treasury or trading team looks for.</p>
+    <p><b>Time.</b> About 15 to 20 hours for this chapter's parts, and another 8 to 12 for the stress day and README. <b>Feeds:</b> the finished toolkit is a portfolio piece in its own right, and the stress-day memo is the kind of document that portfolio management and risk work, later in the Library, build on.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Money Market Monitor, choose 2025 – 2026 and find the days when SOFR traded 15bp or more above the fed funds rate. On what kinds of dates do they fall, and in which months?</li>
+      <li>In the Clearing House, find a seed and number of members for which netting cuts exposure by more than 80%, and one for which it cuts it by less than 40%. What makes the difference?</li>
+      <li>In the Liquidity Spiral, with the default shock, find the smallest central bank daily purchase, starting on day 2, that keeps the total rise below 150bp.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-fi-05.js"></script>
+</body>
+</html>

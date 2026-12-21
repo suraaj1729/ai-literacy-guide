@@ -125,8 +125,8 @@
       blurb: "Default, loss given default and expected loss; ratings, priority and structural subordination; leverage, coverage and cash-flow ratios from real 10-Ks (AT&T, Charter, Delta, Hertz); liquidity under stress with Delta in 2020; bankruptcy, the fulcrum and recovery with Hertz; testing AI-extracted filing data." },
     { id: 55, label: "FI4", guide: "fi", chapter: 4, file: "guide-fi-04-spreads.html", title: "Spreads, CDS and Relative Value", short: "Spreads & CDS", rgb: "20,184,166", icon: "📏", ready: true, sections: 5,
       blurb: "G-, I- and Z-spreads; what a spread pays for, with forty years of real FRED spread data; CDS hazard bootstrap, upfronts and CS01; Merton's model, calibration and distance to default; relative value, breakeven and the basis; testing AI-written credit pricers." },
-    { id: 56, label: "FI5", guide: "fi", chapter: 5, file: "guide-fi-05-collateral.html", title: "Collateral and Market Plumbing", short: "Collateral & plumbing", rgb: "20,184,166", icon: "🔗", ready: false, sections: 5,
-      blurb: "Margin, collateral, repo and central clearing, and what happens when they fail: the 2022 UK pension crisis, Archegos and the lessons for risk management." }
+    { id: 56, label: "FI5", guide: "fi", chapter: 5, file: "guide-fi-05-collateral.html", title: "Collateral and Market Plumbing", short: "Collateral & plumbing", rgb: "20,184,166", icon: "🔗", ready: true, sections: 5,
+      blurb: "Collateral, haircuts and the cheapest to post; repo, leverage and margin calls, with real New York Fed data on SOFR and the 2019 repo spike; central clearing, cover-2 and the default waterfall; liquidity spirals in the 2022 gilt crisis and the Archegos fire sale; a liquidity stress test; testing AI-written plumbing code." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
