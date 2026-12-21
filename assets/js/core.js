@@ -113,9 +113,9 @@
       blurb: "Driver-based revenue, capex, depreciation and working-capital schedules, the debt schedule and its circularity, and the checks that keep a three-statement model honest." },
     { id: 49, label: "ER3", guide: "er", chapter: 3, file: "guide-er-03-valuation.html", title: "Valuation", short: "Valuation", rgb: "234,179,8", icon: "💰", ready: true, sections: 5,
       blurb: "The cost of capital, free cash flow to the firm, the value-driver terminal value, economic profit, the bridge to value per share, multiples and justified multiples, stock pay, banks, the reverse DCF and checking a valuation drafted with AI." },
-    { id: 50, label: "ER4", guide: "er", chapter: 4, file: "guide-er-04-quality.html", title: "Earnings Quality and Red Flags", short: "Earnings quality", rgb: "234,179,8", icon: "🚩", ready: false, sections: 5,
+    { id: 50, label: "ER4", guide: "er", chapter: 4, file: "guide-er-04-quality.html", title: "Earnings Quality and Red Flags", short: "Earnings quality", rgb: "234,179,8", icon: "🚩", ready: true, sections: 5,
       blurb: "Accruals, cash conversion, capitalised costs, non-GAAP measures, pensions, intercorporate investments and currency translation, with the filings of companies that later collapsed." },
-    { id: 51, label: "ER5", guide: "er", chapter: 5, file: "guide-er-05-pitch.html", title: "From Model to Pitch", short: "Model to pitch", rgb: "234,179,8", icon: "🎤", ready: false, sections: 5,
+    { id: 51, label: "ER5", guide: "er", chapter: 5, file: "guide-er-05-pitch.html", title: "From Model to Pitch", short: "Model to pitch", rgb: "234,179,8", icon: "🎤", ready: true, sections: 5,
       blurb: "The variant view, catalysts and what would prove you wrong; writing a two-page note and a two-minute pitch; and a decision journal that measures your calibration." }
   ];
   var GUIDES = [
