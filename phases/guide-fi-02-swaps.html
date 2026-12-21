@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fixed Income 2 · Curves, Swaps and Margin — The One Guide</title>
+<meta name="description" content="How the floating-rate world works after LIBOR: SOFR and compounding in arrears checked against the New York Fed's published averages, interest-rate swaps and the swap curve, valuing a swap and its bucketed DV01, SOFR futures, caps and floors in the normal model, variation and initial margin under a CSA and at a clearing house, and testing AI-written swap and margin code.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="53" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Fixed Income · Chapter 2 · The One Guide Library</span>
+      <h1>Curves, Swaps and <span class="accent">Margin</span></h1>
+      <p class="lede">An interest-rate swap is the most traded derivative in the world: two parties exchange a fixed rate for a floating one on a notional amount that never changes hands. This chapter starts with the floating rate itself, SOFR, built from real New York Fed data; builds a swap curve and values swaps, caps and floors on it; and ends with the daily cash that moves between the two sides of every swap, which is where the risk of derivatives becomes the risk of running out of money.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>FI1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="62" cy="110" r="16" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="3"/><circle cx="158" cy="110" r="16" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="3"/><path d="M80 92 L140 92" stroke="rgba(var(--phase-rgb),.9)" stroke-width="4" stroke-linecap="round"/><path d="M132 84 L142 92 L132 100" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M140 128 Q130 120 120 128 T100 128 T80 128" fill="none" stroke="rgba(var(--phase-rgb),.6)" stroke-width="4" stroke-linecap="round"/><path d="M88 120 L78 128 L88 136" fill="none" stroke="rgba(var(--phase-rgb),.6)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="num">FI2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain what SOFR measures and why it replaced LIBOR, and compound it in arrears exactly as published averages and the SOFR Index do</li>
+      <li>Value both legs of an interest-rate swap, bootstrap a swap curve from par swap rates, and derive zero and forward rates from it</li>
+      <li>Value an existing swap, measure its DV01 and bucketed risk, and hedge it with quoted swaps</li>
+      <li>Price caps and floors in the normal model and use put-call parity with swaps; explain SOFR futures</li>
+      <li>Compute variation margin under a CSA and at a clearing house, explain initial margin, and test margin code with properties a correct implementation must satisfy</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The SOFR data is <b>real</b>: every fixing the Federal Reserve Bank of New York published from 3 October 2025 to 17 December 2026, and its SOFR Averages and Index to 18 December 2026, downloaded from its public markets data service. The SOFR swap curve is <b>illustrative</b>: dealer swap quotes are licensed data, so the curve is set at plausible spreads below the real Treasury par curve of 18 December 2026 used in FI1. The volatilities, the 60-day rate paths in the margin examples and the trades themselves are <b>illustrative</b> too. Every result was produced by the Python shown with it, and the labs run a port of that code checked against it case by case. Nothing here is a recommendation to trade any instrument.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The second part of your <b>fixed-income toolkit</b>: a SOFR module that reproduces the New York Fed's published averages for a date you choose, a swap curve and pricer with bucketed risk, caps and floors with a parity test, and a <b>margin calculator</b> with property tests and a short note on how much cash a swap book needs when rates move. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="sofr">
+  <div class="section-head">
+    <span class="section-num">FI2.1</span>
+    <div><h2>SOFR and the Money Market</h2><p>The floating rate every U.S. dollar swap now refers to, and how it becomes a coupon.</p></div>
+  </div>
+
+  <p class="lead-p">Every floating-rate instrument needs a reference rate: a published number that says what interest is owed for a period. For forty years that number was LIBOR, an estimate of what banks would pay to borrow from each other unsecured. It was replaced by rates built from real transactions; in U.S. dollars, the Secured Overnight Financing Rate. Understanding exactly how SOFR is measured and turned into a coupon is the foundation for everything else in this chapter.</p>
+
+  <div class="defn"><span class="defn-term">SOFR</span><p>The Secured Overnight Financing Rate: the volume-weighted median rate of overnight repurchase agreements (repo) backed by U.S. Treasury securities, across tri-party repo and centrally cleared bilateral repo. The Federal Reserve Bank of New York publishes it at about 8:00 a.m. Eastern time for the previous business day. On 17 December 2026 it was 4.17%, from $3,257 billion of transactions, with the middle 98% of trades between 4.13% and 4.24%.</p></div>
+  <div class="defn"><span class="defn-term">Repo</span><p>A loan secured by securities: one party sells Treasuries and agrees to buy them back the next day at a slightly higher price. The difference is the interest. Because the lender holds Treasuries as collateral, a repo rate carries almost no credit risk, which is the point of using it as a reference rate. FI5 looks at repo as part of market plumbing.</p></div>
+
+  <h3 id="libor">From LIBOR to SOFR</h3>
+  <p>LIBOR was set each morning from banks' answers to the question "at what rate could you borrow?". After 2008 there were few real unsecured interbank loans behind those answers, and from 2012 regulators in several countries fined banks for having manipulated their submissions. The official sector chose replacements based on transactions; in the U.S., the Alternative Reference Rates Committee chose SOFR, first published in April 2018. The panel-based U.S. dollar LIBOR settings ended after 30 June 2023, and the last "synthetic" versions after 30 September 2024. Contracts that still referred to LIBOR switched to SOFR plus a fixed spread; for 3-month LIBOR in derivatives, ISDA's fallback adds 0.26161%.</p>
+  <p>The two rates differ in two ways that matter. LIBOR was <b>unsecured</b>, so it included bank credit risk and rose in a crisis; SOFR is secured and does not. And LIBOR was <b>forward-looking</b>: the 3-month rate was known at the start of the period. SOFR is <b>overnight</b>, so a 3-month coupon is only known at the end, by compounding the daily rates.</p>
+
+  <h3 id="compounding">Compounding in arrears</h3>
+  <div class="eq"><span class="eq-label">Compounded SOFR for an interest period</span>
+    $$R = \left[\prod_{i=1}^{n}\left(1 + \frac{r_i\, d_i}{360}\right) - 1\right] \times \frac{360}{D}$$
+    <dl class="eq-legend"><dt>r<sub>i</sub></dt><dd>SOFR for business day \(i\) of the period</dd><dt>d<sub>i</sub></dt><dd>calendar days it applies for: 1, or 3 over a weekend</dd><dt>D</dt><dd>calendar days in the period; the coupon is \(N \times R \times D/360\)</dd></dl>
+    <p class="eq-plain">Each day's interest is added to the balance and earns interest the next day. Weekend and holiday days use the previous business day's rate, as simple interest.</p>
+  </div>
+  <p>The New York Fed also publishes the <b>SOFR Index</b>, the value of $1 invested at SOFR since April 2018, and 30-, 90- and 180-day compounded averages. The index makes the calculation a ratio:</p>
+  <div class="eq"><span class="eq-label">Compounded SOFR from the SOFR Index</span>
+    $$R = \left(\frac{I_{\text{end}}}{I_{\text{start}}} - 1\right) \times \frac{360}{D}$$
+    <dl class="eq-legend"><dt>I</dt><dd>the SOFR Index published for each date</dd></dl>
+    <p class="eq-plain">Two published numbers give any period's compounded rate, which makes the index the easiest check on your own calculation.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A real quarterly coupon: 17 September to 17 December 2026</div><div class="w-body">
+    <p>A floating-rate note pays compounded SOFR quarterly on $100 million. What is the coupon for the 91 days from 17 September to 17 December 2026? <code>sofr.py</code> below does the calculation from the daily fixings.</p>
+    <ol class="w-steps">
+      <li><b>Compound the fixings.</b> 62 business days, weekends at the Friday rate: \(R = 3.94550\%\).</li>
+      <li><b>Check with the index.</b> The SOFR Index ratio for the same dates gives 3.94550%, the same to five decimals.</li>
+      <li><b>Coupon.</b> \(100{,}000{,}000 \times 3.94550\% \times 91/360 = \$997{,}334.30\).</li>
+      <li><b>The simple average</b> of the daily rates is 3.92637%, which would give $992,500.00: $4,834.30 less.</li>
+    </ol>
+    <div class="answer">Compounding adds about 1.9bp here, roughly \(R^2 \times (D/360)/2\). It is small for one quarter but systematic, and a system that averages instead of compounding underpays every coupon. The same code reproduces the New York Fed's published 30-, 90- and 180-day averages for 18 December 2026 (4.00392%, 3.94974%, 3.81855%) exactly.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="sofr.py: compounding SOFR in arrears, checked against the New York Fed">&quot;&quot;&quot;Compounding SOFR in arrears, checked against the New York Fed&#x27;s published averages and index.
+Rates are in percent; SOFR accrues simple interest on an actual/360 basis between business days.&quot;&quot;&quot;
+import json
+from datetime import date, timedelta
+
+def load(path):
+    return json.load(open(path))[&quot;rows&quot;]
+
+def rate_on(fixings, d):
+    &quot;&quot;&quot;The SOFR that applies on calendar day d: the rate of the latest business day on or before d.&quot;&quot;&quot;
+    best = None
+    for f in fixings:
+        if f[&quot;date&quot;] &lt;= d.isoformat(): best = f
+        else: break
+    return best[&quot;rate&quot;]
+
+def compound(fixings, start, end):
+    &quot;&quot;&quot;Compounded SOFR from start (inclusive) to end (exclusive), annualised on actual/360, in percent.
+    Each business day&#x27;s rate earns simple interest until the next business day (or the end).&quot;&quot;&quot;
+    growth, d = 1.0, start
+    while d &lt; end:
+        r, n = rate_on(fixings, d), 1
+        while d + timedelta(n) &lt; end and d + timedelta(n) not in BUSINESS: n += 1
+        growth *= 1 + r / 100 * n / 360
+        d += timedelta(n)
+    return (growth - 1) * 360 / (end - start).days * 100
+
+def from_index(idx_rows, start, end):
+    &quot;&quot;&quot;Compounded SOFR between two dates from the published SOFR Index.&quot;&quot;&quot;
+    I = {r[&quot;date&quot;]: r[&quot;index&quot;] for r in idx_rows}
+    return (I[end.isoformat()] / I[start.isoformat()] - 1) * 360 / (end - start).days * 100
+
+if __name__ == &quot;__main__&quot;:
+    fx = load(&quot;../run/sofr.json&quot;)
+    ix = load(&quot;../run/sofrai.json&quot;)
+    BUSINESS = {date.fromisoformat(f[&quot;date&quot;]) for f in fx}
+    last = fx[-1]
+    print(f&quot;SOFR fixings: {len(fx)} business days, {fx[0][&#x27;date&#x27;]} to {last[&#x27;date&#x27;]}; latest {last[&#x27;rate&#x27;]:.2f}%&quot;
+          f&quot; (1st-99th percentile of trades {last[&#x27;p1&#x27;]:.2f}-{last[&#x27;p99&#x27;]:.2f}%, volume ${last[&#x27;volume_bn&#x27;]:,}bn)&quot;)
+    for a, b in ((date(2026, 9, 16), date(2026, 9, 17)), (date(2026, 12, 9), date(2026, 12, 10)), (date(2025, 12, 30), date(2025, 12, 31))):
+        print(f&quot;  {a} {rate_on(fx, a):.2f}% -&gt; {b} {rate_on(fx, b):.2f}%&quot;)
+    # 1. Reproduce the published 30-, 90- and 180-day averages dated 18 December 2026
+    pub = ix[-1]; end = date.fromisoformat(pub[&quot;date&quot;])
+    for days, key in ((30, &quot;avg30&quot;), (90, &quot;avg90&quot;), (180, &quot;avg180&quot;)):
+        mine = compound(fx, end - timedelta(days), end)
+        print(f&quot;{days:3d}-day average to {end}: mine {mine:.5f}%  published {pub[key]:.5f}%  difference {mine - pub[key]:+.5f}&quot;)
+    # 2. A quarterly coupon on $100m, 17 September to 17 December 2026, three ways
+    a, b = date(2026, 9, 17), date(2026, 12, 17)
+    c1, c2 = compound(fx, a, b), from_index(ix, a, b)
+    simple = sum(rate_on(fx, a + timedelta(k)) for k in range((b - a).days)) / (b - a).days
+    D = (b - a).days
+    print(f&quot;17 Sep to 17 Dec 2026 ({D} days): compounded {c1:.5f}%  from the index {c2:.5f}%  simple average {simple:.5f}%&quot;)
+    print(f&quot;  coupon on $100m: compounded ${100e6 * c1 / 100 * D / 360:,.2f}  simple average ${100e6 * simple / 100 * D / 360:,.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">SOFR fixings: 300 business days, 2025-10-03 to 2026-12-17; latest 4.17% (1st-99th percentile of trades 4.13-4.24%, volume $3,257bn)
+  2026-09-16 3.62% -&gt; 2026-09-17 3.85%
+  2026-12-09 3.91% -&gt; 2026-12-10 4.15%
+  2025-12-30 3.71% -&gt; 2025-12-31 3.87%
+ 30-day average to 2026-12-18: mine 4.00392%  published 4.00392%  difference -0.00000
+ 90-day average to 2026-12-18: mine 3.94974%  published 3.94974%  difference -0.00000
+180-day average to 2026-12-18: mine 3.81855%  published 3.81855%  difference +0.00000
+17 Sep to 17 Dec 2026 (91 days): compounded 3.94550%  from the index 3.94550%  simple average 3.92637%
+  coupon on $100m: compounded $997,334.30  simple average $992,500.00</pre>
+
+  <h3 id="sofr-behaviour">What moves SOFR</h3>
+  <p>SOFR follows the Federal Reserve's policy rate closely, because the Fed's tools keep overnight secured rates near its target range. In the data, SOFR moved from 3.62% to 3.85% on 17 September 2026 and from 3.91% to 4.15% on 10 December 2026: persistent steps of about a quarter point, the size of a change in the policy rate. Around them it has spikes: from 3.71% on 30 December 2025 to 3.87% on 31 December and back to 3.75% on 2 January. Repo rates tend to rise at month-ends and especially at year-end, when banks shrink their balance sheets for reporting dates and the demand to borrow cash against Treasuries meets less supply. A compounded rate smooths these spikes, but they are real cost to borrowers on those days.</p>
+
+  <details class="deep"><summary>Term SOFR, lookbacks and payment delays</summary><div class="deep-body">
+    <p>Many borrowers want to know their interest payment before the period ends. Three answers are used. <b>Term SOFR</b>, published by CME Group from SOFR futures prices, is a forward-looking 1-, 3-, 6- or 12-month rate, used mainly in loans. A <b>lookback</b> (or observation shift) compounds SOFR over a period that ends a few business days before the payment date, so the amount is known in time. A <b>payment delay</b>, the convention in SOFR swaps, keeps the observation period aligned with the accrual period but pays two business days after it ends. Each changes the cash flows slightly, and a system that confuses them will disagree with its counterparty.</p>
+  </div></details>
+
+  <div class="demo"><div class="demo-head"><span>📅</span><h4>SOFR Compounder</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-sofr"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise FI2.1</span>
+    <ol>
+      <li>In the SOFR Compounder, choose the year-end preset (1 December 2025 to 2 January 2026). Find the spike on 31 December. How much would the compounded rate fall if 31 December had fixed at 3.71% instead of 3.87%?</li>
+      <li>Why can a 3-month LIBOR coupon be known at the start of the period, but a compounded SOFR coupon only at the end?</li>
+      <li>The SOFR Index is 1.24897683 on one date and 1.27179947 on a date 172 days later. What is the compounded rate between them?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 31 December 2025 was a Wednesday, but 1 January is a holiday, so its rate applied for two days of a 32-day period: about \(0.16\% \times 2/32 = 0.010\%\). <code>sofr.py</code> gives 3.7926% with the real fixing and 3.7825% with 3.71%, a difference of 1.0bp. Spikes matter for overnight borrowers on the day, much less for a compounded coupon; and holidays matter as much as weekends.</p>
+      <p><b>2.</b> LIBOR was a term rate fixed at the start; compounded SOFR is built from overnight rates that are published one business day after each day of the period.</p>
+      <p><b>3.</b> \((1.27179947/1.24897683 - 1) \times 360/172 = 0.0182731 \times 2.09302 = 3.8246\%\). (These are the index values for 29 June and 18 December 2026.)</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · SOFR">
+    <div class="q" data-answer="2">
+      <div class="q-text">SOFR measures the cost of…</div>
+      <div class="q-opts"><button class="q-opt">Unsecured lending between banks</button><button class="q-opt">The Fed's discount window</button><button class="q-opt">Overnight borrowing secured by Treasuries</button><button class="q-opt">Three-month commercial paper</button></div>
+      <div class="q-explain"><b>Treasury repo.</b> Secured and overnight, built from transactions.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Over a weekend, the Friday SOFR is applied…</div>
+      <div class="q-opts"><button class="q-opt">For three days as simple interest</button><button class="q-opt">Compounded three times</button><button class="q-opt">Not at all</button><button class="q-opt">For one day only</button></div>
+      <div class="q-explain"><b>\(1 + r \times 3/360\)</b>: the rate holds until the next business day.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Compounded SOFR over a period is above the simple average of the daily rates because…</div>
+      <div class="q-opts"><button class="q-opt">Weekends count twice</button><button class="q-opt">The day count is actual/365</button><button class="q-opt">The index includes a spread</button><button class="q-opt">Interest earned each day earns interest for the rest of the period</button></div>
+      <div class="q-explain"><b>Interest on interest.</b> About 1.9bp in the real quarter above.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">The easiest independent check of a compounded SOFR calculation is…</div>
+      <div class="q-opts"><button class="q-opt">Asking a second AI assistant</button><button class="q-opt">The ratio of two published SOFR Index values</button><button class="q-opt">The 3-month Treasury bill yield</button><button class="q-opt">Term SOFR</button></div>
+      <div class="q-explain"><b>The index</b> is published by the rate's administrator; two values give any period.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="swaps">
+  <div class="section-head">
+    <span class="section-num">FI2.2</span>
+    <div><h2>Interest-Rate Swaps and the Swap Curve</h2><p>Exchanging fixed for floating, and the curve that prices it.</p></div>
+  </div>
+
+  <p class="lead-p">A company with a floating-rate loan that wants certainty can swap it to fixed. A pension fund whose liabilities rise in value when rates fall can receive fixed to hedge them. A bank that has lent at fixed rates can pay fixed to match its floating-rate deposits. All three use the same contract, and its price, the swap rate for each maturity, forms the curve that most of the derivatives market is built on.</p>
+
+  <div class="defn"><span class="defn-term">Interest-rate swap</span><p>An agreement to exchange, on a <b>notional</b> amount that is never paid, a fixed rate \(K\) for a floating rate over a set term. The <b>payer</b> pays fixed and receives floating; the <b>receiver</b> receives fixed and pays floating. A swap whose floating leg is compounded SOFR is an <b>overnight index swap</b> (OIS). U.S. dollar SOFR swaps pay both legs annually on an actual/360 basis.</p></div>
+
+  <h3 id="legs">Valuing the two legs</h3>
+  <p>The fixed leg is a set of known payments, valued like a bond's coupons. The floating leg looks harder, since its payments are unknown, but it has a neat value. The expected payment for year \(k\) at today's curve is the forward rate for that year, and its present value is \(N\alpha F_k D_k = N(D_{k-1} - D_k)\). Adding these up, everything cancels except the first and last terms:</p>
+  <div class="eq"><span class="eq-label">The two legs and the par swap rate</span>
+    $$\begin{aligned} PV_{\text{float}} &amp;= N\,(1 - D_n) \\ PV_{\text{fixed}} &amp;= N\,K \sum_{k=1}^{n} \alpha_k D_k = N\,K\,A_n \\ S_n &amp;= \frac{1 - D_n}{A_n} \end{aligned}$$
+    <dl class="eq-legend"><dt>D<sub>k</sub></dt><dd>discount factor for year \(k\)</dd><dt>α<sub>k</sub></dt><dd>the year's accrual fraction, about \(365/360\)</dd><dt>A<sub>n</sub></dt><dd>the <b>annuity</b>: the value of receiving 1 a year (accrual-weighted) for \(n\) years</dd><dt>S<sub>n</sub></dt><dd>the par swap rate: the \(K\) that makes the swap worth zero</dd></dl>
+    <p class="eq-plain">A floating leg is worth what you would have from investing the notional at SOFR today and getting it back at maturity. The par rate is the fixed rate with the same value.</p>
+  </div>
+
+  <h3 id="swap-curve">Bootstrapping the swap curve</h3>
+  <p>Brokers and trading platforms quote par swap rates for standard maturities. Each quoted swap is worth zero, so, as with the par bonds of FI1, each one gives a discount factor once the earlier ones are known:</p>
+  <div class="eq"><span class="eq-label">Bootstrapping from par swap rates</span>
+    $$D_k = \frac{1 - S_k\,\alpha \sum_{j=1}^{k-1} D_j}{1 + S_k\,\alpha}$$
+    <dl class="eq-legend"><dt>S<sub>k</sub></dt><dd>the par swap rate for \(k\) years, quoted or interpolated</dd><dt>α</dt><dd>the accrual fraction, 365/360 in this chapter's simplified calendar</dd></dl>
+    <p class="eq-plain">The swap's fixed payments before year \(k\) use factors already known; the final payment plus the notional must make up the rest of the value of 1.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The first two years of the curve</div><div class="w-body">
+    <p>The illustrative curve quotes 4.40% for one year and 4.55% for two. With \(\alpha = 365/360 = 1.013889\):</p>
+    <ol class="w-steps">
+      <li><b>One year.</b> \(D_1 = 1/(1 + 0.0440 \times 1.013889) = 0.957294\).</li>
+      <li><b>Two years.</b> \(D_2 = (1 - 0.0455 \times 1.013889 \times 0.957294)/(1 + 0.0455 \times 1.013889) = 0.913688\).</li>
+      <li><b>Zero rate.</b> The 2-year rate, annually compounded, is \(0.913688^{-1/2} - 1 = 4.617\%\).</li>
+      <li><b>Forward.</b> SOFR for the second year, implied today: \((0.957294/0.913688 - 1)/1.013889 = 4.707\%\).</li>
+    </ol>
+    <div class="answer">The market's swap rates imply SOFR compounding at about 4.40% next year and 4.71% the year after, both above the 4.17% fixing of 17 December: this curve prices rising short rates. <code>swaps.py</code> in FI2.3 builds all 30 years the same way and checks that every quoted swap is worth zero.</div>
+  </div></div>
+
+  <p>The illustrative quotes and their spreads to the real Treasury curve:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Tenor</th><th>Swap</th><th>Treasury</th><th>Spread</th></tr></thead>
+    <tbody>
+      <tr><td>2y</td><td>4.55%</td><td>4.81%</td><td>−26bp</td></tr>
+      <tr><td>5y</td><td>4.57%</td><td>4.82%</td><td>−25bp</td></tr>
+      <tr><td>10y</td><td>4.66%</td><td>4.98%</td><td>−32bp</td></tr>
+      <tr><td>30y</td><td>4.75%</td><td>5.37%</td><td>−62bp</td></tr>
+    </tbody>
+  </table></div>
+  <p>The <b>swap spread</b>, swap rate minus Treasury yield, was positive for most of history, because swaps once referred to LIBOR, which carried bank credit risk. The 30-year spread has been negative since the 2008 crisis, and SOFR swap spreads have generally been below zero at most maturities. The usual explanations are the cost to banks of holding Treasuries on their balance sheets under leverage rules, which makes them reluctant to buy bonds against swaps, and steady demand from pension funds and insurers to receive fixed at long maturities. The spreads chosen for the illustrative curve follow that pattern.</p>
+
+  <details class="deep"><summary>Real swap conventions, and why the forward curve here is jagged</summary><div class="deep-body">
+    <p>This chapter uses a simplified calendar: annual payments, every year 365 days, spot start. Real SOFR swaps start two business days after the trade, accrue on actual/360 with dates adjusted for holidays (modified following), pay two days after each period, and compound SOFR daily over each period. Production curve builders solve for all the discount factors at once, against exact cash-flow dates, and interpolate something smooth, such as the log of the discount factors or the forward rates themselves.</p>
+    <p>Interpolating par rates linearly, as here, is simple but has a visible cost: look at the forwards in the Swap &amp; Cap Lab between 20 and 30 years. Because the 30-year quote is below the 20-year, the implied one-year forward drops from 5.60% in year 20 to 4.41% in year 21. No one believes that; it is an artefact of the interpolation. A curve that prices the quoted swaps correctly can still imply silly forwards, which is why desks look at the forward curve as a check.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI2.2</span>
+    <ol>
+      <li>Show that a floating payment \(N\alpha F_k\) at year \(k\), valued with \(D_k\), equals \(N(D_{k-1} - D_k)\).</li>
+      <li>With \(D_1 = 0.96\), \(D_2 = 0.92\) and \(\alpha = 1\), find the 2-year par swap rate.</li>
+      <li>A corporate borrower pays SOFR on a $50m five-year loan and enters a 5-year payer swap at 4.57%. What does it pay in total, and what risk has it removed?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> By definition \(F_k = (D_{k-1}/D_k - 1)/\alpha\), so \(N\alpha F_k D_k = N(D_{k-1} - D_k)\).</p>
+      <p><b>2.</b> \((1 - 0.92)/(0.96 + 0.92) = 0.08/1.88 = 4.2553\%\).</p>
+      <p><b>3.</b> It pays SOFR to the bank and receives SOFR on the swap, which cancel, and pays 4.57% fixed on the swap: 4.57% plus any loan margin over SOFR, for five years. It has removed the risk of SOFR rising; in exchange it loses the benefit if SOFR falls, and the swap's value now moves with rates.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Swaps">
+    <div class="q" data-answer="1">
+      <div class="q-text">A receiver swap gains value when…</div>
+      <div class="q-opts"><button class="q-opt">Swap rates rise</button><button class="q-opt">Swap rates fall</button><button class="q-opt">SOFR spikes at month-end</button><button class="q-opt">The notional is paid</button></div>
+      <div class="q-explain"><b>Like owning a bond.</b> It receives a fixed rate that is now above the market's.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Today's value of a SOFR floating leg on notional N for n years is…</div>
+      <div class="q-opts"><button class="q-opt">N</button><button class="q-opt">Zero</button><button class="q-opt">N × SOFR × n</button><button class="q-opt">N(1 − D<sub>n</sub>)</button></div>
+      <div class="q-explain"><b>It telescopes.</b> Each payment is worth \(N(D_{k-1} - D_k)\).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The par swap rate is…</div>
+      <div class="q-opts"><button class="q-opt">The fixed rate that makes the swap worth zero</button><button class="q-opt">The average of expected SOFR, unweighted</button><button class="q-opt">The Treasury yield of the same maturity</button><button class="q-opt">The rate at which the notional is exchanged</button></div>
+      <div class="q-explain"><b>\((1 - D_n)/A_n\)</b>: an annuity-weighted average of the forward rates.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A negative swap spread means…</div>
+      <div class="q-opts"><button class="q-opt">Swaps are riskier than Treasuries</button><button class="q-opt">SOFR is below zero</button><button class="q-opt">The swap rate is below the Treasury yield of the same maturity</button><button class="q-opt">The curve is inverted</button></div>
+      <div class="q-explain"><b>Swap minus Treasury.</b> Negative at long maturities since 2008.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="swap-risk">
+  <div class="section-head">
+    <span class="section-num">FI2.3</span>
+    <div><h2>Valuing a Swap and Its Risk</h2><p>What an existing swap is worth, how it moves, and where along the curve its risk sits.</p></div>
+  </div>
+
+  <p class="lead-p">A swap starts at zero value and immediately stops being zero. As rates move, one side is owed money by the other, and the amount is the swap's mark-to-market. Measuring that value and its sensitivity every day is the core job of a derivatives risk system, and the input to the margin calls of FI2.5.</p>
+
+  <h3 id="mtm">The value of an existing swap</h3>
+  <p>For a swap that has not yet started its next period, the value to the payer is the floating leg minus the fixed leg. Since the floating leg equals the fixed leg at the current par rate \(S_n\):</p>
+  <div class="eq"><span class="eq-label">Value of a swap at fixed rate K</span>
+    $$\begin{aligned} V_{\text{payer}} &amp;= N\,(S_n - K)\,A_n \\ V_{\text{receiver}} &amp;= -V_{\text{payer}} \end{aligned}$$
+    <dl class="eq-legend"><dt>S<sub>n</sub></dt><dd>today's par swap rate for the remaining term</dd><dt>A<sub>n</sub></dt><dd>today's annuity for the remaining term</dd></dl>
+    <p class="eq-plain">The payer locked in \(K\). If the market now charges \(S_n\), the difference is worth the annuity of it.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A 7-year payer struck at 3.90%</div><div class="w-body">
+    <p>A company paid fixed at 3.90% on a $100m swap when rates were lower; it now has 7 years left. On the illustrative curve the 7-year par rate is 4.60%.</p>
+    <ol class="w-steps">
+      <li><b>Annuity.</b> \(A_7 = \alpha \sum_{k=1}^{7} D_k = 5.944152\).</li>
+      <li><b>Value.</b> \(100{,}000{,}000 \times (4.60\% - 3.90\%) \times 5.944152 = \$4{,}160{,}907\) to the company.</li>
+      <li><b>DV01.</b> \(-\$57{,}880\): a 1bp fall in every quote costs it $57,880.</li>
+    </ol>
+    <div class="answer">The swap is an asset of $4.16m to the company and a liability to the dealer. If the dealer defaulted, the company would lose that value, which is why the dealer would be asked to post collateral against it (FI2.5).</div>
+  </div></div>
+
+  <h3 id="swap-dv01">DV01 and bucketed risk</h3>
+  <p>A swap's DV01 is close to its annuity times the notional times one basis point: \(A_n \times N \times 0.0001\). For a 10-year swap on $100m, \(7.954455 \times 100{,}000{,}000 \times 0.0001 = \$79{,}545\); repricing with every quote moved 1bp gives \(-\$79{,}505\) for a payer. A payer swap behaves like a short position in a fixed-rate bond: it gains when rates rise.</p>
+  <p>One number is not enough for a book of swaps, because the curve does not move in parallel. Risk systems <b>bucket</b> the DV01: bump each quoted rate by 1bp on its own, rebuild the curve, and reprice. The output of <code>swaps.py</code> shows three cases:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Swap</th><th>DV01</th><th>Where it sits</th></tr></thead>
+    <tbody>
+      <tr><td>10y at par</td><td>−$79,505</td><td>10y quote only</td></tr>
+      <tr><td>7y at 3.90%</td><td>−$57,880</td><td>7y, a little in 1–5y</td></tr>
+      <tr><td>8y at 4.60%</td><td>−$66,385</td><td>7y −$44,279; 10y −$22,151</td></tr>
+    </tbody>
+  </table></div>
+  <p>A swap at the par rate of a quoted maturity has all its risk in that quote, because its value is \((S_n - K)A_n\) and only \(S_n\) can change it from zero. An off-market swap also depends on the shorter quotes through the annuity. An 8-year swap, which is not quoted, splits its risk two-thirds to 7 years and one-third to 10, exactly the weights of the linear interpolation; with a different interpolation method the split would differ, which is one reason two firms can report different risk for the same trade.</p>
+
+  <div class="worked"><div class="w-head">Hedging the 8-year payer</div><div class="w-body">
+    <p>The DV01 of a $1m par swap on the illustrative curve is $594.20 at 7 years and $795.05 at 10 years. To flatten each bucket of the 8-year payer, receive fixed in both:</p>
+    <ol class="w-steps">
+      <li><b>7-year bucket.</b> \(44{,}279/594.20 = 74.5\): receive fixed on $74.5m of 7-year swaps.</li>
+      <li><b>10-year bucket.</b> \(22{,}151/795.05 = 27.9\): receive fixed on $27.9m of 10-year swaps.</li>
+    </ol>
+    <div class="answer">The hedged book has almost no exposure to any single quote, so it is protected against twists as well as parallel moves. A single 10-year hedge of the total DV01 ($83.5m) would leave the book exposed to the 7-to-10-year slope.</div>
+  </div></div>
+
+  <p>Here is the swap module: curve, swap values, bucketed DV01, and the caps and floors of FI2.4. Its output contains every number in FI2.2 to FI2.4.</p>
+  <pre data-lang="python" data-title="swaps.py: the swap curve, swaps, DV01, caps and floors">&quot;&quot;&quot;SOFR swaps: a curve bootstrapped from par swap rates, swap values and risk, and caps and floors.
+Stylised conventions: annual payments on both legs, every year 365 days on actual/360 (accrual 365/360),
+spot start, one curve for forecasting and discounting. Rates are decimals; amounts per notional of 1.&quot;&quot;&quot;
+import math
+
+ALPHA = 365 / 360
+TENORS = [1, 2, 3, 5, 7, 10, 20, 30]
+# Illustrative SOFR swap (OIS) par rates; their spreads to the real Treasury curve are shown in the output
+QUOTES = [0.0440, 0.0455, 0.0458, 0.0457, 0.0460, 0.0466, 0.0488, 0.0475]
+TREASURY = [0.0474, 0.0481, 0.0482, 0.0482, 0.0488, 0.0498, 0.0541, 0.0537]   # par yields, 18 Dec 2026
+
+def par_rates(quotes, horizon=30):
+    &quot;&quot;&quot;A par rate for every year to the horizon, linear between quoted tenors.&quot;&quot;&quot;
+    out = []
+    for n in range(1, horizon + 1):
+        for (t0, q0), (t1, q1) in zip(zip(TENORS, quotes), zip(TENORS[1:], quotes[1:])):
+            if t0 &lt;= n &lt;= t1:
+                out.append(q0 + (q1 - q0) * (n - t0) / (t1 - t0)); break
+    return out
+
+def bootstrap(quotes):
+    &quot;&quot;&quot;Discount factors D[1..30] such that every par swap is worth zero.&quot;&quot;&quot;
+    D, total = [], 0.0                       # total: sum of the discount factors so far
+    for s in par_rates(quotes):
+        d = (1 - s * ALPHA * total) / (1 + s * ALPHA)
+        D.append(d); total += d
+    return D
+
+def forwards(D):
+    prev = [1.0] + D[:-1]
+    return [(a / b - 1) / ALPHA for a, b in zip(prev, D)]
+
+def swap(D, n, K, notional=1.0, payer=True):
+    &quot;&quot;&quot;A new swap of n years at fixed rate K. Payer pays fixed and receives SOFR.&quot;&quot;&quot;
+    A = ALPHA * sum(D[:n])
+    flt, fix = 1 - D[n - 1], K * A
+    v = (flt - fix) * (1 if payer else -1) * notional
+    return dict(par=flt / A, annuity=A, pv_float=flt * notional, pv_fixed=fix * notional, value=v)
+
+def bump(quotes, i=None, bp=1.0):
+    return [q + (bp / 1e4 if i is None or j == i else 0) for j, q in enumerate(quotes)]
+
+def dv01(quotes, n, K, notional=1.0, payer=True):
+    &quot;&quot;&quot;Change in value for a 1bp fall in every quote (total) and in each quote alone (bucketed).&quot;&quot;&quot;
+    base = swap(bootstrap(quotes), n, K, notional, payer)[&quot;value&quot;]
+    total = base - swap(bootstrap(bump(quotes)), n, K, notional, payer)[&quot;value&quot;]
+    buckets = [base - swap(bootstrap(bump(quotes, i)), n, K, notional, payer)[&quot;value&quot;] for i in range(len(quotes))]
+    return total, buckets
+
+def ncdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+def npdf(x): return math.exp(-x * x / 2) / math.sqrt(2 * math.pi)
+
+def caplets(D, n, K, vol, floor=False):
+    &quot;&quot;&quot;Caplets (or floorlets) on each year&#x27;s compounded SOFR, normal (Bachelier) model with volatility vol
+    (decimal, e.g. 0.01 = 100bp a year). A backward-looking rate is only known at the end of its period,
+    so the variance runs to the start plus a third of the period (Lyashenko and Mercurio, 2019).&quot;&quot;&quot;
+    out, F = [], forwards(D)
+    for k in range(1, n + 1):
+        T = (k - 1) + 1 / 3
+        s = vol * math.sqrt(T)
+        d = (F[k - 1] - K) / s
+        call = (F[k - 1] - K) * ncdf(d) + s * npdf(d)
+        put = call - (F[k - 1] - K)
+        out.append(ALPHA * D[k - 1] * (put if floor else call))
+    return out
+
+if __name__ == &quot;__main__&quot;:
+    D = bootstrap(QUOTES); F = forwards(D)
+    print(&quot;tenor  OIS par  Treasury  spread  zero(cont.)  1y forward  discount&quot;)
+    for t, q, y in zip(TENORS, QUOTES, TREASURY):
+        z = -math.log(D[t - 1]) / t
+        print(f&quot; {t:3d}y  {q:.4%}  {y:.4%}  {(q - y) * 1e4:+5.0f}bp  {z:.4%}     {F[t - 1]:.4%}    {D[t - 1]:.6f}&quot;)
+    print(&quot;check: every quoted swap at its par rate is worth&quot;, max(abs(swap(D, t, q)[&quot;value&quot;]) for t, q in zip(TENORS, QUOTES)))
+    N = 100e6
+    s = swap(D, 10, 0.0466, N)
+    print(f&quot;10y payer at 4.66% on $100m: annuity {s[&#x27;annuity&#x27;]:.6f}  float leg ${s[&#x27;pv_float&#x27;]:,.0f}  fixed leg ${s[&#x27;pv_fixed&#x27;]:,.0f}  value ${s[&#x27;value&#x27;]:,.0f}&quot;)
+    tot, bk = dv01(QUOTES, 10, 0.0466, N)
+    print(f&quot;  DV01 ${tot:,.0f} per bp (annuity x 1bp x N = ${s[&#x27;annuity&#x27;] * 1e-4 * N:,.0f}); by quote: &quot; +
+          &quot;  &quot;.join(f&quot;{t}y {b:,.0f}&quot; for t, b in zip(TENORS, bk) if abs(b) &gt; 0.5))
+    for shift in (25, -25, 100):
+        v = swap(bootstrap(bump(QUOTES, bp=shift)), 10, 0.0466, N)[&quot;value&quot;]
+        print(f&quot;  quotes {shift:+d}bp: payer worth ${v:,.0f}&quot;)
+    old = swap(D, 7, 0.0390, N)
+    print(f&quot;7y payer at 3.90% (struck when rates were lower): value ${old[&#x27;value&#x27;]:,.0f}, par now {old[&#x27;par&#x27;]:.4%}&quot;)
+    tot7, bk7 = dv01(QUOTES, 7, 0.0390, N)
+    print(f&quot;  DV01 ${tot7:,.0f}; by quote: &quot; + &quot;  &quot;.join(f&quot;{t}y {b:,.0f}&quot; for t, b in zip(TENORS, bk7) if abs(b) &gt; 0.5))
+    tot8, bk8 = dv01(QUOTES, 8, 0.0460, N)
+    print(f&quot;8y payer at 4.60%: DV01 ${tot8:,.0f}; by quote: &quot; + &quot;  &quot;.join(f&quot;{t}y {b:,.0f}&quot; for t, b in zip(TENORS, bk8) if abs(b) &gt; 0.5))
+    for vol in (0.0080, 0.0100, 0.0120):
+        cap = sum(caplets(D, 5, 0.05, vol)); flo = sum(caplets(D, 5, 0.04, vol, floor=True))
+        print(f&quot;5y cap at 5.00%, normal vol {vol * 1e4:.0f}bp: {cap * 1e4:.1f}bp of notional (${cap * N:,.0f} on $100m);&quot;
+              f&quot; 5y floor at 4.00%: {flo * 1e4:.1f}bp&quot;)
+    cl = caplets(D, 5, 0.05, 0.01)
+    print(&quot;  caplets at 100bp vol, bp of notional: &quot; + &quot;  &quot;.join(f&quot;y{k + 1} {c * 1e4:.2f}&quot; for k, c in enumerate(cl)))
+    K = 0.0457; cap, flo = sum(caplets(D, 5, K, 0.01)), sum(caplets(D, 5, K, 0.01, floor=True))
+    print(f&quot;parity at K = 4.57%: cap - floor = {(cap - flo):.8f}, payer swap = {swap(D, 5, K)[&#x27;value&#x27;]:.8f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">tenor  OIS par  Treasury  spread  zero(cont.)  1y forward  discount
+   1y  4.4000%  4.7400%    -34bp  4.3645%     4.4000%    0.957294
+   2y  4.5500%  4.8100%    -26bp  4.5133%     4.7072%    0.913688
+   3y  4.5800%  4.8200%    -24bp  4.5426%     4.6443%    0.872599
+   5y  4.5700%  4.8200%    -25bp  4.5308%     4.5476%    0.797289
+   7y  4.6000%  4.8800%    -28bp  4.5632%     4.7060%    0.726569
+  10y  4.6600%  4.9800%    -32bp  4.6311%     4.8893%    0.629322
+  20y  4.8800%  5.4100%    -53bp  4.9177%     5.6023%    0.373988
+  30y  4.7500%  5.3700%    -62bp  4.6624%     3.9397%    0.246913
+check: every quoted swap at its par rate is worth 1.1102230246251565e-16
+10y payer at 4.66% on $100m: annuity 7.954455  float leg $37,067,761  fixed leg $37,067,761  value $-0
+  DV01 $-79,505 per bp (annuity x 1bp x N = $79,545); by quote: 10y -79,530
+  quotes +25bp: payer worth $1,964,154
+  quotes -25bp: payer worth $-2,013,535
+  quotes +100bp: payer worth $7,573,758
+7y payer at 3.90% (struck when rates were lower): value $4,160,907, par now 4.6000%
+  DV01 $-57,880; by quote: 1y 50  2y 103  3y 265  5y 551  7y -58,862
+8y payer at 4.60%: DV01 $-66,385; by quote: 1y 1  2y 3  3y 7  5y 15  7y -44,279  10y -22,151
+5y cap at 5.00%, normal vol 80bp: 123.8bp of notional ($1,237,652 on $100m); 5y floor at 4.00%: 99.9bp
+5y cap at 5.00%, normal vol 100bp: 169.6bp of notional ($1,695,853 on $100m); 5y floor at 4.00%: 144.1bp
+5y cap at 5.00%, normal vol 120bp: 216.5bp of notional ($2,164,775 on $100m); 5y floor at 4.00%: 189.9bp
+  caplets at 100bp vol, bp of notional: y1 4.33  y2 30.48  y3 39.64  y4 44.72  y5 50.42
+parity at K = 4.57%: cap - floor = -0.00000000, payer swap = -0.00000000</pre>
+
+  <div class="demo"><div class="demo-head"><span>🔁</span><h4>Swap &amp; Cap Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-swap"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise FI2.3</span>
+    <ol>
+      <li>A $50m receiver swap at 3.50% has 4 years left. The 4-year par rate is 4.20% and the 4-year annuity 3.60. What is it worth to the receiver?</li>
+      <li>In the Swap &amp; Cap Lab, price a 10-year payer at 4.66% and shift the quotes +25bp and −25bp. Why is the gain smaller than the loss?</li>
+      <li>Why does a par swap at a quoted maturity have no risk to the other quotes, while an off-market swap does?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(-(4.20\% - 3.50\%) \times 3.60 \times 50{,}000{,}000 = -\$1{,}260{,}000\): a liability, because it receives less than the market rate.</p>
+      <p><b>2.</b> +$1,964,154 against −$2,013,535. The payer is short a fixed-rate bond, so it is short convexity: when rates fall its losses grow faster than its gains when they rise. The annuity it is short gets larger as rates fall.</p>
+      <p><b>3.</b> Its value is \((S_n - K)A_n\). At par, \(S_n - K = 0\), so a change in the annuity (which depends on the shorter quotes) multiplies zero. Off-market, the annuity matters.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Swap value and risk">
+    <div class="q" data-answer="0">
+      <div class="q-text">A payer swap struck at 3.90% when the par rate is 4.60% is…</div>
+      <div class="q-opts"><button class="q-opt">An asset to the payer</button><button class="q-opt">A liability to the payer</button><button class="q-opt">Worth zero</button><button class="q-opt">Worth 0.70% of notional</button></div>
+      <div class="q-explain"><b>It pays below the market rate.</b> Worth \((S - K) \times A \times N\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The DV01 of a swap is approximately…</div>
+      <div class="q-opts"><button class="q-opt">The notional × 1bp</button><button class="q-opt">The fixed rate × the notional</button><button class="q-opt">The annuity × the notional × 1bp</button><button class="q-opt">Zero at inception</button></div>
+      <div class="q-explain"><b>\(A_n N \times 0.0001\)</b>. The value is zero at inception; the sensitivity is not.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">An unquoted 8-year swap's risk appears in…</div>
+      <div class="q-opts"><button class="q-opt">The 8-year bucket</button><button class="q-opt">The 10-year bucket only</button><button class="q-opt">Every bucket equally</button><button class="q-opt">The 7- and 10-year buckets, in proportions set by the interpolation</button></div>
+      <div class="q-explain"><b>Two-thirds and one-third</b> with linear interpolation.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A payer swap is economically similar to…</div>
+      <div class="q-opts"><button class="q-opt">A long fixed-rate bond</button><button class="q-opt">A short fixed-rate bond and a long floating-rate note</button><button class="q-opt">A cap</button><button class="q-opt">A Treasury bill</button></div>
+      <div class="q-explain"><b>Pay fixed, receive floating.</b> It gains when rates rise.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="options">
+  <div class="section-head">
+    <span class="section-num">FI2.4</span>
+    <div><h2>Futures, Caps and Floors</h2><p>Exchange-traded rate bets, and options on the floating rate.</p></div>
+  </div>
+
+  <p class="lead-p">Swaps fix a rate for years. Two other families of rate derivatives complete the toolkit. Futures let anyone take or hedge a view on SOFR for a single future quarter, on an exchange, with daily margin. Caps and floors are options: a borrower can buy protection against rates rising above a level while keeping the benefit if they fall.</p>
+
+  <h3 id="futures">SOFR futures</h3>
+  <div class="defn"><span class="defn-term">Three-month SOFR future</span><p>A contract traded on CME whose final settlement price is 100 minus compounded SOFR over a three-month reference quarter. A price of 95.60 implies 4.40%. Each basis point is worth $25 a contract, and gains and losses are paid in cash every day through the exchange's clearing house.</p></div>
+  <p>A strip of futures gives the market's implied SOFR quarter by quarter for several years, and dealers use them to build the short end of the swap curve. The daily settlement creates a small difference between a futures rate and the forward rate of the same period, the <b>convexity adjustment</b>: a futures holder receives cash when rates rise and can reinvest it at the higher rates, and pays when rates fall, financing it cheaply. The effect is negligible for the first year and grows to several basis points for contracts several years out, and is usually estimated with a short-rate model.</p>
+
+  <h3 id="caps">Caps and floors</h3>
+  <div class="defn"><span class="defn-term">Cap and floor</span><p>A <b>cap</b> is a strip of call options, <b>caplets</b>, each paying \(N\alpha\max(R_k - K, 0)\) at the end of period \(k\), where \(R_k\) is that period's compounded SOFR. A <b>floor</b> is a strip of puts, <b>floorlets</b>, paying \(N\alpha\max(K - R_k, 0)\). A borrower buys a cap to limit its rate; a lender or investor buys a floor.</p></div>
+  <p>Rates options are now usually quoted with the <b>normal</b> (Bachelier) model, in which the rate moves by amounts that do not depend on its level, so volatility is in basis points a year. The model handles low and negative rates, which the older lognormal (Black) model cannot.</p>
+  <div class="eq"><span class="eq-label">A caplet in the normal model</span>
+    $$\begin{aligned} \text{Caplet}_k &amp;= N\alpha D_k\Big[(F_k - K)\,\Phi(d) \\ &amp;\qquad + \sigma\sqrt{T_k}\,\varphi(d)\Big] \\ d &amp;= \frac{F_k - K}{\sigma\sqrt{T_k}} \\ T_k &amp;= t_{k-1} + \tfrac13(t_k - t_{k-1}) \end{aligned}$$
+    <dl class="eq-legend"><dt>F<sub>k</sub></dt><dd>the forward rate for period \(k\)</dd><dt>σ</dt><dd>normal volatility, for example 100bp a year (0.01)</dd><dt>Φ, φ</dt><dd>the standard normal distribution and density functions</dd><dt>T<sub>k</sub></dt><dd>the effective time to expiry</dd></dl>
+    <p class="eq-plain">The value is the discounted expected payoff when the rate at expiry is normally distributed around its forward. A floorlet is the same with the payoff reversed.</p>
+  </div>
+  <p>The effective expiry deserves a comment. A LIBOR caplet expired at the start of its period, when the rate was fixed. Compounded SOFR is only known at the end, and becomes progressively less uncertain during the period as the daily rates are published. Lyashenko and Mercurio (2019) showed that with constant volatility the uncertainty is as if the option expired a third of the way through the period, which is the \(T_k\) used here.</p>
+
+  <div class="worked"><div class="w-head">A 5-year cap at 5%</div><div class="w-body">
+    <p>A borrower paying SOFR on $100m wants to limit its rate to 5% for five years. Price a 5-year cap at 5.00% with 100bp normal volatility on the illustrative curve.</p>
+    <ol class="w-steps">
+      <li><b>Caplets</b> (basis points of notional): year 1 4.33, year 2 30.48, year 3 39.64, year 4 44.72, year 5 50.42. The first is cheap because the year-1 forward, 4.40%, is well below 5% and there is little time.</li>
+      <li><b>Cap.</b> The sum: 169.6bp of notional, $1,695,853 paid up front.</li>
+      <li><b>Volatility.</b> At 80bp the cap costs 123.8bp; at 120bp, 216.5bp. The price of a cap is mostly a price for volatility.</li>
+    </ol>
+    <div class="answer">To cut the cost, the borrower can sell a floor. A 5-year floor at 4.00% is worth 144.1bp, so the <b>collar</b> (buy the 5% cap, sell the 4% floor) costs 25.5bp: the borrower's rate stays between 4% and 5%. A floor strike of 4.166% makes the collar cost nothing.</div>
+  </div></div>
+
+  <div class="eq"><span class="eq-label">Put-call parity for caps and floors</span>
+    $$\text{Cap}(K) - \text{Floor}(K) = \text{Payer swap}(K)$$
+    <dl class="eq-legend"><dt>K</dt><dd>the same strike and fixed rate, the same dates</dd></dl>
+    <p class="eq-plain">Owning a cap and selling a floor at the same strike pays \(R_k - K\) every period, whatever happens: exactly what a payer swap pays.</p>
+  </div>
+  <p>Parity is a model-free check: at any volatility, cap minus floor must equal the payer swap. At the 5-year par rate, 4.57%, the swap is worth zero, so the cap and the floor are worth the same. <code>swaps.py</code> prints the check, and the Swap &amp; Cap Lab shows it live.</p>
+
+  <details class="deep"><summary>Swaptions</summary><div class="deep-body">
+    <p>A <b>swaption</b> is an option to enter a swap at a fixed rate on a future date. A payer swaption struck at \(K\), exercisable in one year into a 10-year swap, pays at exercise the value of that swap if positive: \(N A \max(S - K, 0)\), where \(S\) and \(A\) are the forward swap rate and the forward annuity. In the normal model its value has the same form as a caplet, with the annuity in place of \(\alpha D_k\). Swaptions are how the market prices the volatility of long-term rates, and their prices are what the trees of FI1.4 are calibrated to in practice: a callable bond is, in effect, a bond with a receiver swaption sold to the issuer.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise FI2.4</span>
+    <ol>
+      <li>A 3-month SOFR future trades at 95.85. What rate does it imply, and what does a holder of 40 contracts gain if it rises to 95.92?</li>
+      <li>In the Swap &amp; Cap Lab, price a 5-year cap and floor at 4.57% (the par rate). Change the volatility. What stays equal, and why?</li>
+      <li>Why is the first caplet of the 5% cap worth so much less than the fifth?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 4.15%. A rise of 7bp on 40 contracts: \(7 \times 25 \times 40 = \$7{,}000\), received through daily margin.</p>
+      <p><b>2.</b> Cap and floor stay equal to each other at every volatility, because their difference is the payer swap at its par rate, which is worth zero.</p>
+      <p><b>3.</b> Its forward (4.40%) is further below the strike and its effective expiry (4 months) is short, so it is unlikely to pay. The fifth has a forward of 4.55% and an effective expiry of 4.33 years.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Futures and options">
+    <div class="q" data-answer="1">
+      <div class="q-text">A 3-month SOFR future priced at 96.00 implies a rate of…</div>
+      <div class="q-opts"><button class="q-opt">96.00%</button><button class="q-opt">4.00%</button><button class="q-opt">1.00%</button><button class="q-opt">0.96%</button></div>
+      <div class="q-explain"><b>100 minus the price.</b></div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A borrower worried about rising rates who wants to keep the benefit of falling rates buys…</div>
+      <div class="q-opts"><button class="q-opt">A receiver swap</button><button class="q-opt">A floor</button><button class="q-opt">A cap</button><button class="q-opt">A payer swap</button></div>
+      <div class="q-explain"><b>A cap</b> pays when rates exceed the strike and costs a premium.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Cap(K) − Floor(K) equals…</div>
+      <div class="q-opts"><button class="q-opt">A payer swap at K</button><button class="q-opt">A receiver swap at K</button><button class="q-opt">Zero</button><button class="q-opt">The cap's time value</button></div>
+      <div class="q-explain"><b>Parity</b>, whatever the volatility.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">For a compounded SOFR caplet, the effective expiry is later than the period start because…</div>
+      <div class="q-opts"><button class="q-opt">SOFR is published with a lag</button><button class="q-opt">Payments are delayed two days</button><button class="q-opt">The volatility is lognormal</button><button class="q-opt">The rate stays uncertain until the period's daily fixings are published</button></div>
+      <div class="q-explain"><b>Backward-looking.</b> With constant volatility, a third of the way through.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="margin">
+  <div class="section-head">
+    <span class="section-num">FI2.5</span>
+    <div><h2>Margin, and Checking It with AI</h2><p>The cash that moves every day between the two sides of a derivative, and how to test the code that computes it.</p></div>
+  </div>
+
+  <p class="lead-p">A swap's value is a debt from one side to the other. If the side that owes it defaults, the other loses it. Margin is the collateral that covers that debt: <b>variation margin</b> for what is owed today, <b>initial margin</b> for what could become owed before a defaulting party's trades can be replaced. Since 2008 margin has gone from a matter of negotiation to a requirement, and it has made a derivatives book a daily claim on cash.</p>
+
+  <h3 id="why-margin">Why margin became the rule</h3>
+  <p>When Lehman Brothers failed in September 2008 it was a party to hundreds of thousands of derivative contracts, many not fully collateralised, and its counterparties spent years establishing what they were owed. In the same month AIG, which had sold credit protection on a large scale, could not meet the collateral calls on those contracts and was rescued by the U.S. government. In September 2009 the G20 leaders, meeting in Pittsburgh, committed that standardised over-the-counter derivatives should be cleared through central counterparties; the Basel Committee and IOSCO then set margin requirements for those that are not. Under that framework, covered firms have exchanged variation margin since 2016–2017, and initial margin was phased in from September 2016 to September 2022, starting with the largest dealers.</p>
+
+  <div class="defn"><span class="defn-term">Variation margin (VM)</span><p>Collateral that moves daily so that the side to which a trade has value holds collateral equal to that value. After each exchange, the trades and the collateral together are worth about zero to each side.</p></div>
+  <div class="defn"><span class="defn-term">Initial margin (IM)</span><p>Additional collateral, posted by both sides and held so that neither can use it, covering the loss that could build up between a default and the replacement of the defaulter's trades: typically 99% confidence over 10 days for bilateral trades, and over about 5 days at a clearing house.</p></div>
+  <div class="defn"><span class="defn-term">CSA terms</span><p>A bilateral trading relationship runs under an ISDA Master Agreement, and its collateral under a <b>Credit Support Annex</b> (CSA). The CSA sets the <b>threshold</b> (exposure allowed before any collateral is due; zero for VM under the rules), the <b>minimum transfer amount</b> (MTA; no transfer smaller than this is made), <b>rounding</b>, <b>eligible collateral</b> (cash, government bonds) with <b>haircuts</b> on securities, and the interest paid on cash collateral.</p></div>
+
+  <h3 id="ccp">Clearing houses</h3>
+  <p>A cleared swap is novated to a <b>central counterparty</b> (CCP): the CCP becomes the counterparty to both sides, and each faces only the CCP. Most U.S. dollar swaps between dealers clear at LCH's SwapClear or CME. A CCP calls VM in cash, usually every day and in full, without MTA, and pays or charges <b>price alignment interest</b> (PAI) on it at the overnight rate, now SOFR: both major CCPs moved PAI and discounting from the effective federal funds rate to SOFR in October 2020. It sets IM with its own historical-simulation models (LCH's PAIRS, CME's HVaR), and keeps a default fund, financed by its members, for losses larger than a defaulter's margin. For uncleared trades, most firms compute IM with ISDA's Standard Initial Margin Model (SIMM), which uses each trade's bucketed sensitivities like the DV01 buckets of FI2.3.</p>
+
+  <h3 id="vm-rules">The transfer rule</h3>
+  <p>Let \(E\) be the value of the trades to us and \(C\) the collateral we hold (negative when we have posted collateral). Under a CSA with zero threshold:</p>
+  <div class="eq"><span class="eq-label">Variation margin under a CSA</span>
+    $$\begin{aligned} G &amp;= E - C, \quad g = |G|, \quad m = \min(g, h) \\ T &amp;= 0 \quad \text{if } g &lt; \text{MTA} \\ T &amp;= \operatorname{sign}(G)\left(\lfloor m \rfloor_r + \lceil g - m \rceil_r\right) \end{aligned}$$
+    <dl class="eq-legend"><dt>T</dt><dd>collateral moving to us today (negative: from us)</dd><dt>h</dt><dd>collateral the paying side currently holds from the other, which it returns first; \(m\) is the part of the gap met by returning it</dd><dt>⌊ ⌋<sub>r</sub>, ⌈ ⌉<sub>r</sub></dt><dd>rounded down or up to a multiple of the rounding amount \(r\)</dd></dl>
+    <p class="eq-plain">Nothing moves for small gaps. Otherwise the paying side first returns collateral it holds, rounded down, then delivers any rest, rounded up; rounding always favours the side receiving collateral.</p>
+  </div>
+  <p>With an MTA of $250,000 and rounding of $10,000 (<code>margin.py</code> prints these):</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Value E</th><th>Held C</th><th>Transfer</th></tr></thead>
+    <tbody>
+      <tr><td>1,234,567</td><td>0</td><td>+1,240,000</td></tr>
+      <tr><td>1,234,567</td><td>1,000,000</td><td>0</td></tr>
+      <tr><td>180,000</td><td>0</td><td>0</td></tr>
+      <tr><td>−2,345,678</td><td>1,000,000</td><td>−3,350,000</td></tr>
+      <tr><td>500,000</td><td>−800,000</td><td>+1,300,000</td></tr>
+    </tbody>
+  </table></div>
+  <p>In the fourth row we owe $2,345,678 and hold $1,000,000 of the counterparty's collateral: we return all of it, then deliver $1,345,678 rounded up to $1,350,000. In the fifth we are owed $500,000 and have posted $800,000: the counterparty returns our $800,000 and delivers $500,000.</p>
+
+  <div class="worked"><div class="w-head">Sixty days of margin on a 10-year swap</div><div class="w-body">
+    <p>A $100m 10-year payer swap at 4.66% starts at zero. Each business day every swap quote moves by the same random amount, with a standard deviation of 6bp; the swap is revalued and collateral moves under the CSA above. The swap is not aged and calls settle the same day, to keep the example clear.</p>
+    <ol class="w-steps">
+      <li><b>Day 1.</b> Rates fall 1.19bp; the swap is worth −$94,875 to us. Below the MTA: nothing moves.</li>
+      <li><b>Day 2.</b> Rates are 7.88bp above the start; the swap is worth $624,058. We receive $630,000.</li>
+      <li><b>Day 3.</b> Rates fall to −2.34bp; the swap is worth −$185,997. We return the $630,000 and post $190,000: a transfer of $820,000.</li>
+      <li><b>Sixty days.</b> 34 transfers, the largest $1,080,000; $10.14m received and $8.05m paid. The uncollateralised gap never exceeded $246,421, just under the MTA.</li>
+      <li><b>Cleared.</b> At a CCP, with full daily VM, the same path gives 60 transfers and no gap.</li>
+    </ol>
+    <div class="answer">For a receiver the cash flows are the mirror image. Add a 50bp jump in rates on day 30 and the receiver's largest single call is $3.90m; over the 60 days it pays $13.53m and receives $7.66m. A rates move is a cash event, on the same day, whatever the economic hedge behind the swap.</div>
+  </div></div>
+
+  <p>The point of the last line is the subject of FI5. A pension fund that receives fixed to hedge its liabilities is economically hedged when rates rise: its liabilities fall in value as much as its swaps. But the swap losses must be paid in cash at once, and the gain on the liabilities pays nothing. In the U.K. in September 2022, a rapid rise in long gilt yields produced collateral calls on such hedges larger than many funds could meet without selling gilts, which pushed yields higher still.</p>
+  <p>A crude stand-in for initial margin is a 99% move over the margin period applied to the DV01: \(2.326 \times 6\text{bp} \times \sqrt{10} \times \$79{,}505 = \$3.51\text{m}\) for 10 days, and $2.48m for 5 days. Real models use historical scenarios, curve shape and portfolio offsets, and both sides post it.</p>
+
+  <pre data-lang="python" data-title="margin.py: variation margin under a CSA, and an IM stand-in">&quot;&quot;&quot;Variation margin on a swap under a simplified two-way CSA, and a stand-in for initial margin.
+Amounts in dollars. Exposure E is the value of the trades to us; C is the collateral we hold
+(negative: collateral we have posted). Simplifications: collateral is cash, calls settle the same day,
+and the swap does not age during the simulation.&quot;&quot;&quot;
+import math
+from swaps import QUOTES, bootstrap, swap, dv01
+
+def round_up(x, r): return math.ceil(x / r - 1e-9) * r
+def round_down(x, r): return math.floor(x / r + 1e-9) * r
+
+def transfer(E, C, mta, rnd):
+    &quot;&quot;&quot;Collateral moving to us today (negative: from us). Nothing moves unless the gap reaches the
+    minimum transfer amount. The side that holds the other&#x27;s collateral first returns it (rounded down);
+    any remainder is delivered (rounded up).&quot;&quot;&quot;
+    gap = E - C
+    if abs(gap) &lt; mta: return 0.0
+    s = 1 if gap &gt; 0 else -1
+    g, held = abs(gap), max(-s * C, 0.0)      # held: collateral the paying side holds from the receiving side
+    return s * (round_down(min(g, held), rnd) + round_up(max(g - held, 0.0), rnd))
+
+class Rng:
+    &quot;&quot;&quot;A small seeded generator (mulberry32 and Box-Muller), identical in the JavaScript labs.&quot;&quot;&quot;
+    def __init__(self, seed): self.a = seed &amp; 0xFFFFFFFF
+    def random(self):
+        self.a = (self.a + 0x6D2B79F5) &amp; 0xFFFFFFFF
+        t = self.a
+        t = ((t ^ (t &gt;&gt; 15)) * (t | 1)) &amp; 0xFFFFFFFF
+        t ^= (t + (((t ^ (t &gt;&gt; 7)) * (t | 61)) &amp; 0xFFFFFFFF)) &amp; 0xFFFFFFFF
+        return ((t ^ (t &gt;&gt; 14)) &amp; 0xFFFFFFFF) / 4294967296
+    def gauss(self):
+        u = max(self.random(), 1e-12); v = self.random()
+        return math.sqrt(-2 * math.log(u)) * math.cos(2 * math.pi * v)
+
+def simulate(n=10, K=0.0466, notional=100e6, payer=True, days=60, sigma_bp=6.0, seed=4,
+             mta=250e3, rnd=10e3, cleared=False, jump_day=None, jump_bp=0.0):
+    &quot;&quot;&quot;Each business day every quote moves by the same random amount; the swap is revalued and
+    collateral moves. Cleared trades move the full change every day, with no threshold or rounding.&quot;&quot;&quot;
+    rng, shift, C, rows = Rng(seed), 0.0, 0.0, []
+    for d in range(1, days + 1):
+        shift += sigma_bp * rng.gauss() + (jump_bp if d == jump_day else 0.0)
+        E = swap(bootstrap([q + shift / 1e4 for q in QUOTES]), n, K, notional, payer)[&quot;value&quot;]
+        t = E - C if cleared else transfer(E, C, mta, rnd)
+        C += t
+        rows.append(dict(day=d, shift=shift, value=E, transfer=t, held=C))
+    return rows
+
+def initial_margin(n=10, K=0.0466, notional=100e6, sigma_bp=6.0, horizon=10, z=2.326):
+    &quot;&quot;&quot;A stand-in for a 99% initial margin model: z x daily volatility x sqrt(horizon) x |DV01|.
+    Real bilateral IM uses ISDA SIMM; clearing houses use their own historical-simulation models.&quot;&quot;&quot;
+    total, _ = dv01(QUOTES, n, K, notional)
+    return z * sigma_bp * math.sqrt(horizon) * abs(total)
+
+def summary(rows):
+    moves = [r[&quot;transfer&quot;] for r in rows if r[&quot;transfer&quot;] != 0]
+    gaps = [abs(r[&quot;value&quot;] - r[&quot;held&quot;]) for r in rows]
+    return dict(calls=len(moves), largest=max((abs(m) for m in moves), default=0.0),
+                paid=-sum(m for m in moves if m &lt; 0), received=sum(m for m in moves if m &gt; 0),
+                max_gap=max(gaps), final_value=rows[-1][&quot;value&quot;], final_held=rows[-1][&quot;held&quot;])
+
+if __name__ == &quot;__main__&quot;:
+    print(&quot;transfer examples (MTA $250k, rounding $10k):&quot;)
+    for E, C in ((1_234_567, 0), (1_234_567, 1_000_000), (180_000, 0), (-2_345_678, 1_000_000), (500_000, -800_000)):
+        print(f&quot;  exposure {E:&gt;12,}  held {C:&gt;12,}  -&gt;  moves to us {transfer(E, C, 250e3, 10e3):&gt;12,.0f}&quot;)
+    for label, kw in ((&quot;payer, bilateral&quot;, dict()), (&quot;payer, cleared&quot;, dict(cleared=True)),
+                      (&quot;receiver, bilateral&quot;, dict(payer=False)),
+                      (&quot;receiver, bilateral, +50bp jump on day 30&quot;, dict(payer=False, jump_day=30, jump_bp=50.0))):
+        rows = simulate(**kw); s = summary(rows)
+        print(f&quot;{label}: {s[&#x27;calls&#x27;]} transfers, largest ${s[&#x27;largest&#x27;]:,.0f}, received ${s[&#x27;received&#x27;]:,.0f}, paid ${s[&#x27;paid&#x27;]:,.0f},&quot;
+              f&quot; largest uncollateralised gap ${s[&#x27;max_gap&#x27;]:,.0f}, final value ${s[&#x27;final_value&#x27;]:,.0f}, final collateral ${s[&#x27;final_held&#x27;]:,.0f}&quot;)
+    rows = simulate()
+    print(&quot;first ten days, payer, bilateral: day, shift (bp), value, transfer, collateral held&quot;)
+    for r in rows[:10]:
+        print(f&quot;  {r[&#x27;day&#x27;]:2d}  {r[&#x27;shift&#x27;]:+6.2f}  {r[&#x27;value&#x27;]:&gt;12,.0f}  {r[&#x27;transfer&#x27;]:&gt;11,.0f}  {r[&#x27;held&#x27;]:&gt;12,.0f}&quot;)
+    print(f&quot;initial margin stand-in on the 10y $100m swap: 10-day bilateral ${initial_margin():,.0f}; 5-day cleared ${initial_margin(horizon=5):,.0f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">transfer examples (MTA $250k, rounding $10k):
+  exposure    1,234,567  held            0  -&gt;  moves to us    1,240,000
+  exposure    1,234,567  held    1,000,000  -&gt;  moves to us            0
+  exposure      180,000  held            0  -&gt;  moves to us            0
+  exposure   -2,345,678  held    1,000,000  -&gt;  moves to us   -3,350,000
+  exposure      500,000  held     -800,000  -&gt;  moves to us    1,300,000
+payer, bilateral: 34 transfers, largest $1,080,000, received $10,140,000, paid $8,050,000, largest uncollateralised gap $246,421, final value $2,080,433, final collateral $2,090,000
+payer, cleared: 60 transfers, largest $1,079,434, received $11,383,161, paid $9,302,728, largest uncollateralised gap $0, final value $2,080,433, final collateral $2,080,433
+receiver, bilateral: 34 transfers, largest $1,080,000, received $8,050,000, paid $10,140,000, largest uncollateralised gap $246,421, final value $-2,080,433, final collateral $-2,090,000
+receiver, bilateral, +50bp jump on day 30: 34 transfers, largest $3,900,000, received $7,660,000, paid $13,530,000, largest uncollateralised gap $246,107, final value $-5,860,411, final collateral $-5,870,000
+first ten days, payer, bilateral: day, shift (bp), value, transfer, collateral held
+   1   -1.19       -94,875            0             0
+   2   +7.88       624,058      630,000       630,000
+   3   -2.34      -185,997     -820,000      -190,000
+   4  +11.06       874,578    1,070,000       880,000
+   5   +8.93       707,263            0       880,000
+   6   +5.96       473,056     -400,000       480,000
+   7   +9.33       738,779      260,000       740,000
+   8   +9.05       716,465            0       740,000
+   9   +1.18        93,612     -640,000       100,000
+  10   +5.44       431,409      340,000       440,000
+initial margin stand-in on the 10y $100m swap: 10-day bilateral $3,508,777; 5-day cleared $2,481,080</pre>
+
+  <div class="demo"><div class="demo-head"><span>💵</span><h4>Margin Simulator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-margin"></div></div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>Curve and margin code is where AI-written code is most dangerous, because a wrong curve still produces smooth, believable numbers. The first draft of <code>swaps.py</code>, written by an AI assistant while this chapter was prepared, contained exactly such a bug. The bootstrap kept a running sum that already included the accrual factor α, then multiplied by α again:</p>
+  <pre data-lang="diff" data-title="The fix to the drafted bootstrap">--- swaps_draft.py
++++ swaps.py
+@@ -20,10 +20,10 @@
+ 
+ def bootstrap(quotes):
+     &quot;&quot;&quot;Discount factors D[1..30] such that every par swap is worth zero.&quot;&quot;&quot;
+-    D, annuity = [], 0.0
++    D, total = [], 0.0                       # total: sum of the discount factors so far
+     for s in par_rates(quotes):
+-        d = (1 - s * ALPHA * annuity) / (1 + s * ALPHA)
+-        D.append(d); annuity += ALPHA * d
++        d = (1 - s * ALPHA * total) / (1 + s * ALPHA)
++        D.append(d); total += d
+     return D
+ 
+ def forwards(D):</pre>
+  <p>Every output of the draft looked reasonable. The 10-year discount factor was 0.625591 instead of 0.629322; the 10-year par rate came out at 4.7195%. But the curve was built from a quote of 4.66%, so a 10-year swap at 4.66% must be worth zero on it, and on the drafted curve it was worth $472,399 on $100m. The bug was found by that check: reprice the instruments the curve was built from.</p>
+  <p>The test file below has eleven properties. Run against the draft, nine pass:</p>
+  <pre data-lang="python" data-title="test_swaps.py: properties on random curves and margin cases">&quot;&quot;&quot;Properties the swap curve, caps and margin rules must have, on random cases.
+Run with a module name to test another implementation: python test_swaps.py swaps_draft&quot;&quot;&quot;
+import importlib, random, sys
+S = importlib.import_module(sys.argv[1] if len(sys.argv) &gt; 1 else &quot;swaps&quot;)
+from margin import transfer
+
+rng = random.Random(53)
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+close = lambda a, b, tol=1e-9: abs(a - b) &lt;= tol * max(1.0, abs(a), abs(b))
+
+for _ in range(300):
+    q = [rng.uniform(0.005, 0.07)]
+    for _ in range(7): q.append(max(0.002, q[-1] + rng.uniform(-0.006, 0.006)))
+    D = S.bootstrap(q)
+    # 1. Every quoted swap is worth zero at its quoted rate, and its par rate is the quote
+    check(&quot;quoted swaps are worth zero at their quotes&quot;, all(abs(S.swap(D, t, r)[&quot;value&quot;]) &lt; 1e-12 for t, r in zip(S.TENORS, q)))
+    check(&quot;par rate of each quoted tenor = its quote&quot;, all(close(S.swap(D, t, r)[&quot;par&quot;], r) for t, r in zip(S.TENORS, q)))
+    # 2. Payer and receiver are opposite; value is linear in the fixed rate with slope -annuity
+    n, K1, K2 = rng.randint(1, 30), rng.uniform(0, 0.08), rng.uniform(0, 0.08)
+    a, b = S.swap(D, n, K1), S.swap(D, n, K2)
+    check(&quot;payer + receiver = 0&quot;, close(a[&quot;value&quot;] + S.swap(D, n, K1, payer=False)[&quot;value&quot;], 0.0))
+    check(&quot;value(K1) - value(K2) = (K2 - K1) x annuity&quot;, close(a[&quot;value&quot;] - b[&quot;value&quot;], (K2 - K1) * a[&quot;annuity&quot;]))
+    # 3. Caps and floors: parity with the payer swap, and more volatility is never worth less
+    m, K, v = rng.randint(1, 10), rng.uniform(0.0, 0.08), rng.uniform(0.002, 0.02)
+    cap, flo = sum(S.caplets(D, m, K, v)), sum(S.caplets(D, m, K, v, floor=True))
+    check(&quot;cap - floor = payer swap&quot;, close(cap - flo, S.swap(D, m, K)[&quot;value&quot;]))
+    check(&quot;a cap never loses value when volatility rises&quot;, sum(S.caplets(D, m, K, v * 1.1)) &gt;= cap - 1e-15)
+
+for _ in range(3000):
+    mta, rnd = rng.choice([0, 50e3, 250e3, 500e3]), rng.choice([1e3, 10e3, 100e3])
+    E, C = rng.uniform(-5e6, 5e6), rng.choice([0.0, rng.uniform(-5e6, 5e6)])
+    t = transfer(E, C, mta, rnd); after = E - (C + t)
+    # 4. Margin rules
+    check(&quot;no transfer below the MTA&quot;, t == 0 or abs(E - C) &gt;= mta)
+    check(&quot;after a transfer the gap is below max(MTA, rounding)&quot;, abs(after) &lt; max(mta, rnd) + 1e-6)
+    check(&quot;the two parties agree (antisymmetry)&quot;, close(t, -transfer(-E, -C, mta, rnd)))
+    if t != 0 and (E - C) * C &gt;= 0:          # nothing to return: a pure delivery
+        check(&quot;a delivery never leaves the receiver short&quot;, after * (1 if t &gt; 0 else -1) &lt;= 1e-6)
+    if t != 0 and abs(E - C) &lt;= abs(C) and (E - C) * C &lt; 0:   # a pure return
+        check(&quot;a return never gives back more than is owed&quot;, after * (1 if t &gt; 0 else -1) &gt;= -1e-6)
+
+print(f&quot;module {S.__name__}: 300 random curves, 3,000 margin cases&quot;)
+for name, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {name}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_swaps.py">module swaps: 300 random curves, 3,000 margin cases
+  PASS  quoted swaps are worth zero at their quotes
+  PASS  par rate of each quoted tenor = its quote
+  PASS  payer + receiver = 0
+  PASS  value(K1) - value(K2) = (K2 - K1) x annuity
+  PASS  cap - floor = payer swap
+  PASS  a cap never loses value when volatility rises
+  PASS  no transfer below the MTA
+  PASS  after a transfer the gap is below max(MTA, rounding)
+  PASS  the two parties agree (antisymmetry)
+  PASS  a return never gives back more than is owed
+  PASS  a delivery never leaves the receiver short</pre>
+  <pre data-lang="text" data-title="Output: python test_swaps.py swaps_draft">module swaps_draft: 300 random curves, 3,000 margin cases
+  FAIL  quoted swaps are worth zero at their quotes  (300 failures)
+  FAIL  par rate of each quoted tenor = its quote  (300 failures)
+  PASS  payer + receiver = 0
+  PASS  value(K1) - value(K2) = (K2 - K1) x annuity
+  PASS  cap - floor = payer swap
+  PASS  a cap never loses value when volatility rises
+  PASS  no transfer below the MTA
+  PASS  after a transfer the gap is below max(MTA, rounding)
+  PASS  the two parties agree (antisymmetry)
+  PASS  a return never gives back more than is owed
+  PASS  a delivery never leaves the receiver short</pre>
+  <p>The nine that pass are consistency checks: payer plus receiver is zero, cap minus floor is the swap, values are linear in the fixed rate. They hold for <b>any</b> discount curve, right or wrong, so they cannot detect a wrong curve. Only the two that compare the output with an outside fact, the market quotes, fail. The same is true of the SOFR module: it is checked against the New York Fed's published averages, not against itself. Write both kinds of test, and know which kind can catch which kind of error.</p>
+  <p>Margin code has its own common mistakes, which are worth checking for in anything an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Sign of exposure or collateral</td><td>Calls collateral from the wrong side</td></tr>
+      <tr><td>MTA applied to E, not E − C</td><td>Recalls everything once a balance exists</td></tr>
+      <tr><td>Returns rounded up</td><td>Gives back more than is owed</td></tr>
+      <tr><td>Threshold treated as MTA</td><td>Wrong as soon as a threshold is non-zero</td></tr>
+      <tr><td>Settlement lag ignored</td><td>Understates the exposure at risk</td></tr>
+      <tr><td>PAI sign reversed</td><td>Interest flows the wrong way on cash VM</td></tr>
+    </tbody>
+  </table></div>
+  <p>An assistant is useful for writing tests of such rules, if the prompt asks for properties that come from the CSA, not from the code:</p>
+  <pre data-lang="text" data-title="A prompt for margin property tests">Below is a Python function that computes the collateral transfer under a
+two-way credit support annex (CSA), and the CSA&#x27;s terms: threshold, minimum
+transfer amount, rounding, and which amounts are rounded up or down.
+
+Do not change the function. Instead:
+
+1. Restate, in one sentence each, the sign convention for exposure and for
+   collateral held, and say which party calls which amount.
+2. List the properties any correct implementation must satisfy, written so
+   that each can be checked without using the function itself. Include:
+   what happens below the minimum transfer amount, the largest gap that can
+   remain after a transfer, and what the two parties&#x27; calculations must
+   give when each computes from its own side.
+3. Write tests that check each property on at least 3,000 random cases,
+   including collateral held by either side and gaps near the minimum
+   transfer amount and near multiples of the rounding amount.
+4. Name any term of the CSA the code ignores.</pre>
+  <p>The last item matters most. A margin calculator that ignores a term in the CSA, such as a threshold or an independent amount, will pass every test written from its own code. Read the agreement, list its terms, and check that each one appears in the code or is explicitly out of scope.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise FI2.5</span>
+    <ol>
+      <li>Under the CSA above (MTA $250,000, rounding $10,000), we hold $300,000 and the swap is worth $90,000 to us. What moves?</li>
+      <li>In the Margin Simulator, compare bilateral and cleared for the same path. Why does the cleared trade make more transfers but leave no gap?</li>
+      <li>Why did the drafted bootstrap pass "cap − floor = payer swap"?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The gap is \(90{,}000 - 300{,}000 = -210{,}000\), below the MTA: nothing. We keep $210,000 more than we are owed until the gap reaches $250,000.</p>
+      <p><b>2.</b> The CCP calls the full change every day with no MTA or rounding, so there is a transfer every day and the collateral always equals the value. Bilateral MTA saves operational work at the cost of some uncollateralised exposure.</p>
+      <p><b>3.</b> Parity holds on any discount curve: cap and floor are priced on the same wrong forwards and discount factors as the swap, so their difference still equals the (wrongly valued) swap.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Margin and testing">
+    <div class="q" data-answer="2">
+      <div class="q-text">Variation margin covers…</div>
+      <div class="q-opts"><button class="q-opt">The potential loss over the close-out period</button><button class="q-opt">The CCP's default fund</button><button class="q-opt">The current value of the trades</button><button class="q-opt">The notional amount</button></div>
+      <div class="q-explain"><b>Today's value.</b> Initial margin covers the future move.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Under a CSA with an MTA of $250,000, no collateral moves when…</div>
+      <div class="q-opts"><button class="q-opt">The exposure is below $250,000</button><button class="q-opt">The gap between exposure and collateral held is below $250,000</button><button class="q-opt">Rates have not moved</button><button class="q-opt">The swap is cleared</button></div>
+      <div class="q-explain"><b>The gap \(E - C\)</b>, not the exposure.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A pension fund receiving fixed to hedge its liabilities is most at risk when rates…</div>
+      <div class="q-opts"><button class="q-opt">Fall slowly</button><button class="q-opt">Stay flat</button><button class="q-opt">Fall sharply</button><button class="q-opt">Rise sharply</button></div>
+      <div class="q-explain"><b>Its swaps lose value</b> and must be margined in cash, while the gain on its liabilities pays nothing.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which test would catch a bootstrap that applies the accrual factor twice?</div>
+      <div class="q-opts"><button class="q-opt">Every quoted swap is worth zero at its quote</button><button class="q-opt">Payer + receiver = 0</button><button class="q-opt">Cap − floor = payer swap</button><button class="q-opt">A cap never loses value as volatility rises</button></div>
+      <div class="q-explain"><b>Reprice the inputs.</b> The others hold on any curve.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">FI2.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>SOFR is 4.00% on a Friday, 4.10% on Monday and 4.20% on Tuesday. Compound it over the five days from Friday to Wednesday, and compare with the simple average of the daily rates, weighted by days.</li>
+      <li><span class="lvl e">warm-up</span>With \(\alpha = 1\) and discount factors 0.97, 0.935 and 0.90 for years 1 to 3, find the 3-year par swap rate and the forward rates for years 2 and 3.</li>
+      <li><span class="lvl m">core</span>A $200m 5-year receiver swap at 4.80% on the illustrative curve: the 5-year par rate is 4.57% and the annuity 4.435683. Find its value and estimate its DV01.</li>
+      <li><span class="lvl m">core</span>Under a CSA with MTA $250,000 and rounding $10,000, starting with no collateral, the exposure to us on four successive days is $420,000, $610,000, $390,000 and −$150,000. Give each day's transfer and the collateral held.</li>
+      <li><span class="lvl h">challenge</span>A borrower buys a 5-year cap at 5.00% (169.6bp at 100bp volatility) and wants to sell a 5-year floor so that the collar costs nothing. The floor at 4.00% is worth 144.1bp. Is the zero-cost floor strike above or below 4%? Explain, then check with the Swap &amp; Cap Lab.</li>
+      <li><span class="lvl h">challenge</span>A pension fund receives fixed on $500m of 30-year swaps at the par rate of 4.75%, with DV01 $791,798. It holds $30m of cash for margin calls. Estimate the parallel rise in swap rates that would use up its cash, first with DV01 alone, then knowing that the swap loses $37.42m at +50bp and $70.79m at +100bp. What else should its stress test include?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \((1 + 0.04 \times 3/360)(1 + 0.041/360)(1 + 0.042/360) - 1\), times \(360/5\): 4.06065%. The day-weighted simple average is \((0.04 \times 3 + 0.041 + 0.042)/5 = 4.0600\%\). Compounding adds 0.065bp over five days.</p>
+      <p><b>2.</b> \((1 - 0.90)/(0.97 + 0.935 + 0.90) = 0.10/2.805 = 3.5651\%\). Forwards: \(0.97/0.935 - 1 = 3.743\%\) and \(0.935/0.90 - 1 = 3.889\%\).</p>
+      <p><b>3.</b> \((4.80\% - 4.57\%) \times 4.435683 \times 200{,}000{,}000 = \$2{,}040{,}414\) to the receiver. DV01 \(\approx 4.435683 \times 200{,}000{,}000 \times 0.0001 = \$88{,}714\); repricing gives $89,264, a gain per basis point fall.</p>
+      <p><b>4.</b> Day 1: gap 420,000, receive 420,000 (held 420,000). Day 2: gap 190,000, below the MTA: nothing. Day 3: gap −30,000: nothing. Day 4: gap −570,000; return the 420,000 held, then post 150,000: transfer −570,000, held −150,000.</p>
+      <p><b>5.</b> Above 4%. The floor at 4% is worth 144.1bp, less than the cap's 169.6bp, and a floor is worth more the higher its strike. The zero-cost strike is about 4.166%: the borrower's rate is then held between 4.17% and 5%.</p>
+      <p><b>6.</b> DV01 alone: \(30{,}000{,}000/791{,}798 \approx 38\)bp. With convexity the loss is less than linear (at +100bp it is $70.79m, not $79.18m, because the receiver is long convexity), and solving exactly gives about 39.6bp. A stress test should also include: rises much larger than 40bp over a few days (U.K. long yields rose by more than 100bp in under a week in 2022), the time it takes to sell other assets or draw liquidity facilities, the fall in the value of any bonds held as collateral (and their haircuts), and other funds selling the same assets at the same time.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">Federal Reserve Bank of New York, Reference Rates: SOFR, SOFR Averages and Index</span><span class="rl-meta">newyorkfed.org, Markets data</span><span class="rl-why">The data used here, with the published methodology for computing the rate and its averages.</span></li>
+    <li><span class="rl-title">Alternative Reference Rates Committee, SOFR: A User's Guide, and the ARRC's final report</span><span class="rl-meta">newyorkfed.org/arrc</span><span class="rl-why">The conventions for compounding in arrears, lookbacks and payment delays, and the history of the transition from LIBOR.</span></li>
+    <li><span class="rl-title">A. Lyashenko and F. Mercurio, "Looking Forward to Backward-Looking Rates: A Modeling Framework for Term Rates Replacing LIBOR"</span><span class="rl-meta">SSRN working paper, 2019</span><span class="rl-why">The model behind the caplet expiry of a third of the way through the period.</span></li>
+    <li><span class="rl-title">Basel Committee on Banking Supervision and IOSCO, Margin requirements for non-centrally cleared derivatives</span><span class="rl-meta">bis.org, 2015, revised 2019 and 2020</span><span class="rl-why">The rules for VM, IM, thresholds, MTA and the phase-in.</span></li>
+    <li><span class="rl-title">ISDA, 2016 Credit Support Annex for Variation Margin, and ISDA SIMM methodology</span><span class="rl-meta">isda.org</span><span class="rl-why">The standard bilateral margin documentation, and the industry model for uncleared IM.</span></li>
+    <li><span class="rl-title">B. Tuckman and A. Serrat, Fixed Income Securities: Tools for Today's Markets</span><span class="rl-meta">Wiley, 4th edition, 2022</span><span class="rl-why">Swaps, swap spreads, futures and the convexity adjustment, with market practice.</span></li>
+    <li><span class="rl-title">J. C. Hull, Options, Futures, and Other Derivatives</span><span class="rl-meta">Pearson, many editions</span><span class="rl-why">Swaps, interest-rate futures, caps, floors and swaptions, and the margin and clearing system.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Rate, curve, value, options and margin.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="SOFR">Volume-weighted median rate of overnight Treasury repo, published by the New York Fed. 4.17% on 17 December 2026.</div>
+    <div class="flash" data-front="Why LIBOR ended">Few real transactions behind it, and manipulation. Panel USD LIBOR ended after 30 June 2023; derivatives fall back to SOFR + 0.26161% (3M).</div>
+    <div class="flash" data-front="Compounded SOFR">[Π(1 + r_i d_i/360) − 1] × 360/D. Weekends at Friday's rate. Index check: (I_end/I_start − 1) × 360/D.</div>
+    <div class="flash" data-front="Interest-rate swap">Fixed for floating on a notional that is never paid. Payer pays fixed; receiver receives fixed.</div>
+    <div class="flash" data-front="Floating leg value">N(1 − D_n): the payments telescope.</div>
+    <div class="flash" data-front="Par swap rate">S_n = (1 − D_n)/A_n, A_n = Σ α D_k. The 10y on the illustrative curve: 4.66%.</div>
+    <div class="flash" data-front="Swap bootstrap">D_k = (1 − S_k α Σ D_j)/(1 + S_k α). Check: every quoted swap is worth zero.</div>
+    <div class="flash" data-front="Swap spread">Swap rate minus Treasury yield. Negative at long maturities since 2008.</div>
+    <div class="flash" data-front="Existing swap">Payer value N(S − K)A. The 7y at 3.90% with par 4.60%: $4.16m.</div>
+    <div class="flash" data-front="Swap DV01">≈ A × N × 1bp. 10y $100m: $79,505. Payer short convexity; receiver long.</div>
+    <div class="flash" data-front="Bucketed DV01">Bump each quote alone and reprice. An unquoted 8y splits 2:1 into 7y and 10y.</div>
+    <div class="flash" data-front="SOFR futures">Price 100 − rate; $25 per bp per 3M contract. Daily margin creates the convexity adjustment.</div>
+    <div class="flash" data-front="Caps, floors, parity">Strips of caplets/floorlets; normal model with expiry t + τ/3. Cap − floor = payer swap.</div>
+    <div class="flash" data-front="VM and IM">VM: today's value, daily. IM: 99% move over 10 days (5 at a CCP), segregated.</div>
+    <div class="flash" data-front="Testing curve code">Consistency tests hold on any curve. Only repricing the inputs, or matching published data, catches a wrong curve.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a swap pricer, a margin calculator and a liquidity note</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 2 of 5</span>
+    <p><b>What to build.</b> The second part of the fixed-income toolkit started in FI1:</p>
+    <ol>
+      <li><b>A SOFR module</b> that downloads (once) the New York Fed's SOFR fixings and SOFR Averages for a date you choose, compounds the fixings in arrears, and reproduces the published 30-, 90- and 180-day averages and the SOFR Index ratio to five decimals.</li>
+      <li><b>A swap curve and pricer</b>: bootstrap from par swap rates (illustrative quotes, labelled as such), zero and forward curves charted, swap values, DV01 by repricing and bucketed DV01 by quote, and a hedge of an unquoted maturity with two quoted swaps.</li>
+      <li><b>Caps and floors</b> in the normal model with the backward-looking caplet expiry, a cap price at three volatilities, a zero-cost collar strike, and a parity test.</li>
+      <li><b>A CSA margin calculator</b> with threshold, MTA and rounding, and a property-test file with at least ten properties on 1,000 or more random cases, including at least two that compare output with an outside fact (quoted swaps repriced, published SOFR averages).</li>
+      <li><b>A liquidity note</b> of one or two pages: a 60-day simulation of VM on a book of two or three swaps, bilateral and cleared, plus a stress of +50bp and +100bp in a few days; the largest cumulative cash outflow, and how much cash or liquid collateral the book needs to hold.</li>
+      <li><b>An AI log</b>: what you asked an assistant to write or review, every error you found, and which test found it.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every number. Your SOFR averages match the published ones. Every quoted swap reprices to zero within $1 per $100m. Every assumption (calendar, accrual, settlement, interpolation) is stated at the top. Your tests include at least one that fails on a deliberately broken version of your code, kept in the repository.</p>
+    <p><b>How to publish.</b> Add a folder <code>02-swaps-margin/</code> to your <code>fixed-income-toolkit/</code> repository, with the code, tests, outputs, charts and the note as its README, and the downloaded SOFR files with source and download date. New York Fed data is public; dealer swap quotes and broker screens are not, so do not publish them.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked to value a swap, explain why a floating leg is worth \(N(1 - D_n)\), say what a DV01 bucket is and how you would hedge one, explain the difference between VM and IM, and describe what happened to liability-driven investors in 2022. For roles that touch derivatives operations, risk or collateral, the CSA calculator and its tests show you understand how the cash actually moves. Walk through the bug a repricing test caught.</p>
+    <p><b>Time.</b> About 12 to 18 hours. <b>Feeds:</b> FI3 and FI4 add credit and spreads; FI5 builds collateral, repo and liquidity on this chapter's margin calculator.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the SOFR Compounder, find the 30-day period in the data with the largest gap between compounded SOFR and the simple average. Why is it there?</li>
+      <li>In the Swap &amp; Cap Lab, value a 7-year payer at 3.90% and find which bucket holds most of its risk. Then do the same at 4.60%.</li>
+      <li>In the Margin Simulator, find a seed and volatility for which the receiver's cumulative cash paid exceeds $20m within 60 days, then lower the MTA. What changes and what does not?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-fi-02.js"></script>
+</body>
+</html>
