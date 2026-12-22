@@ -854,6 +854,8 @@
         "🗓️ Facts as of <b>" + mo + " " + asof.slice(0, 4) + "</b>"));
     }
     initCode();
+    // Long inline code (a log line, an error message) may wrap; short snippets stay on one line
+    $$("main.content :not(pre) > code").forEach(function (c) { if (c.textContent.length > 40) c.classList.add("wrap"); });
     initTabs();
     initQuizzes();
     initFlashcards();
