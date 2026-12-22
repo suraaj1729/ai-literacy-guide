@@ -1,0 +1,1314 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Portfolio Management 1 · Objectives, Constraints and Asset Allocation — The One Guide</title>
+<meta name="description" content="Where every portfolio starts: the investment policy statement, required returns and risk aversion; a century of real U.S. returns for stocks, bonds, bills, home prices and gold; capital market expectations from building blocks; mean-variance optimisation and the efficient frontier, solved exactly; strategic allocation and rebalancing; and testing an optimiser written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="57" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Portfolio Management · Chapter 1 · The One Guide Library</span>
+      <h1>Objectives, Constraints and <span class="accent">Asset Allocation</span></h1>
+      <p class="lede">The equity and fixed-income guides asked what one security is worth. Portfolio management asks a different question: given what an investor needs, what should the whole portfolio hold? The answer starts with the investor, not the market: what they must earn, how much risk they can bear, and what limits they face. Then it needs honest expectations for each asset class, a way to combine them, and a rule for keeping the mix in place. Nearly all of a diversified portfolio's ups and downs come from that mix, so this chapter is about the decision that matters most.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>ER1, FI1</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M70 150 C 70 110, 95 80, 160 62" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="6" stroke-linecap="round"/><path d="M52 132 L 170 70" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="4" stroke-dasharray="6 6" stroke-linecap="round"/><circle cx="52" cy="132" r="7" fill="rgba(var(--phase-rgb),.8)"/><circle cx="104" cy="96" r="8" fill="none" stroke="rgba(var(--phase-rgb),.9)" stroke-width="3"/></svg>
+      <span class="num">PM1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Write an investment policy statement: a return objective, a risk tolerance and the constraints, and spot when the objective and the risk tolerance conflict</li>
+      <li>Read a century of real U.S. returns correctly: arithmetic against geometric means, nominal against real, volatility against drawdowns</li>
+      <li>Build capital market expectations from yields, spreads and the equity risk premium, and explain why they differ from history</li>
+      <li>Solve the long-only efficient frontier exactly, find the tangency portfolio and the best mix for a given risk aversion, and explain why optimisers are fragile</li>
+      <li>Set a strategic allocation and a rebalancing policy, measure the cost of drift, and test an optimiser so that a plausible shortcut is caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The market data is <b>real</b>: annual total returns for U.S. stocks, small caps, T-bills, 10-year Treasuries, Baa corporate bonds, a home price index and gold for 1928 to 2025, and the implied equity risk premium for 1960 to 2025, from Aswath Damodaran's data pages at NYU Stern (updated January 2026); annual-average U.S. consumer prices from the Federal Reserve Bank of Minneapolis; and Treasury yields of 18 December 2026. The clients, their goals, the risk-aversion values and the assumptions inside the building blocks are <b>illustrative</b>, labelled as such. Nothing here is a recommendation to buy or sell any security or to adopt any allocation.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The first part of a <b>portfolio-management toolkit</b>: an investment policy statement for an illustrative client, a data reader and history report built on public returns, a capital market expectations sheet with every assumption visible, an exact long-only optimiser with tests, and a strategic allocation with a written rebalancing policy. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="ips">
+  <div class="section-head">
+    <span class="section-num">PM1.1</span>
+    <div><h2>The Investment Policy Statement</h2><p>Who the money is for, what it must do, and what it must not do.</p></div>
+  </div>
+
+  <p class="lead-p">A portfolio is a means to an end. A pension fund must pay pensions; a university endowment must support spending for ever; a 45-year-old saver wants to retire at 65 without running out. Before any asset is chosen, the manager and the client agree in writing what the money is for. That document is the <b>investment policy statement</b> (IPS). It turns a vague wish ("good returns, not too much risk") into objectives that can be measured, and it protects both sides when markets fall and the temptation is to change course at the worst moment.</p>
+
+  <div class="defn"><span class="defn-term">Return objective</span><p>The return the portfolio needs, usually after inflation and costs, to meet the client's goals: a spending rate, a target amount by a date, or a liability stream. It is a requirement, not a hope.</p></div>
+  <div class="defn"><span class="defn-term">Risk tolerance</span><p>How much risk the client can take. <b>Ability</b> depends on the horizon, the size of the portfolio against the goal, other income and wealth, and how bad a loss would be. <b>Willingness</b> is psychological: how the client reacts to losses. When they differ, the lower one usually governs.</p></div>
+  <div class="defn"><span class="defn-term">Constraints</span><p>Limits on the portfolio: time horizon, liquidity needs (cash that must be available), legal and regulatory rules, taxes, and unique circumstances such as ethical exclusions or a large holding that cannot be sold.</p></div>
+
+  <p>Two illustrative clients show how different an IPS can be:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Item</th><th>Foundation</th><th>Individual saver</th></tr></thead>
+    <tbody>
+      <tr><td>Goal</td><td>Spend 4.5% of assets a year, for ever, and keep their real value</td><td>$2.4m in today's money at 65, from $600,000 at 45</td></tr>
+      <tr><td>Contributions</td><td>None</td><td>$30,000 a year, in today's money</td></tr>
+      <tr><td>Horizon</td><td>Perpetual</td><td>20 years to retirement, then 25 or more of spending</td></tr>
+      <tr><td>Liquidity</td><td>4.5% a year, paid quarterly</td><td>An emergency fund held outside the portfolio</td></tr>
+      <tr><td>Costs</td><td>0.40% a year</td><td>Low-cost index funds</td></tr>
+      <tr><td>Other</td><td>Board approves changes; no tobacco holdings</td><td>Taxable and tax-advantaged accounts</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="eq"><span class="eq-label">The required return of a spending portfolio</span>
+    $$1 + R = (1 + s)(1 + \pi)(1 + c)$$
+    <dl class="eq-legend"><dt>\(s\)</dt><dd>spending rate, as a share of assets</dd><dt>\(\pi\)</dt><dd>expected inflation</dd><dt>\(c\)</dt><dd>costs, as a share of assets</dd><dt>\(R\)</dt><dd>nominal return needed to spend \(s\) and keep the real value of the assets</dd></dl>
+    <p class="eq-plain">Spending, inflation and costs compound together, so the required return is a little more than their sum. Adding them is a common shortcut that understates the need.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The foundation's required return, and the conflict it creates (illustrative client)</div><div class="w-body">
+    <p>The foundation spends 4.5% a year, expects inflation of 2.5% and pays 0.40% in costs. The board has said it could not accept a portfolio with more than about 10% volatility.</p>
+    <ol class="w-steps">
+      <li><b>Required return.</b> \(1.045 \times 1.025 \times 1.004 - 1 = 7.54\%\), against \(4.5 + 2.5 + 0.4 = 7.40\%\) by simple addition.</li>
+      <li><b>What the mixes offer.</b> Using this chapter's December 2026 expectations (PM1.3) for equities (9.18%) and 10-year Treasuries (5.28%), with volatilities and correlation from 1928–2025, a mix of 40% equities expects 6.84% with 9.17% volatility; 60% expects 7.62% with 12.12%.</li>
+      <li><b>The conflict.</b> The mix inside the risk limit expects less than the requirement. The mix that expects enough is outside the limit, and even it has a 56% chance of earning less than 7.54% a year over 10 years, because its expected return is only just above the target.</li>
+    </ol>
+    <div class="answer">The return objective and the risk tolerance cannot both be met. An honest IPS says so and makes the board choose: spend less (at 3.5% the requirement falls to about 6.5%), accept more risk, add assets with better expected returns per unit of risk, or accept that the real value of the endowment will probably shrink. Hiding the conflict behind optimistic return assumptions is the most common way an IPS fails.</div>
+  </div></div>
+
+  <p>The second way to describe risk tolerance is a single number. In mean-variance analysis an investor ranks portfolios by a <b>utility</b> that rewards expected return and penalises variance:</p>
+
+  <div class="eq"><span class="eq-label">Mean-variance utility</span>
+    $$U = E(r) - \tfrac{1}{2} A\,\sigma^2$$
+    <dl class="eq-legend"><dt>\(E(r)\)</dt><dd>expected return of the portfolio</dd><dt>\(\sigma\)</dt><dd>its volatility</dd><dt>\(A\)</dt><dd>risk aversion: about 2 for a tolerant investor, 4 for a typical one, 8 or more for a cautious one</dd></dl>
+    <p class="eq-plain">\(U\) is the <b>certainty equivalent</b>: the sure return the investor would accept in place of the risky portfolio. A portfolio is worth holding only if its \(U\) beats the risk-free rate.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Choosing among four mixes with a risk aversion of 4 (illustrative investor)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>40% equities.</b> \(U = 6.84\% - 2 \times 0.0917^2 = 6.84 - 1.68 = 5.16\%\).</li>
+      <li><b>60%.</b> \(7.62 - 2 \times 0.1212^2 = 7.62 - 2.94 = 4.68\%\).</li>
+      <li><b>80%.</b> \(8.40 - 2 \times 0.1563^2 = 8.40 - 4.89 = 3.51\%\). <b>100%</b>: \(9.18 - 2 \times 0.194^2 = 9.18 - 7.53 = 1.65\%\).</li>
+      <li><b>Compare with cash.</b> One-month bills yielded 4.31% on 18 December 2026. Only the 40% and 60% mixes beat it.</li>
+    </ol>
+    <div class="answer">With \(A = 4\) the 40% mix ranks first; searching every mix of the two assets, the best is about 36% equities. With \(A = 2\) the best is about 59%, and with \(A = 8\) about 25%. Because the penalty grows with the square of volatility, an all-equity portfolio is worth less than cash to the typical investor here, even though it has the highest expected return.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="ips.py: required returns, shortfall probabilities and a saver&#x27;s target">&quot;&quot;&quot;Return objectives for an investment policy statement: the return a client requires, and the chance that a
+portfolio falls short of it. The clients and capital market assumptions are illustrative.
+Run: python ips.py&quot;&quot;&quot;
+import math
+
+def required_foundation(spend, inflation, costs):
+    &quot;&quot;&quot;Return that keeps a perpetual fund&#x27;s real value while it spends `spend` of assets a year.&quot;&quot;&quot;
+    return (1 + spend) * (1 + inflation) * (1 + costs) - 1
+
+def fv(pv, pmt, r, n):
+    &quot;&quot;&quot;Value after n years of pv invested now plus pmt saved at the end of each year, at return r.&quot;&quot;&quot;
+    return pv * (1 + r) ** n + (pmt * n if abs(r) &lt; 1e-12 else pmt * ((1 + r) ** n - 1) / r)
+
+def required_saver(pv, pmt, goal, n):
+    &quot;&quot;&quot;Return needed to reach the goal (bisection between -50% and +50%).&quot;&quot;&quot;
+    lo, hi = -0.5, 0.5
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if fv(pv, pmt, mid, n) &lt; goal: lo = mid
+        else: hi = mid
+    return (lo + hi) / 2
+
+def ncdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+def shortfall(mean, sd, required, years):
+    &quot;&quot;&quot;Probability that the annualised return over `years` falls below `required`, if yearly returns are independent
+    and lognormal with arithmetic mean `mean` and volatility `sd`.&quot;&quot;&quot;
+    s2 = math.log(1 + sd ** 2 / (1 + mean) ** 2)
+    m = math.log(1 + mean) - s2 / 2
+    return ncdf((math.log(1 + required) - m) * math.sqrt(years) / math.sqrt(s2))
+
+def portfolio(w_eq, mu_eq=0.0918, sd_eq=0.194, mu_b=0.0528, sd_b=0.079, rho=0.02):
+    &quot;&quot;&quot;Expected return and volatility of an equity/Treasury mix (building-block means, 1928-2025 risk).&quot;&quot;&quot;
+    m = w_eq * mu_eq + (1 - w_eq) * mu_b
+    v = (w_eq * sd_eq) ** 2 + ((1 - w_eq) * sd_b) ** 2 + 2 * w_eq * (1 - w_eq) * rho * sd_eq * sd_b
+    return m, math.sqrt(v)
+
+if __name__ == &quot;__main__&quot;:
+    r = required_foundation(0.045, 0.025, 0.004)
+    print(f&quot;foundation spending 4.5%, inflation 2.5%, costs 0.40%: required return {r:.2%} (adding them: {0.045 + 0.025 + 0.004:.2%})&quot;)
+    for w in (0.4, 0.6, 0.8, 1.0):
+        m, s = portfolio(w)
+        print(f&quot;  {w:.0%} equities: E {m:.2%}, sd {s:.2%}; chance of falling short of {r:.2%} over 10 years {shortfall(m, s, r, 10):.0%}, over 20 years {shortfall(m, s, r, 20):.0%}&quot;)
+    rs = required_saver(600_000, 30_000, 2_400_000, 20)
+    print(f&quot;saver with $600,000, saving $30,000 a year, goal $2,400,000 in today&#x27;s money in 20 years: required real return {rs:.2%}&quot;)
+    print(f&quot;  check: {fv(600_000, 30_000, rs, 20):,.0f}; at 3% real: {fv(600_000, 30_000, 0.03, 20):,.0f}; at 5%: {fv(600_000, 30_000, 0.05, 20):,.0f}&quot;)
+    rs2 = required_saver(600_000, 45_000, 2_400_000, 20)
+    print(f&quot;  saving $45,000 instead: {rs2:.2%}; retiring 3 years later at $30,000: {required_saver(600_000, 30_000, 2_400_000, 23):.2%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">foundation spending 4.5%, inflation 2.5%, costs 0.40%: required return 7.54% (adding them: 7.40%)
+  40% equities: E 6.84%, sd 9.17%; chance of falling short of 7.54% over 10 years 65%, over 20 years 70%
+  60% equities: E 7.62%, sd 12.12%; chance of falling short of 7.54% over 10 years 56%, over 20 years 59%
+  80% equities: E 8.40%, sd 15.63%; chance of falling short of 7.54% over 10 years 52%, over 20 years 53%
+  100% equities: E 9.18%, sd 19.40%; chance of falling short of 7.54% over 10 years 50%, over 20 years 50%
+saver with $600,000, saving $30,000 a year, goal $2,400,000 in today&#x27;s money in 20 years: required real return 4.53%
+  check: 2,400,000; at 3% real: 1,889,778; at 5%: 2,583,957
+  saving $45,000 instead: 3.31%; retiring 3 years later at $30,000: 3.60%</pre>
+
+  <p>The saver's problem runs the other way: given savings and a goal, what return is needed? Solving the future-value equation gives 4.53% a year after inflation. Saving $45,000 a year instead cuts it to 3.31%; working three more years cuts it to 3.60%. Those levers are often more reliable than reaching for return, and an IPS should show them side by side. The shortfall probabilities in the output assume independent, lognormal yearly returns, so they understate the risk of long bad runs, which PM1.2 shows are real.</p>
+
+  <details class="deep"><summary>Ability, willingness and the questionnaire problem</summary><div class="deep-body">
+    <p>Advisers often measure willingness with a questionnaire ("If your portfolio fell 20% in a month, would you sell, hold or buy more?"). Answers depend on recent markets: people report more tolerance after rises and less after falls, exactly the wrong way round. Ability is easier to measure and harder to argue with: a client who needs the money in two years cannot bear a 40% fall, however brave they feel. Good practice is to measure both, take the lower when they conflict, and explain the gap: a client with high ability but low willingness can be educated; a client with high willingness but low ability must be protected from themselves. Record the reasoning in the IPS, so the next market fall is judged against it rather than against fear.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM1.1</span>
+    <ol>
+      <li>A charity spends 4% a year, expects inflation of 2.5% and pays costs of 0.5%. What nominal return does it need? What would simple addition give?</li>
+      <li>For an investor with \(A = 2\), compute \(U\) for the 40%, 60% and 100% mixes in the worked example. Which ranks first?</li>
+      <li>A client aged 62 says they are comfortable with large losses, but they will need 60% of the portfolio to buy a house in 18 months. Which governs, ability or willingness, and what does that imply for that 60%?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(1.04 \times 1.025 \times 1.005 - 1 = 7.13\%\); addition gives 7.00%.</p>
+      <p><b>2.</b> \(U = E - \sigma^2\): 40%: \(6.84 - 0.84 = 6.00\%\); 60%: \(7.62 - 1.47 = 6.15\%\); 100%: \(9.18 - 3.76 = 5.42\%\). The 60% mix ranks first, close to the best mix of about 59%.</p>
+      <p><b>3.</b> Ability. Money needed in 18 months has a short horizon whatever the client feels, so that 60% belongs in cash or short, high-quality bonds; willingness may only shape the remaining 40%.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The investment policy statement">
+    <div class="q" data-answer="1">
+      <div class="q-text">A foundation spends 5%, expects inflation of 3% and pays 0.5% in costs. Its required return is closest to…</div>
+      <div class="q-opts"><button class="q-opt">8.50%</button><button class="q-opt">8.69%</button><button class="q-opt">8.00%</button><button class="q-opt">5.50%</button></div>
+      <div class="q-explain">\(1.05 \times 1.03 \times 1.005 - 1 = 8.69\%\). Compounding adds a little to the simple sum.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">When ability and willingness to take risk differ, an IPS should usually…</div>
+      <div class="q-opts"><button class="q-opt">Use the higher of the two</button><button class="q-opt">Average them</button><button class="q-opt">Ignore willingness</button><button class="q-opt">Use the lower of the two, and explain the gap</button></div>
+      <div class="q-explain"><b>The lower governs.</b> Then work to close the gap, by education or by protecting the client.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">With \(A = 4\), a portfolio with \(E(r) = 8\%\) and \(\sigma = 15\%\) has a certainty equivalent of…</div>
+      <div class="q-opts"><button class="q-opt">3.50%</button><button class="q-opt">5.75%</button><button class="q-opt">8.00%</button><button class="q-opt">−1.00%</button></div>
+      <div class="q-explain">\(8 - 2 \times 0.15^2 = 8 - 4.5 = 3.5\%\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Which of these is a constraint rather than an objective?</div>
+      <div class="q-opts"><button class="q-opt">Earn inflation plus 4%</button><button class="q-opt">Keep volatility below 10%</button><button class="q-opt">Hold no tobacco shares</button><button class="q-opt">Reach $2.4m by age 65</button></div>
+      <div class="q-explain"><b>An exclusion</b> is a unique-circumstance constraint. The others are return or risk objectives.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="history">
+  <div class="section-head">
+    <span class="section-num">PM1.2</span>
+    <div><h2>A Century of Returns</h2><p>What 98 years of U.S. data say about return, risk and inflation, and how to read them.</p></div>
+  </div>
+
+  <p class="lead-p">Every expected return starts with a look at the past. The past is a noisy guide, but it tells us three things a portfolio manager cannot do without: the order of magnitude of each asset's return, how much it moved, and how it behaved in the bad years. It also teaches how to measure. The same data give an average stock return of 11.86% or 10.02% a year depending on which average is used, and 6.79% after inflation. All three numbers are correct; they answer different questions.</p>
+
+  <div class="defn"><span class="defn-term">Arithmetic mean</span><p>The simple average of the yearly returns. It is the best estimate of next year's expected return, if the years are independent.</p></div>
+  <div class="defn"><span class="defn-term">Geometric mean</span><p>The constant yearly return that would have produced the same final wealth: \((W_T/W_0)^{1/T} - 1\). It measures what an investor actually earned over the whole period, and it is never above the arithmetic mean.</p></div>
+  <div class="defn"><span class="defn-term">Maximum drawdown</span><p>The largest fall in wealth from a previous peak to a later trough. It measures the worst loss a buy-and-hold investor lived through, which volatility alone hides.</p></div>
+
+  <div class="eq"><span class="eq-label">Volatility drag and real returns</span>
+    $$\begin{aligned} G &amp;\approx A - \tfrac{1}{2}\sigma^2 \\ 1 + r_{\text{real}} &amp;= \frac{1 + r}{1 + \pi} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(G, A\)</dt><dd>geometric and arithmetic means</dd><dt>\(\sigma\)</dt><dd>volatility of yearly returns</dd><dt>\(r, \pi\)</dt><dd>nominal return and inflation</dd></dl>
+    <p class="eq-plain">The more an asset moves, the further its compound return falls below its average return. Real returns divide out inflation; subtracting it is close but not exact.</p>
+  </div>
+
+  <p>The data come from one public source for returns and one for prices. Damodaran's table gives a return for each year and the growth of $100 invested in 1928, which lets every return be checked against the cumulative column. The reader below also checks his file against itself; what it found is discussed in PM1.5.</p>
+
+  <pre data-lang="python" data-title="pm_data.py: Damodaran returns, CPI and French factors, with cross-checks">&quot;&quot;&quot;Data for the Portfolio Management guide, from files downloaded once:
+Kenneth French&#x27;s Data Library (monthly factors, momentum and 10 industry portfolios, CSV inside zip files),
+Aswath Damodaran&#x27;s annual returns on U.S. asset classes and implied equity risk premiums (HTML tables),
+and the Minneapolis Fed&#x27;s annual-average consumer price index (HTML page).
+Run: python pm_data.py &lt;folder with the downloads&gt; [output json]&quot;&quot;&quot;
+import html, json, os, re, sys, zipfile
+
+def french(path, member, title=None):
+    &quot;&quot;&quot;One section of a French CSV: the block of rows under `title` (or the first block), keyed YYYYMM, in percent.
+    The files hold several blocks (monthly, then annual, ...) separated by blank lines; only the first matching
+    block is read, so annual rows (keyed YYYY) can never be mixed into the monthly series.&quot;&quot;&quot;
+    lines = zipfile.ZipFile(path).read(member).decode(&quot;latin-1&quot;).splitlines()
+    start = 0
+    if title:
+        start = next(i for i, l in enumerate(lines) if l.strip() == title)
+    head = next(i for i in range(start, len(lines)) if lines[i].startswith(&quot;,&quot;))
+    cols = [c.strip() for c in lines[head].split(&quot;,&quot;)[1:]]
+    out = {}
+    for l in lines[head + 1:]:
+        if not l.strip():
+            break                                   # end of this block
+        parts = [p.strip() for p in l.split(&quot;,&quot;)]
+        assert re.fullmatch(r&quot;\d{6}&quot;, parts[0]), (member, l)   # monthly rows only
+        vals = [float(x) for x in parts[1:]]
+        out[parts[0]] = {c: (None if v in (-99.99, -999.0) else v) for c, v in zip(cols, vals)}
+    return cols, out
+
+def cells(row):
+    return [html.unescape(re.sub(r&quot;\s+&quot;, &quot; &quot;, re.sub(r&quot;(?s)&lt;[^&gt;]+&gt;&quot;, &quot;&quot;, c))).replace(&quot;\xa0&quot;, &quot; &quot;).strip()
+            for c in re.findall(r&quot;(?is)&lt;t[dh][^&gt;]*&gt;(.*?)&lt;/t[dh]&gt;&quot;, row)]
+
+def pct(x):
+    return float(x.rstrip(&quot;%&quot;)) / 100 if x.strip() else None
+
+def damodaran_returns(path):
+    &quot;&quot;&quot;Annual returns 1928 onwards, and the published value of $100 invested at the start of 1928 (for checking).&quot;&quot;&quot;
+    s = open(path, encoding=&quot;latin-1&quot;).read()
+    names = [&quot;stocks&quot;, &quot;small&quot;, &quot;bills&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;realestate&quot;, &quot;gold&quot;]
+    out = {}
+    for r in re.findall(r&quot;(?is)&lt;tr.*?&lt;/tr&gt;&quot;, s):
+        c = cells(r)
+        if len(c) == 15 and re.fullmatch(r&quot;\d{4}&quot;, c[0]):
+            out[int(c[0])] = dict({n: pct(v) for n, v in zip(names, c[1:8])},
+                                  value100={n: float(v.replace(&quot;$&quot;, &quot;&quot;).replace(&quot;,&quot;, &quot;&quot;)) for n, v in zip(names, c[8:15])})
+    return out
+
+def damodaran_erp(path):
+    s = open(path, encoding=&quot;latin-1&quot;).read()
+    out = {}
+    for r in re.findall(r&quot;(?is)&lt;tr.*?&lt;/tr&gt;&quot;, s):
+        c = cells(r)
+        if len(c) == 9 and re.fullmatch(r&quot;\d{4}&quot;, c[0]):
+            out[int(c[0])] = dict(ey=pct(c[1]), dy=pct(c[2]), index=float(c[3]), tbond=pct(c[6]), growth=pct(c[7]), erp=pct(c[8]) if c[8] else None)
+    return out
+
+def cpi(path):
+    &quot;&quot;&quot;Annual-average CPI-U, 1913 onwards. The page embeds the table as escaped HTML, more than once.&quot;&quot;&quot;
+    s = open(path, encoding=&quot;utf-8&quot;).read().encode().decode(&quot;unicode_escape&quot;, errors=&quot;ignore&quot;)
+    t = re.sub(r&quot;\s+&quot;, &quot; &quot;, html.unescape(re.sub(r&quot;&lt;[^&gt;]+&gt;&quot;, &quot; &quot;, s)))
+    out = {}
+    for y, v in re.findall(r&quot;\b(19[1-9]\d|20[0-2]\d)\*? (\d{1,3}\.\d) &quot;, t):
+        y, v = int(y), float(v)
+        assert out.get(y, v) == v, (y, out[y], v)   # repeated copies must agree
+        out[y] = v
+    return dict(sorted(out.items()))
+
+if __name__ == &quot;__main__&quot;:
+    F = sys.argv[1]
+    z = lambda n: os.path.join(F, n)
+    _, ff3 = french(z(&quot;F-F_Research_Data_Factors_CSV.zip&quot;), &quot;F-F_Research_Data_Factors.csv&quot;)
+    _, ff5 = french(z(&quot;F-F_Research_Data_5_Factors_2x3_CSV.zip&quot;), &quot;F-F_Research_Data_5_Factors_2x3.csv&quot;)
+    _, mom = french(z(&quot;F-F_Momentum_Factor_CSV.zip&quot;), &quot;F-F_Momentum_Factor.csv&quot;)
+    icols, ind = french(z(&quot;10_Industry_Portfolios_CSV.zip&quot;), &quot;10_Industry_Portfolios.csv&quot;, &quot;Average Value Weighted Returns -- Monthly&quot;)
+    R = damodaran_returns(z(&quot;histretSP.html&quot;))
+    E = damodaran_erp(z(&quot;histimpl.html&quot;))
+    C = cpi(z(&quot;cpi_mpls.html&quot;))
+    m = sorted(ff3)
+    print(f&quot;French: FF3 {len(ff3)} months {m[0]}-{m[-1]}; FF5 {len(ff5)} months {min(ff5)}-{max(ff5)}; momentum {len(mom)} months {min(mom)}-{max(mom)}; &quot;
+          f&quot;industries {len(ind)} months {min(ind)}-{max(ind)} ({&#x27;, &#x27;.join(icols)})&quot;)
+    diff = [abs(ff5[d][&quot;Mkt-RF&quot;] - ff3[d][&quot;Mkt-RF&quot;]) for d in ff5]
+    print(f&quot;  3- and 5-factor files: T-bill identical in {sum(ff5[d][&#x27;RF&#x27;] == ff3[d][&#x27;RF&#x27;] for d in ff5)} of {len(ff5)} months; &quot;
+          f&quot;market differs in {sum(x &gt; 1e-9 for x in diff)} months, by at most {max(diff):.2f} percentage points&quot;)
+    miss = sum(v is None for r in ind.values() for v in r.values())
+    print(f&quot;  missing industry values: {miss}&quot;)
+    ys = sorted(R)
+    print(f&quot;Damodaran returns {ys[0]}-{ys[-1]} ({len(ys)} years); implied ERP {min(E)}-{max(E)}; CPI {min(C)}-{max(C)}&quot;)
+    last = ys[-1]
+    print(f&quot;  {last}: &quot; + &quot;, &quot;.join(f&quot;{k} {R[last][k]:.2%}&quot; for k in (&quot;stocks&quot;, &quot;small&quot;, &quot;bills&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;realestate&quot;, &quot;gold&quot;)))
+    print(f&quot;  ERP {max(E)}: earnings yield {E[max(E)][&#x27;ey&#x27;]:.2%}, dividend yield {E[max(E)][&#x27;dy&#x27;]:.2%}, T-bond {E[max(E)][&#x27;tbond&#x27;]:.2%}, implied ERP {E[max(E)][&#x27;erp&#x27;]:.2%}&quot;)
+    print(f&quot;  CPI 1927 {C[1927]}, 2025 {C[2025]}, 2026 (estimate) {C.get(2026)}&quot;)
+    # The table also publishes the value of $100 invested in 1928; each year&#x27;s growth should equal that year&#x27;s return
+    for k in (&quot;stocks&quot;, &quot;small&quot;, &quot;bills&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;realestate&quot;, &quot;gold&quot;):
+        prev = 100.0
+        for y in ys:
+            v = R[y][&quot;value100&quot;][k]
+            if abs(v / prev - 1 - R[y][k]) &gt; 0.0005:   # more than rounding
+                print(f&quot;  source disagrees with itself: {k} {y} return {R[y][k]:.2%}, but its $100 column grows {v / prev - 1:.2%}&quot;)
+            prev = v
+    out = dict(
+        months=m, ff3={k: [ff3[d][k] for d in m] for k in (&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RF&quot;)},
+        mom={d: mom[d][&quot;Mom&quot;] for d in sorted(mom)},
+        ff5={k: {d: ff5[d][k] for d in sorted(ff5)} for k in (&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RMW&quot;, &quot;CMA&quot;, &quot;RF&quot;)},
+        ind_cols=icols, ind={c: {d: ind[d][c] for d in sorted(ind)} for c in icols},
+        years=ys, ret={k: [R[y][k] for y in ys] for k in (&quot;stocks&quot;, &quot;small&quot;, &quot;bills&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;realestate&quot;, &quot;gold&quot;)},
+        value100={k: [R[y][&quot;value100&quot;][k] for y in ys] for k in R[ys[-1]][&quot;value100&quot;]},
+        erp={str(y): E[y] for y in sorted(E)}, cpi={str(y): v for y, v in C.items()})
+    if len(sys.argv) &gt; 2:
+        json.dump(out, open(sys.argv[2], &quot;w&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python pm_data.py &lt;folder of downloads&gt; pm.json">French: FF3 1204 months 192607-202610; FF5 760 months 196307-202610; momentum 1198 months 192701-202610; industries 1204 months 192607-202610 (NoDur, Durbl, Manuf, Enrgy, HiTec, Telcm, Shops, Hlth, Utils, Other)
+  3- and 5-factor files: T-bill identical in 760 of 760 months; market differs in 168 months, by at most 0.07 percentage points
+  missing industry values: 0
+Damodaran returns 1928-2025 (98 years); implied ERP 1960-2025; CPI 1913-2026
+  2025: stocks 17.78%, small 16.53%, bills 4.21%, treasuries 7.80%, baa 6.96%, realestate 1.58%, gold 66.22%
+  ERP 2025: earnings yield 3.97%, dividend yield 1.15%, T-bond 4.18%, implied ERP 4.23%
+  CPI 1927 17.4, 2025 321.9, 2026 (estimate) 333.2
+  source disagrees with itself: small 1928 return 62.15%, but its $100 column grows 59.91%
+  source disagrees with itself: treasuries 2025 return 7.80%, but its $100 column grows 8.29%</pre>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>1928–2025</th><th>Arith</th><th>Geo</th><th>Vol</th><th>Real geo</th><th>Worst yr</th><th>Max DD</th></tr></thead>
+    <tbody>
+      <tr><td>S&amp;P 500</td><td>11.86%</td><td>10.02%</td><td>19.40%</td><td>6.79%</td><td>−43.84%</td><td>−64.77%</td></tr>
+      <tr><td>Small caps</td><td>17.78%</td><td>11.98%</td><td>37.95%</td><td>8.70%</td><td>−53.94%</td><td>−84.30%</td></tr>
+      <tr><td>T-bills</td><td>3.42%</td><td>3.37%</td><td>3.04%</td><td>0.34%</td><td>0.03%</td><td>0.00%</td></tr>
+      <tr><td>10y Treasuries</td><td>4.82%</td><td>4.53%</td><td>7.90%</td><td>1.47%</td><td>−17.83%</td><td>−21.46%</td></tr>
+      <tr><td>Baa corporates</td><td>6.90%</td><td>6.63%</td><td>7.65%</td><td>3.50%</td><td>−15.68%</td><td>−15.68%</td></tr>
+      <tr><td>Home prices</td><td>4.38%</td><td>4.20%</td><td>6.18%</td><td>1.14%</td><td>−12.00%</td><td>−26.24%</td></tr>
+      <tr><td>Gold</td><td>7.36%</td><td>5.61%</td><td>21.51%</td><td>2.51%</td><td>−32.60%</td><td>−53.47%</td></tr>
+    </tbody>
+  </table></div>
+  <p>Treasury and Baa returns are computed from yields; the home price series is a price index without rental income, and like any appraisal-style index it is smoother than a traded asset would be, so its volatility understates the risk of owning property.</p>
+
+  <div class="worked"><div class="w-head">Reading the stock line (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Volatility drag.</b> \(11.86\% - \tfrac{1}{2}(0.194)^2 = 11.86 - 1.88 = 9.98\%\), against an actual geometric mean of 10.02%: the approximation works well.</li>
+      <li><b>Small caps.</b> \(17.78 - \tfrac{1}{2}(0.3795)^2 = 17.78 - 7.20 = 10.58\%\), against 11.98% actual. The rule is off by 1.4 points because small-cap returns are far from normal: a few enormous years (1933 alone was more than 140%) lift the compound return.</li>
+      <li><b>Real return.</b> Inflation compounded at 3.02%: \(1.1002/1.0302 - 1 = 6.79\%\) a year.</li>
+      <li><b>Wealth.</b> $1 in stocks at the start of 1928 became $11,576 by the end of 2025; in bills, $25.79; prices rose 18.5 times, so the bills barely kept their buying power.</li>
+    </ol>
+    <div class="answer">Use the arithmetic mean to forecast one year and the geometric mean to describe or forecast the long run. Quote real returns when the goal is real (as both clients' goals are). And never quote volatility alone: stocks lost 64.77% from the end of 1928 to the end of 1932; they regained their 1928 level briefly in 1936, fell 35% in 1937, and passed it for good only in 1944.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="history.py: means, real returns, drawdowns and rolling periods">&quot;&quot;&quot;A century of U.S. returns: arithmetic and geometric means, volatility, drawdowns, real returns and risk premiums,
+from Damodaran&#x27;s annual returns (1928 onwards) and the annual-average CPI.
+Run: python history.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+NAMES = {&quot;stocks&quot;: &quot;S&amp;P 500&quot;, &quot;small&quot;: &quot;Small caps&quot;, &quot;bills&quot;: &quot;T-bills&quot;, &quot;treasuries&quot;: &quot;10y Treasuries&quot;,
+         &quot;baa&quot;: &quot;Baa corporates&quot;, &quot;realestate&quot;: &quot;Home prices&quot;, &quot;gold&quot;: &quot;Gold&quot;}
+
+def inflation(D):
+    &quot;&quot;&quot;Inflation for each year of the returns, from the annual-average CPI (an approximation to December-to-December).&quot;&quot;&quot;
+    return [D[&quot;cpi&quot;][str(y)] / D[&quot;cpi&quot;][str(y - 1)] - 1 for y in D[&quot;years&quot;]]
+
+def arith(r): return sum(r) / len(r)
+def geo(r):
+    g = 1.0
+    for x in r: g *= 1 + x
+    return g ** (1 / len(r)) - 1
+def stdev(r):
+    m = arith(r)
+    return math.sqrt(sum((x - m) ** 2 for x in r) / (len(r) - 1))
+def real(r, inf): return [(1 + x) / (1 + i) - 1 for x, i in zip(r, inf)]
+def wealth(r):
+    w, out = 1.0, []
+    for x in r: w *= 1 + x; out.append(w)
+    return out
+def max_drawdown(r):
+    &quot;&quot;&quot;Largest fall from a previous peak of the wealth path (annual data understate intra-year falls).&quot;&quot;&quot;
+    peak, worst, w = 1.0, 0.0, 1.0
+    for x in r:
+        w *= 1 + x; peak = max(peak, w); worst = min(worst, w / peak - 1)
+    return worst
+def rolling_geo(r, n): return [geo(r[i:i + n]) for i in range(len(r) - n + 1)]
+
+def stats(r, inf):
+    rr = real(r, inf)
+    return dict(arith=arith(r), geo=geo(r), sd=stdev(r), real_geo=geo(rr), worst=min(r), neg=sum(x &lt; 0 for x in r),
+                mdd=max_drawdown(r), real_mdd=max_drawdown(rr), drag=arith(r) - stdev(r) ** 2 / 2)
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    ys, inf = D[&quot;years&quot;], inflation(D)
+    print(f&quot;{ys[0]}-{ys[-1]}, {len(ys)} years; inflation (annual-average CPI): arithmetic {arith(inf):.2%}, geometric {geo(inf):.2%}&quot;)
+    print(f&quot;{&#x27;&#x27;:16s} {&#x27;arith&#x27;:&gt;7s} {&#x27;geo&#x27;:&gt;7s} {&#x27;A-s2/2&#x27;:&gt;7s} {&#x27;stdev&#x27;:&gt;7s} {&#x27;real geo&#x27;:&gt;8s} {&#x27;worst&#x27;:&gt;8s} {&#x27;neg yrs&#x27;:&gt;7s} {&#x27;max DD&#x27;:&gt;8s} {&#x27;real DD&#x27;:&gt;8s}&quot;)
+    for k, n in NAMES.items():
+        s = stats(D[&quot;ret&quot;][k], inf)
+        print(f&quot;{n:16s} {s[&#x27;arith&#x27;]:7.2%} {s[&#x27;geo&#x27;]:7.2%} {s[&#x27;drag&#x27;]:7.2%} {s[&#x27;sd&#x27;]:7.2%} {s[&#x27;real_geo&#x27;]:8.2%} {s[&#x27;worst&#x27;]:8.2%} {s[&#x27;neg&#x27;]:7d} {s[&#x27;mdd&#x27;]:8.2%} {s[&#x27;real_mdd&#x27;]:8.2%}&quot;)
+    st, b, t = D[&quot;ret&quot;][&quot;stocks&quot;], D[&quot;ret&quot;][&quot;bills&quot;], D[&quot;ret&quot;][&quot;treasuries&quot;]
+    print(f&quot;equity premium over bills: arithmetic {arith(st) - arith(b):.2%}, geometric {(1 + geo(st)) / (1 + geo(b)) - 1:.2%}; &quot;
+          f&quot;over Treasuries: arithmetic {arith(st) - arith(t):.2%}, geometric {(1 + geo(st)) / (1 + geo(t)) - 1:.2%}&quot;)
+    for start in (1928, 1966, 2000):
+        i = ys.index(start); s = stats(st[i:], inf[i:])
+        print(f&quot;  stocks {start}-{ys[-1]}: arithmetic {s[&#x27;arith&#x27;]:.2%}, geometric {s[&#x27;geo&#x27;]:.2%}, real geometric {s[&#x27;real_geo&#x27;]:.2%}&quot;)
+    w = wealth(st); print(f&quot;$1 in stocks at the start of {ys[0]}: ${w[-1]:,.0f} at the end of {ys[-1]} (Damodaran&#x27;s table: ${D[&#x27;value100&#x27;][&#x27;stocks&#x27;][-1] / 100:,.0f}); &quot;
+                          f&quot;in bills ${wealth(b)[-1]:,.2f}; in Treasuries ${wealth(t)[-1]:,.2f}; prices rose {D[&#x27;cpi&#x27;][str(ys[-1])] / D[&#x27;cpi&#x27;][str(ys[0] - 1)]:.1f} times&quot;)
+    for k in (&quot;stocks&quot;, &quot;treasuries&quot;):
+        rr = real(D[&quot;ret&quot;][k], inf)
+        for n in (10, 20):
+            g = rolling_geo(rr, n); i = g.index(min(g)); j = g.index(max(g))
+            print(f&quot;  {NAMES[k]}: worst {n}-year real return {min(g):.2%} a year ({ys[i]}-{ys[i + n - 1]}), best {max(g):.2%} ({ys[j]}-{ys[j + n - 1]})&quot;)
+    for y in (1931, 1974, 2008, 2022):
+        i = ys.index(y); print(f&quot;  {y}: &quot; + &quot;, &quot;.join(f&quot;{NAMES[k]} {D[&#x27;ret&#x27;][k][i]:.1%}&quot; for k in (&quot;stocks&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;gold&quot;)) + f&quot;; inflation {inf[i]:.1%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">1928-2025, 98 years; inflation (annual-average CPI): arithmetic 3.09%, geometric 3.02%
+                   arith     geo  A-s2/2   stdev real geo    worst neg yrs   max DD  real DD
+S&amp;P 500           11.86%  10.02%   9.97%  19.40%    6.79%  -43.84%      26  -64.77%  -56.36%
+Small caps        17.78%  11.98%  10.58%  37.95%    8.70%  -53.94%      34  -84.30%  -82.23%
+T-bills            3.42%   3.37%   3.37%   3.04%    0.34%    0.03%       0    0.00%  -46.29%
+10y Treasuries     4.82%   4.53%   4.51%   7.90%    1.47%  -17.83%      20  -21.46%  -54.29%
+Baa corporates     6.90%   6.63%   6.61%   7.65%    3.50%  -15.68%      16  -15.68%  -29.35%
+Home prices        4.38%   4.20%   4.19%   6.18%    1.14%  -12.00%      15  -26.24%  -34.84%
+Gold               7.36%   5.61%   5.05%  21.51%    2.51%  -32.60%      34  -53.47%  -78.19%
+equity premium over bills: arithmetic 8.44%, geometric 6.43%; over Treasuries: arithmetic 7.03%, geometric 5.25%
+  stocks 1928-2025: arithmetic 11.86%, geometric 10.02%, real geometric 6.79%
+  stocks 1966-2025: arithmetic 11.80%, geometric 10.44%, real geometric 6.24%
+  stocks 2000-2025: arithmetic 9.57%, geometric 8.00%, real geometric 5.29%
+$1 in stocks at the start of 1928: $11,576 at the end of 2025 (Damodaran&#x27;s table: $11,576); in bills $25.79; in Treasuries $77.14; prices rose 18.5 times
+  S&amp;P 500: worst 10-year real return -4.07% a year (1999-2008), best 17.90% (1949-1958)
+  S&amp;P 500: worst 20-year real return 0.68% a year (1929-1948), best 12.91% (1980-1999)
+  10y Treasuries: worst 10-year real return -4.70% a year (1972-1981), best 9.17% (1982-1991)
+  10y Treasuries: worst 20-year real return -2.11% a year (1962-1981), best 6.90% (1982-2001)
+  1931: S&amp;P 500 -43.8%, 10y Treasuries -2.6%, Baa corporates -15.7%, Gold -17.4%; inflation -9.0%
+  1974: S&amp;P 500 -25.9%, 10y Treasuries 2.0%, Baa corporates -4.4%, Gold 66.2%; inflation 11.0%
+  2008: S&amp;P 500 -36.5%, 10y Treasuries 20.1%, Baa corporates -3.4%, Gold 4.3%; inflation 3.9%
+  2022: S&amp;P 500 -18.0%, 10y Treasuries -17.8%, Baa corporates -15.2%, Gold 0.6%; inflation 8.0%</pre>
+
+  <p>The bottom of the output matters most for an IPS. The worst ten years for stocks lost 4.07% a year after inflation (1999–2008); the worst ten for Treasuries lost 4.70% a year (1972–1981), as inflation ran ahead of yields. Over twenty years stocks never lost money after inflation in this sample, but the worst run earned only 0.68% a year, while Treasuries lost 2.11% a year from 1962 to 1981. "Safe" depends on the horizon and on inflation. The single years show why mixing assets helps, and when it does not: in 2008 Treasuries gained 20.1% as stocks fell 36.5%, but in 2022 both fell about 18% as inflation reached 8%.</p>
+
+  <div class="demo"><div class="demo-head"><span>📈</span><h4>A Century of Returns</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-hist"></div></div>
+
+  <details class="deep"><summary>Is U.S. history too kind?</summary><div class="deep-body">
+    <p>The United States had the most successful stock market of the twentieth century, and a study of only the winner is a study with survivorship bias. Markets such as Russia's and China's were closed and their investors lost everything in the 1910s and 1940s; Germany's and Japan's suffered wartime collapses. Studies of many countries' long-run returns, such as the work of Dimson, Marsh and Staunton cited in the reading list, find that world equity premiums were positive but generally lower than the U.S. figure. There is a second, subtler bias: part of the U.S. return came from valuations rising, as investors grew willing to pay more for each dollar of earnings. That cannot repeat for ever. Both points argue for using history to learn the shape of risk, and something else, the building blocks of PM1.3, to set the level of expected returns.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM1.2</span>
+    <ol>
+      <li>Gold's arithmetic mean was 7.36% with 21.51% volatility. What geometric mean does the approximation give, and how does it compare with the actual 5.61%?</li>
+      <li>T-bills returned 3.37% a year compounded and inflation 3.02%. What was the real return? Use the lab to find the decades when the bills' real value fell fastest.</li>
+      <li>In the lab, choose real returns and start in 1966. Which assets beat inflation by 4% a year or more over 1966–2025?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(7.36 - \tfrac{1}{2}(0.2151)^2 = 7.36 - 2.31 = 5.05\%\), half a point below the actual 5.61%: gold's few large gains (66% in 1974 and again in 2025) lift the compound return above the approximation.</p>
+      <p><b>2.</b> \(1.0337/1.0302 - 1 = 0.34\%\). The lab shows the bills' real wealth falling 46% from 1933 to 1952, through the wartime and post-war inflation, and losing ground again in the 1970s.</p>
+      <p><b>3.</b> Stocks (6.24% a year after inflation), small caps (6.45%) and gold (4.24%). Baa corporates earned 3.68%, Treasuries 1.70%, home prices 1.14% and bills 0.56%. The table under the chart updates with the years chosen.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · A century of returns">
+    <div class="q" data-answer="2">
+      <div class="q-text">To estimate next year's expected return from history you would use…</div>
+      <div class="q-opts"><button class="q-opt">The geometric mean</button><button class="q-opt">The median year</button><button class="q-opt">The arithmetic mean</button><button class="q-opt">The best ten-year return</button></div>
+      <div class="q-explain"><b>Arithmetic.</b> The geometric mean describes compound growth over many years.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">An asset has an arithmetic mean of 10% and volatility of 30%. Its geometric mean is roughly…</div>
+      <div class="q-opts"><button class="q-opt">5.5%</button><button class="q-opt">10%</button><button class="q-opt">7%</button><button class="q-opt">1%</button></div>
+      <div class="q-explain">\(10 - \tfrac{1}{2} \times 0.09 = 10 - 4.5 = 5.5\%\).</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In which year did U.S. stocks and 10-year Treasuries both fall by about 18%?</div>
+      <div class="q-opts"><button class="q-opt">1931</button><button class="q-opt">1974</button><button class="q-opt">2008</button><button class="q-opt">2022</button></div>
+      <div class="q-explain"><b>2022</b>, with inflation at 8%: the year the stock-bond hedge failed.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A nominal return of 8% with inflation of 3% is a real return of…</div>
+      <div class="q-opts"><button class="q-opt">5.00%</button><button class="q-opt">4.85%</button><button class="q-opt">5.15%</button><button class="q-opt">11.24%</button></div>
+      <div class="q-explain">\(1.08/1.03 - 1 = 4.85\%\).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="cma">
+  <div class="section-head">
+    <span class="section-num">PM1.3</span>
+    <div><h2>Capital Market Expectations</h2><p>Forward-looking returns built from today's yields and prices, not yesterday's averages.</p></div>
+  </div>
+
+  <p class="lead-p">History says stocks earned 10% a year compounded. Should a portfolio built in December 2026 assume 10%? Only if today looks like the average of the past century, and it does not: in 1928 the bond yield, the dividend yield and the valuation of stocks were all different from today. <b>Capital market expectations</b> (CMEs) are forecasts of each asset class's return, volatility and correlations over the planning horizon, usually 10 years. Volatility and correlation can reasonably be taken from history, because they are fairly stable. Expected returns should start from what investors are paid today.</p>
+
+  <div class="defn"><span class="defn-term">Building-block approach</span><p>An expected return assembled from parts that can each be observed or argued for: a risk-free yield, plus a premium for each risk the asset carries, less expected losses.</p></div>
+  <div class="defn"><span class="defn-term">Equity risk premium (ERP)</span><p>The extra return investors expect from stocks over a safe asset. The <b>implied</b> ERP is the premium that makes today's index price equal to the present value of expected cash flows to shareholders, the market-level version of the dividend discount model in ER2.</p></div>
+
+  <div class="eq"><span class="eq-label">Three building blocks for equities</span>
+    $$\begin{aligned} E(R) &amp;\approx y_{10} + \text{ERP}_{\text{implied}} \\ E(R) &amp;\approx \tfrac{D}{P} + b + \pi + g \\ E(R) &amp;\approx \tfrac{E}{P} + \pi \end{aligned}$$
+    <dl class="eq-legend"><dt>\(y_{10}\)</dt><dd>10-year Treasury yield</dd><dt>\(D/P, E/P\)</dt><dd>dividend and earnings yields of the index</dd><dt>\(b\)</dt><dd>net buyback yield</dd><dt>\(\pi, g\)</dt><dd>expected inflation and real earnings growth</dd></dl>
+    <p class="eq-plain">The first adds a premium to a bond yield. The second, a form of the Grinold–Kroner model, adds up what shareholders receive (dividends and buybacks) and how fast the cash flows grow, assuming valuations stay where they are. The third treats the earnings yield as a real return. Each is crude; their spread shows the uncertainty.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Expected returns for December 2026 (real market data, illustrative assumptions)</div><div class="w-body">
+    <p>Market data: the 10-year Treasury yielded 4.98% and the one-month bill 4.31% on 18 December 2026. At the start of 2026 the S&amp;P 500's dividend yield was 1.15%, its earnings yield 3.97% and Damodaran's implied ERP 4.23%. Assumptions (illustrative): inflation 2.5%, real growth 2.0%, net buybacks 1.0%, a Baa spread of 1.70% and expected default losses of 0.30% a year.</p>
+    <ol class="w-steps">
+      <li><b>Equities.</b> \(4.98 + 4.23 = 9.21\%\); \(1.15 + 1.0 + 2.5 + 2.0 = 6.65\%\); \(3.97 + 2.5 = 6.47\%\). Average 7.44%, a compound (geometric) return.</li>
+      <li><b>Treasuries.</b> A 10-year bond held for 10 years earns close to its yield: 4.98%.</li>
+      <li><b>Baa corporates.</b> \(4.98 + 1.70 - 0.30 = 6.38\%\): the spread, less what defaults are expected to take (FI3).</li>
+      <li><b>Cash.</b> 4.31%, though it will change as the bill is rolled.</li>
+      <li><b>Arithmetic means for the optimiser.</b> Convert with the lognormal rule \(1 + A = (1 + G)\sqrt{1 + \sigma^2/(1 + G)^2}\), close to \(G + \sigma^2/2\): equities 9.18%, Treasuries 5.28%, Baa 6.65%.</li>
+    </ol>
+    <div class="answer">The building blocks expect equities to beat Treasuries by 2.46% a year compounded, less than half the 5.25% of 1928–2025. History is not wrong; it describes a period that began with higher yields on stocks relative to bonds than today's. A portfolio built on the historical premium would expect far more than the market is offering now.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="cma.py: building-block expected returns">&quot;&quot;&quot;Capital market expectations by building blocks, as of December 2026, against a century of history.
+Yields and valuations are market data (U.S. Treasury par curve, 18 December 2026; Damodaran&#x27;s January 2026 equity data); the inflation,
+growth, buyback and credit figures marked &#x27;assumption&#x27; are illustrative inputs, not forecasts.
+Run: python cma.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from history import arith, geo, stdev
+
+TSY_10Y, BILL_1M = 0.0498, 0.0431           # 18 December 2026
+INFLATION = 0.025                            # assumption: long-run inflation
+REAL_GROWTH = 0.020                          # assumption: real growth of earnings per share before buybacks
+BUYBACK = 0.010                              # assumption: net buyback yield
+BAA_SPREAD, BAA_LOSS = 0.017, 0.003          # assumption: Baa spread over Treasuries and expected default loss a year
+
+def to_arith(g, sd):
+    &quot;&quot;&quot;Arithmetic mean consistent with a geometric mean g and volatility sd (lognormal approximation).&quot;&quot;&quot;
+    return (1 + g) * math.exp(math.log(1 + sd ** 2 / (1 + g) ** 2) / 2) - 1
+
+def equity_estimates(erp_row):
+    return {
+        &quot;Treasury yield + implied ERP&quot;: TSY_10Y + erp_row[&quot;erp&quot;],
+        &quot;dividend yield + buybacks + inflation + real growth&quot;: erp_row[&quot;dy&quot;] + BUYBACK + INFLATION + REAL_GROWTH,
+        &quot;earnings yield + inflation&quot;: erp_row[&quot;ey&quot;] + INFLATION,
+    }
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    e = D[&quot;erp&quot;][&quot;2025&quot;]
+    print(f&quot;inputs: 10y Treasury {TSY_10Y:.2%}, 1-month bill {BILL_1M:.2%} (18 Dec 2026); S&amp;P 500 at the start of 2026: dividend yield {e[&#x27;dy&#x27;]:.2%}, &quot;
+          f&quot;earnings yield {e[&#x27;ey&#x27;]:.2%}, implied ERP {e[&#x27;erp&#x27;]:.2%} (against a T-bond rate of {e[&#x27;tbond&#x27;]:.2%})&quot;)
+    est = equity_estimates(e)
+    for k, v in est.items(): print(f&quot;  equities, {k}: {v:.2%}&quot;)
+    mid = sum(est.values()) / len(est)
+    sd = {k: stdev(D[&quot;ret&quot;][k]) for k in (&quot;stocks&quot;, &quot;treasuries&quot;, &quot;baa&quot;)}
+    rows = [(&quot;Cash (T-bills)&quot;, BILL_1M, None, &quot;1-month bill yield&quot;),
+            (&quot;10y Treasuries&quot;, TSY_10Y, sd[&quot;treasuries&quot;], &quot;yield to maturity&quot;),
+            (&quot;Baa corporates&quot;, TSY_10Y + BAA_SPREAD - BAA_LOSS, sd[&quot;baa&quot;], &quot;Treasury yield + spread - expected loss&quot;),
+            (&quot;U.S. equities&quot;, mid, sd[&quot;stocks&quot;], &quot;average of the three estimates&quot;)]
+    print(f&quot;{&#x27;&#x27;:16s} {&#x27;geometric&#x27;:&gt;9s} {&#x27;history&#x27;:&gt;8s} {&#x27;vol&#x27;:&gt;7s} {&#x27;arithmetic&#x27;:&gt;10s}  method&quot;)
+    hist = {&quot;Cash (T-bills)&quot;: &quot;bills&quot;, &quot;10y Treasuries&quot;: &quot;treasuries&quot;, &quot;Baa corporates&quot;: &quot;baa&quot;, &quot;U.S. equities&quot;: &quot;stocks&quot;}
+    for n, g, s, how in rows:
+        h = geo(D[&quot;ret&quot;][hist[n]])
+        print(f&quot;{n:16s} {g:9.2%} {h:8.2%} &quot; + (f&quot;{s:7.2%} {to_arith(g, s):10.2%}&quot; if s else f&quot;{&#x27;&#x27;:7s} {g:10.2%}&quot;) + f&quot;  {how}&quot;)
+    print(f&quot;equity premium over 10y Treasuries implied by the building blocks: {mid - TSY_10Y:.2%} (history, geometric: &quot;
+          f&quot;{(1 + geo(D[&#x27;ret&#x27;][&#x27;stocks&#x27;])) / (1 + geo(D[&#x27;ret&#x27;][&#x27;treasuries&#x27;])) - 1:.2%})&quot;)
+    ys = [int(y) for y in D[&quot;erp&quot;] if D[&quot;erp&quot;][y][&quot;erp&quot;] is not None]
+    lo = min(ys, key=lambda y: D[&quot;erp&quot;][str(y)][&quot;erp&quot;]); hi = max(ys, key=lambda y: D[&quot;erp&quot;][str(y)][&quot;erp&quot;])
+    print(f&quot;implied ERP {ys[0]}-{ys[-1]}: low {D[&#x27;erp&#x27;][str(lo)][&#x27;erp&#x27;]:.2%} ({lo}), high {D[&#x27;erp&#x27;][str(hi)][&#x27;erp&#x27;]:.2%} ({hi}); &quot;
+          f&quot;earnings yield {D[&#x27;erp&#x27;][&#x27;1999&#x27;][&#x27;ey&#x27;]:.2%} at the end of 1999, {D[&#x27;erp&#x27;][&#x27;2008&#x27;][&#x27;ey&#x27;]:.2%} at the end of 2008&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">inputs: 10y Treasury 4.98%, 1-month bill 4.31% (18 Dec 2026); S&amp;P 500 at the start of 2026: dividend yield 1.15%, earnings yield 3.97%, implied ERP 4.23% (against a T-bond rate of 4.18%)
+  equities, Treasury yield + implied ERP: 9.21%
+  equities, dividend yield + buybacks + inflation + real growth: 6.65%
+  equities, earnings yield + inflation: 6.47%
+                 geometric  history     vol arithmetic  method
+Cash (T-bills)       4.31%    3.37%              4.31%  1-month bill yield
+10y Treasuries       4.98%    4.53%   7.90%      5.28%  yield to maturity
+Baa corporates       6.38%    6.63%   7.65%      6.65%  Treasury yield + spread - expected loss
+U.S. equities        7.44%   10.02%  19.40%      9.18%  average of the three estimates
+equity premium over 10y Treasuries implied by the building blocks: 2.46% (history, geometric: 5.25%)
+implied ERP 1961-2025: low 2.05% (1999), high 6.45% (1979); earnings yield 3.07% at the end of 1999, 7.24% at the end of 2008</pre>
+
+  <p>The implied ERP has moved a lot: from 2.05% at the end of 1999, when stocks were priced for perfection and went on to lose money in real terms for a decade, to 6.45% in 1979 and a little below that at the end of 2008, when they were cheap. It is a better guide to the next ten years than the trailing average, though it is noisy and depends on the cash-flow forecast inside it. The three equity estimates range from 6.47% to 9.21%, a spread of nearly three points. That spread is not a flaw to hide; it is the honest uncertainty, and PM3 shows how an optimiser should be built to respect it.</p>
+
+  <details class="deep"><summary>Why history overstates the equity premium, and what survey and model forecasts say</summary><div class="deep-body">
+    <p>A historical average combines three things: the income stocks paid, the growth of that income, and any change in what investors pay for it. Since 1928 U.S. price-to-earnings ratios have risen several fold, and that re-rating added to returns without being repeatable. Strip it out and the historical premium shrinks towards the building-block figure. Large investment firms publish long-run capital market assumptions each year, and their equity forecasts for U.S. large caps have generally been well below the long-run historical average in recent years, with higher expectations for non-U.S. stocks where valuations are lower. Treat any single forecast, including this chapter's, as one estimate among several; the discipline is to write the assumptions down and change them only when the inputs change.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM1.3</span>
+    <ol>
+      <li>Redo the equity estimate with inflation of 3% and real growth of 1.5%. Which of the three methods change, and what is the new average?</li>
+      <li>If the Baa spread widened to 2.50% with expected losses of 0.40%, what would Baa corporates be expected to earn, geometric and approximately arithmetic (volatility 7.65%)?</li>
+      <li>At the end of 1999 the S&amp;P 500's earnings yield was 3.07%; at the end of 2008 it was 7.24%. Assuming inflation of 2.5%, what did the earnings-yield method forecast at each date?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The first method does not change (9.21%). The second becomes \(1.15 + 1.0 + 3.0 + 1.5 = 6.65\%\), unchanged because the two changes offset. The third becomes \(3.97 + 3.0 = 6.97\%\). Average 7.61%.</p>
+      <p><b>2.</b> \(4.98 + 2.50 - 0.40 = 7.08\%\) geometric; about \(7.08 + \tfrac{1}{2}(0.0765)^2 = 7.37\%\) arithmetic.</p>
+      <p><b>3.</b> 5.57% at the end of 1999 and 9.74% at the end of 2008. The low forecast came just before a decade of negative real returns; the high one came just before a long rise. The method is crude, but it pointed the right way at both turning points, which the trailing average did not.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Capital market expectations">
+    <div class="q" data-answer="1">
+      <div class="q-text">For a 10-year Treasury held to maturity, the best simple estimate of its return is…</div>
+      <div class="q-opts"><button class="q-opt">Its historical average return</button><button class="q-opt">Its yield to maturity today</button><button class="q-opt">The current bill rate</button><button class="q-opt">Inflation plus 2%</button></div>
+      <div class="q-explain"><b>The yield.</b> Held to maturity, a default-free bond earns about its yield, apart from reinvestment of coupons.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The Grinold–Kroner building blocks for equities are…</div>
+      <div class="q-opts"><button class="q-opt">Bond yield plus beta</button><button class="q-opt">Earnings growth only</button><button class="q-opt">Historical return less inflation</button><button class="q-opt">Dividend yield, buybacks, inflation, real growth and any change in valuation</button></div>
+      <div class="q-explain">What shareholders receive, plus growth, plus re-rating. This chapter assumes no re-rating.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can volatility be taken from history more safely than expected return?</div>
+      <div class="q-opts"><button class="q-opt">Volatility is estimated precisely from frequent data and is fairly stable; means are estimated poorly and depend on starting valuations</button><button class="q-opt">Volatility never changes</button><button class="q-opt">Expected returns are always zero</button><button class="q-opt">Regulators require it</button></div>
+      <div class="q-explain">Means need very long samples to pin down; variances do not.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A geometric expected return of 6% with volatility of 20% corresponds to an arithmetic mean of roughly…</div>
+      <div class="q-opts"><button class="q-opt">4%</button><button class="q-opt">6%</button><button class="q-opt">8%</button><button class="q-opt">26%</button></div>
+      <div class="q-explain">\(6 + \tfrac{1}{2} \times 0.04 = 8\%\).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="frontier">
+  <div class="section-head">
+    <span class="section-num">PM1.4</span>
+    <div><h2>Mean-Variance and the Efficient Frontier</h2><p>How diversification lowers risk, which portfolios are worth holding, and how to find them exactly.</p></div>
+  </div>
+
+  <p class="lead-p">Harry Markowitz's insight in 1952 was that a portfolio's risk is not the average of its assets' risks. When assets do not move together, their ups and downs partly cancel, and a mix can be less risky than any of its parts. Mean-variance optimisation turns that into a procedure: for each level of expected return, find the mix with the least variance. The best of those mixes form the <b>efficient frontier</b>. Every serious allocation process uses it, and every practitioner knows its weakness, which this section shows on real data.</p>
+
+  <div class="defn"><span class="defn-term">Efficient portfolio</span><p>A portfolio for which no other has a higher expected return with the same or lower volatility. Here weights must be non-negative and sum to one (long-only, fully invested).</p></div>
+  <div class="defn"><span class="defn-term">Tangency portfolio</span><p>The efficient portfolio with the highest Sharpe ratio when cash is available. Mixing it with cash gives the best risk-return line, the <b>capital allocation line</b>.</p></div>
+
+  <div class="eq"><span class="eq-label">Portfolio risk and the best use of cash</span>
+    $$\begin{aligned} \sigma_p^2 &amp;= \sum_i \sum_j w_i w_j \sigma_{ij} \\ S &amp;= \frac{E(r_p) - r_f}{\sigma_p} \\ y^{*} &amp;= \frac{E(r_T) - r_f}{A\,\sigma_T^2} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(w_i\)</dt><dd>weight of asset \(i\)</dd><dt>\(\sigma_{ij}\)</dt><dd>covariance of assets \(i\) and \(j\); \(\sigma_{ii}\) is a variance</dd><dt>\(S\)</dt><dd>Sharpe ratio</dd><dt>\(y^{*}\)</dt><dd>share of wealth in the tangency portfolio \(T\) that maximises utility</dd></dl>
+    <p class="eq-plain">Variance depends on every pair of assets, so low correlations lower risk. With cash available, every investor holds the same risky portfolio, the tangency, and risk aversion only decides how much of it to hold: this is <b>two-fund separation</b>.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Equities and Treasuries, then add corporates (building-block returns, real 1928–2025 risk)</div><div class="w-body">
+    <p>Equities: expected 9.18%, volatility 19.40%. Treasuries: 5.28%, 7.90%. Their correlation in 1928–2025 was 0.02, almost zero. Cash: 4.31%.</p>
+    <ol class="w-steps">
+      <li><b>Minimum variance.</b> For two assets \(w_1 = (\sigma_2^2 - \sigma_{12})/(\sigma_1^2 + \sigma_2^2 - 2\sigma_{12})\): \((0.00624 - 0.00028)/(0.03765 + 0.00624 - 0.00056) = 13.8\%\) in equities. Expected 5.82%, volatility 7.36%: less risky than Treasuries alone, with a higher return.</li>
+      <li><b>Sharpe ratios alone.</b> Equities \((9.18 - 4.31)/19.40 = 0.25\); Treasuries \((5.28 - 4.31)/7.90 = 0.12\).</li>
+      <li><b>Tangency.</b> Weights proportional to \(\Sigma^{-1}(\mu - r_f)\): 46.2% equities, 53.8% Treasuries. Expected 7.08%, volatility 9.99%, Sharpe 0.28: better than either asset alone.</li>
+      <li><b>How much to hold, \(A = 4\).</b> \(y^{*} = (7.08 - 4.31)/(4 \times 0.0999^2) = 0.69\): 69% in the tangency portfolio, 31% in cash.</li>
+      <li><b>Add Baa corporates</b> (6.65%, 7.65%). Their own Sharpe ratio is 0.31, the best of the three, because the building blocks pay a credit spread with modest volatility. The tangency moves to 19.7% equities and 80.3% Baa, with a Sharpe ratio of 0.34.</li>
+    </ol>
+    <div class="answer">Diversification is the only free lunch: the 14/86 mix beats Treasuries on both counts. But the three-asset answer, 80% in one corporate bond index, shows the optimiser's habit: it piles into whichever asset has the best inputs, with no sense that those inputs are estimates. Baa bonds' 1928–2025 volatility, computed from yields, also understates how badly they behave in a crisis.</div>
+  </div></div>
+
+  <p>With constraints such as "no negative weights" there is no single formula. Practitioners use a quadratic programming solver. For a handful of assets there is a way to be exact that is easy to check: the optimum has some set of assets at zero weight and the rest unconstrained, so try every set, solve the equations for each, discard answers with a negative weight, and keep the best. With six assets that is 63 small systems of equations.</p>
+
+  <pre data-lang="python" data-title="frontier.py: exact long-only mean-variance optimisation">&quot;&quot;&quot;Long-only mean-variance optimisation, solved exactly: the optimum of each problem is the equality-constrained
+optimum on its own set of non-zero weights, so we solve that small linear system for every subset of assets and keep
+the best feasible answer. Exact and fast for up to about ten assets.
+Problems: minimum variance for a target return, the global minimum-variance portfolio, the maximum-Sharpe
+(tangency) portfolio, and the portfolio that maximises mean-variance utility E - A/2 * variance.&quot;&quot;&quot;
+import itertools, math
+
+def solve(M, b):
+    &quot;&quot;&quot;Gaussian elimination with partial pivoting; None if the system is singular.&quot;&quot;&quot;
+    n = len(b); A = [row[:] + [b[i]] for i, row in enumerate(M)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(A[r][c]))
+        if abs(A[p][c]) &lt; 1e-14: return None
+        A[c], A[p] = A[p], A[c]
+        for r in range(n):
+            if r != c:
+                f = A[r][c] / A[c][c]
+                for k in range(c, n + 1): A[r][k] -= f * A[c][k]
+    return [A[i][n] / A[i][i] for i in range(n)]
+
+def cov(series):
+    &quot;&quot;&quot;Sample covariance matrix of equal-length return series.&quot;&quot;&quot;
+    n, T = len(series), len(series[0])
+    m = [sum(s) / T for s in series]
+    return [[sum((series[i][t] - m[i]) * (series[j][t] - m[j]) for t in range(T)) / (T - 1) for j in range(n)] for i in range(n)]
+
+def pvar(w, S): return sum(w[i] * S[i][j] * w[j] for i in range(len(w)) for j in range(len(w)))
+def pmean(w, mu): return sum(a * b for a, b in zip(w, mu))
+
+def _subsets(n):
+    for k in range(1, n + 1):
+        yield from itertools.combinations(range(n), k)
+
+def _expand(idx, x, n):
+    w = [0.0] * n
+    for i, v in zip(idx, x): w[i] = v
+    return w
+
+def min_var(mu, S, target=None):
+    &quot;&quot;&quot;Long-only weights with the lowest variance (for the target return, if given). None if the target is out of reach.&quot;&quot;&quot;
+    n, best = len(mu), None
+    for idx in _subsets(n):
+        k = len(idx)
+        if target is None:
+            M = [[2 * S[i][j] for j in idx] + [1.0] for i in idx] + [[1.0] * k + [0.0]]
+            x = solve(M, [0.0] * k + [1.0])
+        elif k == 1:
+            x = [1.0, 0, 0] if abs(mu[idx[0]] - target) &lt; 1e-12 else None
+        else:
+            M = [[2 * S[i][j] for j in idx] + [1.0, mu[i]] for i in idx] + [[1.0] * k + [0.0, 0.0], [mu[i] for i in idx] + [0.0, 0.0]]
+            x = solve(M, [0.0] * k + [1.0, target])
+        if x is None or min(x[:k]) &lt; -1e-10: continue
+        w = _expand(idx, [max(v, 0.0) for v in x[:k]], n)
+        v = pvar(w, S)
+        if best is None or v &lt; best[1] - 1e-15: best = (w, v)
+    return None if best is None else best[0]
+
+def max_utility(mu, S, A):
+    &quot;&quot;&quot;Long-only weights that maximise E - A/2 * variance.&quot;&quot;&quot;
+    n, best = len(mu), None
+    for idx in _subsets(n):
+        k = len(idx)
+        M = [[A * S[i][j] for j in idx] + [1.0] for i in idx] + [[1.0] * k + [0.0]]
+        x = solve(M, [mu[i] for i in idx] + [1.0])
+        if x is None or min(x[:k]) &lt; -1e-10: continue
+        w = _expand(idx, [max(v, 0.0) for v in x[:k]], n)
+        u = pmean(w, mu) - A / 2 * pvar(w, S)
+        if best is None or u &gt; best[1] + 1e-15: best = (w, u)
+    return best[0]
+
+def tangency(mu, S, rf):
+    &quot;&quot;&quot;Long-only portfolio with the highest Sharpe ratio (mu - rf) / sd. None if no asset beats rf.&quot;&quot;&quot;
+    n, best = len(mu), None
+    for idx in _subsets(n):
+        z = solve([[S[i][j] for j in idx] for i in idx], [mu[i] - rf for i in idx])
+        if z is None or min(z) &lt; -1e-10 or sum(z) &lt;= 0: continue
+        w = _expand(idx, [max(v, 0.0) / sum(z) for v in z], n)
+        ex = pmean(w, mu) - rf
+        if ex &lt;= 0: continue
+        sr = ex / math.sqrt(pvar(w, S))
+        if best is None or sr &gt; best[1] + 1e-12: best = (w, sr)
+    return None if best is None else best[0]
+
+def frontier(mu, S, points=25):
+    &quot;&quot;&quot;(target, sd, weights) from the global minimum-variance portfolio up to the highest expected return.&quot;&quot;&quot;
+    g = min_var(mu, S)
+    lo, hi = pmean(g, mu), max(mu)
+    out = []
+    for i in range(points):
+        t = lo + (hi - lo) * i / (points - 1)
+        w = g if i == 0 else min_var(mu, S, t)
+        if w is not None: out.append((pmean(w, mu), math.sqrt(pvar(w, S)), w))
+    return out
+
+def risky_share(mu_p, sd_p, rf, A):
+    &quot;&quot;&quot;With a risk-free asset: the share of wealth in the risky portfolio that maximises utility, (E - rf) / (A sd^2).&quot;&quot;&quot;
+    return (mu_p - rf) / (A * sd_p ** 2)</pre>
+  <pre data-lang="python" data-title="allocation.py: frontiers on building blocks and on three history windows">&quot;&quot;&quot;Efficient frontiers: building-block expectations with historical risk, and frontiers estimated from history alone
+over three windows. Run: python allocation.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from frontier import cov, min_var, max_utility, tangency, frontier, pvar, pmean, risky_share
+from history import arith
+from cma import BILL_1M
+
+def corr(S):
+    return [[S[i][j] / math.sqrt(S[i][i] * S[j][j]) for j in range(len(S))] for i in range(len(S))]
+
+def show(label, w, mu, S, names):
+    print(f&quot;  {label:26s} E {pmean(w, mu):6.2%}  sd {math.sqrt(pvar(w, S)):6.2%}  &quot; + &quot;  &quot;.join(f&quot;{n} {x:5.1%}&quot; for n, x in zip(names, w) if x &gt; 5e-4))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    R = D[&quot;ret&quot;]
+    # 1. Building-block expected returns (arithmetic, from cma.py) with 1928-2025 volatilities and correlations
+    names = [&quot;equities&quot;, &quot;Treasuries&quot;, &quot;Baa&quot;]
+    S = cov([R[&quot;stocks&quot;], R[&quot;treasuries&quot;], R[&quot;baa&quot;]])
+    mu = [0.0918, 0.0528, 0.0665]
+    C = corr(S)
+    print(&quot;building blocks, December 2026 (arithmetic) with 1928-2025 risk; correlations: equities-Treasuries &quot;
+          f&quot;{C[0][1]:.2f}, equities-Baa {C[0][2]:.2f}, Treasuries-Baa {C[1][2]:.2f}&quot;)
+    show(&quot;global minimum variance&quot;, min_var(mu, S), mu, S, names)
+    t = tangency(mu, S, BILL_1M)
+    show(f&quot;tangency (cash {BILL_1M:.2%})&quot;, t, mu, S, names)
+    et, st = pmean(t, mu), math.sqrt(pvar(t, S))
+    print(f&quot;    Sharpe {(et - BILL_1M) / st:.3f}&quot;)
+    for A in (2, 4, 8):
+        show(f&quot;max utility, A = {A}&quot;, max_utility(mu, S, A), mu, S, names)
+        y = risky_share(et, st, BILL_1M, A)
+        print(f&quot;    with cash: {y:.1%} in the tangency portfolio, {1 - y:.1%} in cash; E {BILL_1M + y * (et - BILL_1M):.2%}, sd {y * st:.2%}&quot;)
+    for E in (0.06, 0.07, 0.08):
+        show(f&quot;min variance for E = {E:.0%}&quot;, min_var(mu, S, E), mu, S, names)
+    # 2. Frontiers from history alone, six risky assets, three windows
+    keys = [&quot;stocks&quot;, &quot;small&quot;, &quot;treasuries&quot;, &quot;baa&quot;, &quot;realestate&quot;, &quot;gold&quot;]
+    short = [&quot;S&amp;P&quot;, &quot;small&quot;, &quot;Tsy&quot;, &quot;Baa&quot;, &quot;homes&quot;, &quot;gold&quot;]
+    ys = D[&quot;years&quot;]
+    for start in (1928, 1970, 2000):
+        i = ys.index(start)
+        series = [R[k][i:] for k in keys]
+        mu_h, S_h = [arith(s) for s in series], cov(series)
+        rf = arith(R[&quot;bills&quot;][i:])
+        print(f&quot;history {start}-{ys[-1]}: cash {rf:.2%}; means &quot; + &quot;, &quot;.join(f&quot;{n} {m:.2%}&quot; for n, m in zip(short, mu_h)))
+        show(&quot;global minimum variance&quot;, min_var(mu_h, S_h), mu_h, S_h, short)
+        show(&quot;tangency&quot;, tangency(mu_h, S_h, rf), mu_h, S_h, short)
+        show(&quot;max utility, A = 4&quot;, max_utility(mu_h, S_h, 4), mu_h, S_h, short)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">building blocks, December 2026 (arithmetic) with 1928-2025 risk; correlations: equities-Treasuries 0.02, equities-Baa 0.40, Treasuries-Baa 0.66
+  global minimum variance    E  6.10%  sd  7.01%  equities  5.7%  Treasuries 50.6%  Baa 43.7%
+  tangency (cash 4.31%)      E  7.15%  sd  8.45%  equities 19.7%  Baa 80.3%
+    Sharpe 0.336
+  max utility, A = 2         E  7.65%  sd 10.46%  equities 39.7%  Baa 60.3%
+    with cash: 198.9% in the tangency portfolio, -98.9% in cash; E 9.96%, sd 16.80%
+  max utility, A = 4         E  7.15%  sd  8.44%  equities 19.6%  Baa 80.4%
+    with cash: 99.5% in the tangency portfolio, 0.5% in cash; E 7.13%, sd 8.40%
+  max utility, A = 8         E  6.74%  sd  7.56%  equities 11.3%  Treasuries 14.4%  Baa 74.2%
+    with cash: 49.7% in the tangency portfolio, 50.3% in cash; E 5.72%, sd 4.20%
+  min variance for E = 6%    E  6.00%  sd  7.02%  equities  4.8%  Treasuries 56.3%  Baa 38.9%
+  min variance for E = 7%    E  7.00%  sd  8.06%  equities 13.8%  Baa 86.2%
+  min variance for E = 8%    E  8.00%  sd 12.24%  equities 53.4%  Baa 46.6%
+history 1928-2025: cash 3.42%; means S&amp;P 11.86%, small 17.78%, Tsy 4.82%, Baa 6.90%, homes 4.38%, gold 7.36%
+  global minimum variance    E  5.05%  sd  4.41%  Tsy 23.9%  Baa 18.8%  homes 54.4%  gold  2.9%
+  tangency                   E  7.42%  sd  6.90%  S&amp;P 13.9%  small  2.8%  Baa 52.4%  homes 20.8%  gold 10.0%
+  max utility, A = 4         E  9.34%  sd 10.70%  S&amp;P 26.9%  small  9.5%  Baa 48.6%  gold 15.0%
+history 1970-2025: cash 4.53%; means S&amp;P 12.35%, small 13.05%, Tsy 6.59%, Baa 8.66%, homes 5.39%, gold 11.42%
+  global minimum variance    E  6.33%  sd  4.00%  Tsy 16.3%  Baa 18.0%  homes 63.0%  gold  2.7%
+  tangency                   E  8.80%  sd  6.08%  S&amp;P 15.9%  Baa 48.5%  homes 23.7%  gold 11.9%
+  max utility, A = 4         E 10.94%  sd  9.91%  S&amp;P 45.9%  Baa 32.8%  gold 21.3%
+history 2000-2025: cash 1.95%; means S&amp;P 9.57%, small 11.94%, Tsy 4.19%, Baa 6.55%, homes 4.91%, gold 12.32%
+  global minimum variance    E  5.45%  sd  4.07%  S&amp;P  1.4%  Tsy 27.6%  Baa 13.0%  homes 51.9%  gold  6.1%
+  tangency                   E  6.47%  sd  4.63%  S&amp;P  3.0%  Tsy 13.7%  Baa 18.0%  homes 48.8%  gold 16.5%
+  max utility, A = 4         E 10.49%  sd 11.78%  S&amp;P 13.0%  small 12.2%  homes 19.2%  gold 55.6%</pre>
+
+  <p>The history-based runs show the problem. Using 1928–2025 averages, the risk-averse investor's best mix has 54% in home prices, an asset whose smooth index makes it look safer than any investor could actually hold it. Using 2000–2025, the investor with \(A = 4\) puts 55.6% in gold, after gold's best quarter-century. Using 1970–2025, gold falls to 21%. The optimiser is doing its job; the inputs are the problem. Small changes in expected returns produce large swings in weights, which is why the method is sometimes called an <b>error maximiser</b>: it takes the largest bets exactly where the estimates are most likely to be too high.</p>
+
+  <div class="demo"><div class="demo-head"><span>🎯</span><h4>Efficient Frontier</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-frontier"></div></div>
+
+  <details class="deep"><summary>Why every set of zero weights, and what a real optimiser does</summary><div class="deep-body">
+    <p>The long-only problem minimises a convex quadratic subject to linear equalities and non-negativity. Its optimality conditions (the Karush–Kuhn–Tucker conditions) say that at the solution, each asset either has a positive weight and a zero "shadow price" on its constraint, or a zero weight and a non-negative shadow price. Given which assets are at zero, the rest of the problem is a set of linear equations. Enumerating all \(2^n - 1\) sets is exact but grows quickly: 63 sets for 6 assets, over a million for 20. Commercial solvers use active-set or interior-point methods that move between sets intelligently. Enumeration remains useful as a reference: on small problems it gives a provably correct answer against which a faster solver can be tested, which is how this chapter's lab engine was checked against the Python.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM1.4</span>
+    <ol>
+      <li>Two assets have volatilities of 20% and 10% and a correlation of 0.3. Find the minimum-variance weights and the portfolio's volatility.</li>
+      <li>The tangency portfolio expects 7.15% with 8.45% volatility, and cash pays 4.31%. What share should an investor with \(A = 8\) hold in it, and what are the expected return and volatility of the whole portfolio?</li>
+      <li>In the lab, choose history 2000–2025 and remove gold. What happens to the weights of the \(A = 4\) portfolio?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(\sigma_{12} = 0.3 \times 0.2 \times 0.1 = 0.006\). \(w_1 = (0.01 - 0.006)/(0.04 + 0.01 - 0.012) = 0.004/0.038 = 10.5\%\). Variance \(0.105^2(0.04) + 0.895^2(0.01) + 2(0.105)(0.895)(0.006) = 0.00044 + 0.00801 + 0.00113 = 0.00958\): volatility 9.79%.</p>
+      <p><b>2.</b> \(y^{*} = (7.15 - 4.31)/(8 \times 0.0845^2) = 2.84/5.71 = 49.7\%\). Expected \(4.31 + 0.497 \times 2.84 = 5.72\%\); volatility \(0.497 \times 8.45 = 4.20\%\).</p>
+      <p><b>3.</b> With the lab's starting assets (S&amp;P 500, Treasuries, Baa and gold), the mix goes from 28.4% stocks, 18.3% Baa and 53.3% gold to 28.8% stocks and 71.2% Baa: gold's weight moves almost entirely into corporate bonds. With all six assets, removing gold takes Baa from zero to 68.2%. One input changed and the portfolio changed completely, which is the fragility the section describes.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The efficient frontier">
+    <div class="q" data-answer="2">
+      <div class="q-text">Two assets with equal volatility and a correlation of −1 can be combined to give…</div>
+      <div class="q-opts"><button class="q-opt">Twice the volatility</button><button class="q-opt">The same volatility</button><button class="q-opt">Zero volatility, with equal weights</button><button class="q-opt">Negative volatility</button></div>
+      <div class="q-explain">Perfectly opposite moves cancel completely when weighted equally.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Two-fund separation says that with a risk-free asset, investors who share expectations differ only in…</div>
+      <div class="q-opts"><button class="q-opt">How much of the tangency portfolio they hold</button><button class="q-opt">Which risky assets they hold</button><button class="q-opt">Their Sharpe ratio</button><button class="q-opt">Their correlation estimates</button></div>
+      <div class="q-explain">Everyone holds the same risky mix; risk aversion sets the split with cash.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">An optimiser fed 2000–2025 averages puts over half the portfolio in gold. The best explanation is…</div>
+      <div class="q-opts"><button class="q-opt">Gold is the best asset</button><button class="q-opt">A bug in the solver</button><button class="q-opt">Gold has no volatility</button><button class="q-opt">It overweights the asset whose estimated return is most flattered by the sample</button></div>
+      <div class="q-explain">The <b>error maximiser</b> problem: big bets where estimation error is largest.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">With \(E(r_T) = 9\%\), \(\sigma_T = 15\%\), \(r_f = 4\%\) and \(A = 3\), the investor holds in the tangency portfolio…</div>
+      <div class="q-opts"><button class="q-opt">55%</button><button class="q-opt">74%</button><button class="q-opt">100%</button><button class="q-opt">33%</button></div>
+      <div class="q-explain">\(0.05/(3 \times 0.0225) = 0.741\).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="saa">
+  <div class="section-head">
+    <span class="section-num">PM1.5</span>
+    <div><h2>Strategic Allocation and Rebalancing</h2><p>Turning the analysis into a policy, and keeping the portfolio on it.</p></div>
+  </div>
+
+  <p class="lead-p">An optimiser's output is not an allocation. The allocation is a decision written into the IPS: target weights, the ranges around them, and the rule for getting back to target. It should be robust to the errors in the inputs, explainable to a board or a client, and stable enough that it is not rewritten after every bad quarter. Then comes the part that tests discipline: markets move the portfolio away from the policy every day, and rebalancing means selling what has done well to buy what has done badly.</p>
+
+  <div class="defn"><span class="defn-term">Strategic asset allocation (SAA)</span><p>The long-run policy weights for each asset class, chosen to meet the IPS objectives under the capital market expectations. Reviewed every few years, or when the client's circumstances change.</p></div>
+  <div class="defn"><span class="defn-term">Tactical asset allocation (TAA)</span><p>Deliberate, temporary deviations from the SAA to exploit a short-term view, kept within the policy ranges. It is active management and should be measured as such.</p></div>
+  <div class="defn"><span class="defn-term">Rebalancing</span><p>Trading back towards the policy weights. <b>Calendar</b> rebalancing trades at fixed dates; <b>range</b> (or band) rebalancing trades only when a weight leaves its range.</p></div>
+
+  <div class="eq"><span class="eq-label">How a weight drifts</span>
+    $$w_{t+1} = w_t \, \frac{1 + r_{i}}{1 + r_p}, \qquad r_p = \sum_j w_{j}\, r_{j}$$
+    <dl class="eq-legend"><dt>\(w_t\)</dt><dd>weight of asset \(i\) at the start of the period</dd><dt>\(r_i\)</dt><dd>its return over the period</dd><dt>\(r_p\)</dt><dd>the portfolio's return</dd></dl>
+    <p class="eq-plain">An asset's weight grows when it beats the portfolio and shrinks when it lags. Left alone, the portfolio drifts towards whatever has done best, which is usually the riskiest asset.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A 60/40 portfolio through 2008 and 2009 (real data)</div><div class="w-body">
+    <p>At the start of 2008 a portfolio holds 60% in the S&amp;P 500 and 40% in 10-year Treasuries. In 2008 stocks returned −36.5% and Treasuries +20.1%; in 2009 stocks +25.9% and Treasuries −11.1%.</p>
+    <ol class="w-steps">
+      <li><b>2008 return.</b> \(0.6(-0.365) + 0.4(0.201) = -13.9\%\).</li>
+      <li><b>Drift.</b> \(w = 0.6 \times 0.635 / 0.861 = 44.2\%\) in stocks at the end of 2008.</li>
+      <li><b>Rebalancing trade.</b> Sell Treasuries worth 15.8% of the portfolio and buy stocks, at the end of the worst year for stocks since 1931.</li>
+      <li><b>2009.</b> Rebalanced: \(0.6(0.259) + 0.4(-0.111) = 11.1\%\). Not rebalanced: \(0.442(0.259) + 0.558(-0.111) = 5.3\%\).</li>
+    </ol>
+    <div class="answer">Rebalancing earned 5.8 points more in 2009, because it bought stocks after the fall. The point is not the gain, which depended on stocks rebounding, but that rebalancing kept the risk the IPS chose. The investor who did not rebalance held a 44/56 portfolio they never decided on.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="rebalance.py: drift, yearly and band rebalancing">&quot;&quot;&quot;Rebalancing a stock/bond mix with real annual returns: never, every year, or only when the weight drifts outside
+a band. Run: python rebalance.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from history import max_drawdown
+
+def simulate(stock, bond, target, policy=&quot;annual&quot;, band=0.05):
+    &quot;&quot;&quot;Year-end rebalancing. policy: &#x27;none&#x27;, &#x27;annual&#x27;, or &#x27;band&#x27; (rebalance when the stock weight is more than `band`
+    away from target). Returns the yearly portfolio returns, the stock weight at each year end before rebalancing,
+    and the number of rebalances.&quot;&quot;&quot;
+    w, rets, weights, n = target, [], [], 0
+    for rs, rb in zip(stock, bond):
+        r = w * rs + (1 - w) * rb
+        w = w * (1 + rs) / (1 + r)
+        rets.append(r); weights.append(w)
+        if policy == &quot;annual&quot; or (policy == &quot;band&quot; and abs(w - target) &gt; band):
+            if abs(w - target) &gt; 1e-12: n += 1
+            w = target
+    return rets, weights, n
+
+def summary(rets):
+    g = 1.0
+    for r in rets: g *= 1 + r
+    m = sum(rets) / len(rets)
+    sd = math.sqrt(sum((r - m) ** 2 for r in rets) / (len(rets) - 1))
+    return dict(wealth=g, geo=g ** (1 / len(rets)) - 1, sd=sd, mdd=max_drawdown(rets))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    ys, S, B = D[&quot;years&quot;], D[&quot;ret&quot;][&quot;stocks&quot;], D[&quot;ret&quot;][&quot;treasuries&quot;]
+    for start in (1928, 1970, 2000):
+        i = ys.index(start)
+        print(f&quot;60/40 S&amp;P 500 / 10y Treasuries, {start}-{ys[-1]}:&quot;)
+        for label, pol in ((&quot;never rebalanced&quot;, &quot;none&quot;), (&quot;rebalanced yearly&quot;, &quot;annual&quot;), (&quot;5-point band&quot;, &quot;band&quot;), (&quot;10-point band&quot;, &quot;band10&quot;)):
+            rets, ws, n = simulate(S[i:], B[i:], 0.6, &quot;band&quot; if pol.startswith(&quot;band&quot;) else pol, 0.10 if pol == &quot;band10&quot; else 0.05)
+            s = summary(rets)
+            extra = f&quot;, stock weight at the end {ws[-1]:.1%} (highest {max(ws):.1%})&quot; if pol == &quot;none&quot; else f&quot;, rebalances {n}&quot;
+            print(f&quot;  {label:18s} $1 -&gt; ${s[&#x27;wealth&#x27;]:,.2f}, {s[&#x27;geo&#x27;]:.2%} a year, sd {s[&#x27;sd&#x27;]:.2%}, max drawdown {s[&#x27;mdd&#x27;]:.1%}{extra}&quot;)
+    i = ys.index(2008)
+    rets, ws, _ = simulate(S[i:i + 2], B[i:i + 2], 0.6, &quot;annual&quot;)
+    print(f&quot;2008: a 60/40 portfolio ended the year at {ws[0]:.1%} stocks; rebalancing bought stocks before 2009&#x27;s {S[i + 1]:.1%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output (Python 3.9)">60/40 S&amp;P 500 / 10y Treasuries, 1928-2025:
+  never rebalanced   $1 -&gt; $6,976.40, 9.45% a year, sd 15.78%, max drawdown -39.9%, stock weight at the end 99.6% (highest 99.6%)
+  rebalanced yearly  $1 -&gt; $2,571.08, 8.34% a year, sd 12.12%, max drawdown -40.1%, rebalances 98
+  5-point band       $1 -&gt; $2,649.05, 8.38% a year, sd 12.21%, max drawdown -39.4%, rebalances 35
+  10-point band      $1 -&gt; $2,661.09, 8.38% a year, sd 12.34%, max drawdown -40.9%, rebalances 15
+60/40 S&amp;P 500 / 10y Treasuries, 1970-2025:
+  never rebalanced   $1 -&gt; $216.25, 10.08% a year, sd 13.03%, max drawdown -26.9%, stock weight at the end 94.8% (highest 94.8%)
+  rebalanced yearly  $1 -&gt; $159.99, 9.49% a year, sd 10.97%, max drawdown -20.8%, rebalances 56
+  5-point band       $1 -&gt; $168.09, 9.58% a year, sd 11.08%, max drawdown -20.3%, rebalances 18
+  10-point band      $1 -&gt; $179.19, 9.71% a year, sd 11.19%, max drawdown -20.3%, rebalances 10
+60/40 S&amp;P 500 / 10y Treasuries, 2000-2025:
+  never rebalanced   $1 -&gt; $5.49, 6.77% a year, sd 9.31%, max drawdown -18.0%, stock weight at the end 80.7% (highest 80.7%)
+  rebalanced yearly  $1 -&gt; $5.73, 6.94% a year, sd 9.95%, max drawdown -18.0%, rebalances 26
+  5-point band       $1 -&gt; $5.86, 7.03% a year, sd 10.16%, max drawdown -18.0%, rebalances 9
+  10-point band      $1 -&gt; $6.01, 7.14% a year, sd 10.20%, max drawdown -18.0%, rebalances 5
+2008: a 60/40 portfolio ended the year at 44.2% stocks; rebalancing bought stocks before 2009&#x27;s 25.9%</pre>
+
+  <p>Over 1928–2025, the portfolio left alone ended with far more money: $6,976 against $2,571 per dollar invested. It also ended 99.6% in stocks, with volatility of 15.78% against 12.12%. It earned more because it became a stock portfolio during the best century for stocks; that is a different policy, not a better way of running the same one. Over 2000–2025, when stocks did less well, the rebalanced portfolio earned more (6.94% against 6.77%). Rebalancing is <b>risk control</b>: it keeps the portfolio the IPS chose. Bands achieve almost the same with far fewer trades: 35 rebalances in 98 years with ±5 points, 15 with ±10. Real costs and taxes, which this simulation ignores, make fewer trades valuable.</p>
+
+  <div class="demo"><div class="demo-head"><span>⚖️</span><h4>Rebalancing</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-rebal"></div></div>
+
+  <h3 id="policy">From frontier to policy</h3>
+  <p>Back to the foundation. Suppose the board, shown the conflict in PM1.1, cuts spending to 4.0% (required return \(1.04 \times 1.025 \times 1.004 - 1 = 7.03\%\)) and accepts volatility of about 12%. An illustrative policy, rounded and kept simple so that it can be explained:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Asset class</th><th>Target</th><th>Range</th><th>Expected</th></tr></thead>
+    <tbody>
+      <tr><td>U.S. equities</td><td>55%</td><td>50–60%</td><td>9.18%</td></tr>
+      <tr><td>10-year Treasuries</td><td>15%</td><td>10–20%</td><td>5.28%</td></tr>
+      <tr><td>Baa corporates</td><td>30%</td><td>25–35%</td><td>6.65%</td></tr>
+      <tr><td><b>Portfolio</b></td><td>100%</td><td></td><td><b>7.84%</b>, vol 12.02%</td></tr>
+    </tbody>
+  </table></div>
+  <p>The expected return is 0.8 points above the new requirement, and the chance of a 10-year shortfall is still about 49%, because a requirement close to the expected return will be missed almost half the time. The IPS should say so, and say what happens then: spending is cut, or the board accepts a smaller real endowment. The Treasuries are held below their optimised weight but kept, because the optimiser's preference for corporates rests on one spread estimate and Treasuries are the asset that rose in 2008. Rebalancing: weights checked monthly; any class outside its range is brought back to target. The policy is reviewed every three years or if spending changes.</p>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant, and two lessons came out of it: one real, from the data, and one planted on purpose, to show what tests catch.</p>
+  <p><b>The real one: the source disagrees with itself.</b> Damodaran's table gives a return for each year and, separately, the value of $100 invested in 1928. A natural first draft reads the return column and moves on. The reader here also rebuilt each year's return from the $100 column and compared. Almost every year agreed to within rounding. Two did not, by more than rounding: small caps in 1928 (62.15% stated, 59.91% implied by the wealth column) and 10-year Treasuries in 2025 (7.80% stated, 8.29% implied). Neither can be resolved from the file alone. The code uses the stated returns, prints both disagreements every time it runs, and the test lists the two years as known exceptions, so a third would fail it. The point is not that the source is careless; any large hand-maintained table has errors. The point is that a check against an independent column found them, and that nothing was quietly "fixed".</p>
+  <p><b>The planted one: a shortcut optimiser.</b> To show what the tests can detect, we wrote a deliberately broken optimiser, <code>frontier_v1.py</code>. It uses a shortcut that is often suggested, by people and by assistants: solve the problem without the long-only constraint, set negative weights to zero, and rescale the rest to sum to one. It was not a mistake in a real first draft; it was written to fail. It looks reasonable, it always returns valid long-only weights, and its answers are close:</p>
+  <pre data-lang="python" data-title="frontier_v1.py: the deliberately broken shortcut, kept to show what the tests catch">&quot;&quot;&quot;A shortcut version of frontier.py, kept to show what the tests catch: each problem is solved once without the
+long-only constraint, then negative weights are set to zero and the rest rescaled to sum to one.&quot;&quot;&quot;
+from frontier import solve, cov, pvar, pmean, frontier as _frontier, risky_share
+import math
+
+def _clip(x):
+    x = [max(v, 0.0) for v in x]
+    s = sum(x)
+    return [v / s for v in x] if s &gt; 0 else [1 / len(x)] * len(x)
+
+def min_var(mu, S, target=None):
+    n = len(mu)
+    if target is None:
+        x = solve([[2 * S[i][j] for j in range(n)] + [1.0] for i in range(n)] + [[1.0] * n + [0.0]], [0.0] * n + [1.0])
+    else:
+        x = solve([[2 * S[i][j] for j in range(n)] + [1.0, mu[i]] for i in range(n)] + [[1.0] * n + [0.0, 0.0], mu + [0.0, 0.0]],
+                  [0.0] * n + [1.0, target])
+    return _clip(x[:n])
+
+def max_utility(mu, S, A):
+    n = len(mu)
+    x = solve([[A * S[i][j] for j in range(n)] + [1.0] for i in range(n)] + [[1.0] * n + [0.0]], mu + [1.0])
+    return _clip(x[:n])
+
+def tangency(mu, S, rf):
+    n = len(mu)
+    z = solve([row[:] for row in S], [m - rf for m in mu])
+    return _clip(z)</pre>
+  <p>On the 1928–2025 history, the exact best mix for \(A = 4\) holds 48.6% in Baa bonds with a utility of 7.0478%; the shortcut holds 66.5% with 6.8260%. Asked for the cheapest portfolio earning 8%, the shortcut returns one earning 7.61%. Its tangency portfolio has a Sharpe ratio of 0.579 against the true 0.581. Clipping is wrong because once one asset is forced to zero, the best weights for the others change: the remaining problem has to be solved again. The tests check optimality against things outside the optimiser: 200 random long-only portfolios for each case, none of which may beat the answer, and the target return, which must be hit.</p>
+  <pre data-lang="python" data-title="test_pm1.py: data cross-checks and properties of the optimiser and rebalancer">&quot;&quot;&quot;Checks on the downloaded data and properties of the PM1 code on random cases.
+Run: python test_pm1.py &lt;pm.json&gt; [frontier module, default frontier]&quot;&quot;&quot;
+import importlib, json, math, random, sys
+from history import arith, geo, max_drawdown, wealth
+from ips import fv, required_saver, shortfall, required_foundation
+from rebalance import simulate
+FR = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;frontier&quot;)
+from frontier import cov, pvar, pmean
+D = json.load(open(sys.argv[1]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data: consecutive years and months; compounding the returns reproduces Damodaran&#x27;s published wealth
+ys = D[&quot;years&quot;]
+check(&quot;years consecutive, 1928 onwards&quot;, ys[0] == 1928 and ys == list(range(ys[0], ys[-1] + 1)))
+ms = D[&quot;months&quot;]
+nxt = lambda m: f&quot;{int(m[:4]) + (m[4:] == &#x27;12&#x27;)}{int(m[4:]) % 12 + 1:02d}&quot;
+check(&quot;months consecutive, no annual rows mixed in&quot;, all(len(m) == 6 and nxt(a) == b for a, b in zip(ms, ms[1:]) for m in (a,)))
+KNOWN = {(&quot;small&quot;, 1928), (&quot;treasuries&quot;, 2025)}      # the source&#x27;s own inconsistencies, reported by pm_data.py
+for k, vals in D[&quot;value100&quot;].items():
+    prev = 100.0
+    for y, r, v in zip(ys, D[&quot;ret&quot;][k], vals):
+        check(&quot;each year&#x27;s return matches the published $100 column, except two known source errors&quot;, (k, y) in KNOWN or abs(v / prev - 1 - r) &lt; 0.0005)
+        prev = v
+check(&quot;CPI positive and complete from 1927&quot;, all(D[&quot;cpi&quot;][str(y)] &gt; 0 for y in range(1927, ys[-1] + 1)))
+
+rng = random.Random(57)
+def rand_problem():
+    n = rng.randint(2, 6); k = rng.randint(1, 3)
+    B = [[rng.gauss(0, 0.12) for _ in range(k)] for _ in range(n)]
+    S = [[sum(B[i][f] * B[j][f] for f in range(k)) + (rng.uniform(0.0004, 0.02) if i == j else 0) for j in range(n)] for i in range(n)]
+    mu = [rng.uniform(0.0, 0.12) for _ in range(n)]
+    return mu, S
+def rand_w(n):
+    x = [rng.expovariate(1) * (rng.random() &lt; 0.8) for _ in range(n)]
+    if sum(x) == 0: x[0] = 1
+    return [v / sum(x) for v in x]
+
+for _ in range(600):
+    r = [rng.gauss(0.07, 0.2) for _ in range(rng.randint(2, 40))]
+    r = [max(x, -0.95) for x in r]
+    # 2. History statistics
+    check(&quot;geometric mean never above arithmetic&quot;, geo(r) &lt;= arith(r) + 1e-12)
+    check(&quot;drawdown between -100% and 0&quot;, -1 &lt;= max_drawdown(r) &lt;= 0)
+    # 3. Optimiser: feasible, hits its target, and beats any random long-only portfolio at its own objective
+    mu, S = rand_problem(); n = len(mu)
+    g = FR.min_var(mu, S)
+    check(&quot;weights long-only and sum to one&quot;, min(g) &gt;= -1e-9 and abs(sum(g) - 1) &lt; 1e-9)
+    others = [rand_w(n) for _ in range(200)]
+    check(&quot;minimum variance is lowest of all portfolios&quot;, all(pvar(g, S) &lt;= pvar(w, S) + 1e-12 for w in others))
+    t = rng.uniform(min(mu), max(mu))
+    w = FR.min_var(mu, S, t)
+    check(&quot;frontier portfolio earns its target return&quot;, w is not None and abs(pmean(w, mu) - t) &lt; 1e-9)
+    A = rng.uniform(0.5, 12)
+    u = FR.max_utility(mu, S, A)
+    U = lambda x: pmean(x, mu) - A / 2 * pvar(x, S)
+    check(&quot;utility-maximising portfolio beats every other&quot;, all(U(u) &gt;= U(x) - 1e-12 for x in others))
+    rf = rng.uniform(0, min(mu) + 0.02)
+    tp = FR.tangency(mu, S, rf)
+    if tp is not None and pmean(tp, mu) &gt; rf:
+        sr = lambda x: (pmean(x, mu) - rf) / math.sqrt(pvar(x, S))
+        check(&quot;tangency has the highest Sharpe ratio&quot;, all(sr(tp) &gt;= sr(x) - 1e-12 for x in others))
+    # 4. Policy maths
+    pv, pmt, n_y = rng.uniform(0, 2e6), rng.uniform(0, 1e5), rng.randint(5, 40)
+    goal = fv(pv, pmt, rng.uniform(-0.03, 0.12), n_y)
+    check(&quot;required return reaches the goal exactly&quot;, abs(fv(pv, pmt, required_saver(pv, pmt, goal, n_y), n_y) / goal - 1) &lt; 1e-9)
+    m, s, req = rng.uniform(0, 0.12), rng.uniform(0.01, 0.3), rng.uniform(0, 0.1)
+    check(&quot;shortfall probability falls as expected return rises&quot;, shortfall(m + 0.01, s, req, n_y) &lt;= shortfall(m, s, req, n_y) + 1e-12)
+    a, b, c = rng.uniform(0, .08), rng.uniform(0, .05), rng.uniform(0, .02)
+    check(&quot;compounded requirement at least the sum&quot;, required_foundation(a, b, c) &gt;= a + b + c - 1e-12)
+    # 5. Rebalancing: buy and hold equals the two assets held separately; annual rebalancing restores the target
+    i = rng.randrange(0, len(ys) - 5); j = rng.randrange(i + 2, len(ys))
+    st, bd, tw = D[&quot;ret&quot;][&quot;stocks&quot;][i:j], D[&quot;ret&quot;][&quot;treasuries&quot;][i:j], rng.uniform(0, 1)
+    rets, ws, _ = simulate(st, bd, tw, &quot;none&quot;)
+    check(&quot;never rebalanced = each asset held on its own&quot;, abs(wealth(rets)[-1] - (tw * wealth(st)[-1] + (1 - tw) * wealth(bd)[-1])) &lt; 1e-9)
+    rets, ws, _ = simulate(st, bd, tw, &quot;annual&quot;)
+    check(&quot;yearly rebalancing earns the target mix every year&quot;, all(abs(r - (tw * a + (1 - tw) * b)) &lt; 1e-12 for r, a, b in zip(rets, st, bd)))
+    band = rng.uniform(0.02, 0.2)
+    rets, ws, nreb = simulate(st, bd, tw, &quot;band&quot;, band)
+    check(&quot;band policy rebalances exactly when outside the band&quot;, nreb == sum(abs(x - tw) &gt; band for x in ws))
+
+print(f&quot;module {FR.__name__}: data checks plus 600 random cases&quot;)
+for k, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {k}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_pm1.py pm.json">module frontier: data checks plus 600 random cases
+  PASS  years consecutive, 1928 onwards
+  PASS  months consecutive, no annual rows mixed in
+  PASS  each year&#x27;s return matches the published $100 column, except two known source errors
+  PASS  CPI positive and complete from 1927
+  PASS  geometric mean never above arithmetic
+  PASS  drawdown between -100% and 0
+  PASS  weights long-only and sum to one
+  PASS  minimum variance is lowest of all portfolios
+  PASS  frontier portfolio earns its target return
+  PASS  utility-maximising portfolio beats every other
+  PASS  tangency has the highest Sharpe ratio
+  PASS  required return reaches the goal exactly
+  PASS  shortfall probability falls as expected return rises
+  PASS  compounded requirement at least the sum
+  PASS  never rebalanced = each asset held on its own
+  PASS  yearly rebalancing earns the target mix every year
+  PASS  band policy rebalances exactly when outside the band</pre>
+  <pre data-lang="text" data-title="Output: python test_pm1.py pm.json frontier_v1">module frontier_v1: data checks plus 600 random cases
+  PASS  years consecutive, 1928 onwards
+  PASS  months consecutive, no annual rows mixed in
+  PASS  each year&#x27;s return matches the published $100 column, except two known source errors
+  PASS  CPI positive and complete from 1927
+  PASS  geometric mean never above arithmetic
+  PASS  drawdown between -100% and 0
+  PASS  weights long-only and sum to one
+  FAIL  minimum variance is lowest of all portfolios  (39 failures)
+  FAIL  frontier portfolio earns its target return  (291 failures)
+  FAIL  utility-maximising portfolio beats every other  (212 failures)
+  FAIL  tangency has the highest Sharpe ratio  (130 failures)
+  PASS  required return reaches the goal exactly
+  PASS  shortfall probability falls as expected return rises
+  PASS  compounded requirement at least the sum
+  PASS  never rebalanced = each asset held on its own
+  PASS  yearly rebalancing earns the target mix every year
+  PASS  band policy rebalances exactly when outside the band</pre>
+  <p>The check "weights long-only and sum to one" passes on the broken version: a test of the shape of an answer cannot see that it is the wrong answer. The four checks that compare with random alternatives and with the target fail hundreds of times. Common errors in allocation code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Clip negative weights and rescale</td><td>Feasible but not optimal</td></tr>
+      <tr><td>Geometric means fed to the optimiser</td><td>Volatile assets penalised twice</td></tr>
+      <tr><td>Percent and decimal returns mixed</td><td>Variance 10,000 times too large</td></tr>
+      <tr><td>Population and sample variance mixed</td><td>Small, silent bias</td></tr>
+      <tr><td>Nominal goal compared with real returns</td><td>Required return off by inflation</td></tr>
+      <tr><td>Returns read from one column of a table without a cross-check</td><td>Source errors pass through</td></tr>
+      <tr><td>Rebalancing at start-of-year weights</td><td>Drift never appears</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, an optimiser:</p>
+  <pre data-lang="text" data-title="A prompt for testing an optimiser">Below is a Python module that finds long-only mean-variance portfolios:
+minimum variance (overall and for a target return), the portfolio that
+maximises E - (A/2) * variance, and the tangency portfolio for a given
+cash rate. It also reads a table of annual returns.
+
+Do not rewrite the optimiser. Instead:
+
+1. List every assumption it makes about its inputs: units (percent or
+   decimal), arithmetic or geometric means, sample or population
+   variance, the order of assets, and what happens if the covariance
+   matrix is singular or no asset beats cash.
+2. List properties any correct optimiser must satisfy that can be checked
+   without its own formulas. For example, no random long-only portfolio
+   may have a lower variance than the minimum-variance portfolio, and the
+   frontier portfolio for a target return must earn that target.
+3. For the data reader, write a round-trip check: if the source gives both
+   yearly returns and a cumulative wealth column, rebuild one from the
+   other and report every year that disagrees, with both values. Do not
+   change the data to make the check pass.
+4. Write tests for every property on at least 500 random problems with
+   two to six assets, and print each failure with its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise PM1.5</span>
+    <ol>
+      <li>A 70/30 stock/bond portfolio has a range of ±5 points. Stocks return −20% and bonds +4% in a year. Is the portfolio outside its range? What trade brings it back?</li>
+      <li>In the Rebalancing lab, start in 1970 with 60% stocks. How many rebalances does a ±10-point band need, and how does its result compare with yearly rebalancing?</li>
+      <li>Why does the test "weights long-only and sum to one" pass on the shortcut optimiser?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Portfolio return \(0.7(-0.20) + 0.3(0.04) = -12.8\%\); stock weight \(0.7 \times 0.8/0.872 = 64.2\%\), outside 65–75%. Buy stocks worth 5.8% of the portfolio, selling the same amount of bonds.</p>
+      <p><b>2.</b> 10 rebalances, ending with $179.19 per dollar against $159.99 for yearly rebalancing, with slightly higher volatility (11.19% against 10.97%): the band let stocks run further during the long rises of the 1980s and 1990s.</p>
+      <p><b>3.</b> Clipping and rescaling always produce valid weights; the error is in their values, not their form. Only a comparison with alternatives or a target can detect a feasible but sub-optimal answer.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Allocation and rebalancing">
+    <div class="q" data-answer="2">
+      <div class="q-text">The main purpose of rebalancing is to…</div>
+      <div class="q-opts"><button class="q-opt">Raise returns</button><button class="q-opt">Reduce trading costs</button><button class="q-opt">Keep the portfolio's risk at the level the policy chose</button><button class="q-opt">Follow market momentum</button></div>
+      <div class="q-explain"><b>Risk control.</b> Any extra return depends on the path of markets.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A 60/40 portfolio left alone from 1928 to 2025 ended…</div>
+      <div class="q-opts"><button class="q-opt">Almost entirely in stocks</button><button class="q-opt">Close to 60/40</button><button class="q-opt">Mostly in bonds</button><button class="q-opt">With less money than the rebalanced one</button></div>
+      <div class="q-explain">99.6% stocks, and with more money, as a different and riskier portfolio.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Tactical asset allocation is best described as…</div>
+      <div class="q-opts"><button class="q-opt">The long-run policy weights</button><button class="q-opt">Rebalancing to target</button><button class="q-opt">Choosing the benchmark</button><button class="q-opt">Temporary deviations from policy weights to exploit a view</button></div>
+      <div class="q-explain">TAA is active management within the policy ranges.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Setting negative weights to zero and rescaling gives…</div>
+      <div class="q-opts"><button class="q-opt">The exact long-only optimum</button><button class="q-opt">A valid long-only portfolio that is generally not optimal</button><button class="q-opt">A portfolio with negative weights</button><button class="q-opt">The tangency portfolio</button></div>
+      <div class="q-explain">The remaining weights must be re-optimised once an asset is held at zero.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">PM1.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A pension plan's assets must grow 3.5% a year in real terms to meet its liabilities. Inflation is expected at 2% and costs are 0.25%. What nominal return is required?</li>
+      <li><span class="lvl e">warm-up</span>An asset returns +50% one year and −40% the next. Find its arithmetic and geometric mean returns. Which describes what an investor earned?</li>
+      <li><span class="lvl m">core</span>Asset X expects 10% with 20% volatility; asset Y expects 6% with 8%; their correlation is 0.2; cash pays 4%. Find the tangency portfolio, its expected return, volatility and Sharpe ratio, and the share an investor with \(A = 3\) holds in it.</li>
+      <li><span class="lvl m">core</span>A 70/30 portfolio has ranges of ±5 points. Stocks return −25% and bonds +5%. Find the new weights and the rebalancing trade. The next year stocks return +30% and bonds 0%: what does each choice earn?</li>
+      <li><span class="lvl h">challenge</span>Using this chapter's building blocks (equities 9.18%, volatility 19.40%; cash 4.31%), find the risk aversion at which an all-equity portfolio is worth exactly as much as cash. Then find the \(A\) at which the 40% and 60% equity mixes of PM1.1 (6.84%, 9.17%; 7.62%, 12.12%) are worth the same.</li>
+      <li><span class="lvl h">challenge</span>The saver of PM1.1 has $600,000, saves $30,000 a year and wants $2.4m in today's money in 20 years. If the portfolio earns 4% a year after inflation, how much will they have, and how much would they need to save each year to reach the goal at that return?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(1.035 \times 1.02 \times 1.0025 - 1 = 5.83\%\).</p>
+      <p><b>2.</b> Arithmetic \((50 - 40)/2 = 5\%\). Geometric \(\sqrt{1.5 \times 0.6} - 1 = \sqrt{0.9} - 1 = -5.13\%\). The investor lost money: $100 became $90. The geometric mean describes it.</p>
+      <p><b>3.</b> Covariance \(0.2 \times 0.2 \times 0.08 = 0.0032\). Excess returns 6% and 2%. For two assets the tangency weights are proportional to \(e_X\sigma_Y^2 - e_Y\sigma_{XY} = 0.06(0.0064) - 0.02(0.0032) = 0.00032\) and \(e_Y\sigma_X^2 - e_X\sigma_{XY} = 0.02(0.04) - 0.06(0.0032) = 0.000608\): 34.5% X, 65.5% Y. Expected 7.38%, volatility 9.46%, Sharpe 0.357, better than X (0.30) or Y (0.25). \(y^{*} = 0.0338/(3 \times 0.00895) = 1.26\): the investor borrows 26% of their wealth at the cash rate to hold 126% in the tangency portfolio.</p>
+      <p><b>4.</b> Return \(0.7(-0.25) + 0.3(0.05) = -16\%\). Stocks \(0.525/0.84 = 62.5\%\), outside 65–75%: sell bonds worth 7.5% of the portfolio and buy stocks. Next year: rebalanced \(0.7 \times 30\% = 21.0\%\); not rebalanced \(0.625 \times 30\% = 18.75\%\).</p>
+      <p><b>5.</b> \(9.18 - \tfrac{A}{2}(0.0376) = 4.31\) gives \(A = 2 \times 4.87/3.76 = 2.59\). Indifference: \(7.62 - \tfrac{A}{2}(0.01469) = 6.84 - \tfrac{A}{2}(0.00841)\), so \(0.78 = \tfrac{A}{2}(0.00628)\) and \(A = 2.48\). Investors with \(A\) above 2.48 prefer the 40% mix, consistent with the ranking for \(A = 4\).</p>
+      <p><b>6.</b> \(1.04^{20} = 2.1911\); the annuity factor is \((2.1911 - 1)/0.04 = 29.778\). Wealth \(600{,}000 \times 2.1911 + 30{,}000 \times 29.778 = \$2{,}208{,}016\), $192,000 short. Needed saving \((2{,}400{,}000 - 1{,}314{,}674)/29.778 = \$36{,}447\) a year: about $6,450 a year more.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">H. Markowitz, "Portfolio Selection"</span><span class="rl-meta">Journal of Finance, 1952</span><span class="rl-why">The paper that started mean-variance analysis; short and readable.</span></li>
+    <li><span class="rl-title">A. Damodaran, historical returns and implied equity risk premium data</span><span class="rl-meta">pages.stern.nyu.edu/~adamodar, updated each January</span><span class="rl-why">The data behind PM1.2 and PM1.3, with notes on how each series is built.</span></li>
+    <li><span class="rl-title">E. Dimson, P. Marsh and M. Staunton, Triumph of the Optimists</span><span class="rl-meta">Princeton University Press, 2002, with annual updates as the UBS Global Investment Returns Yearbook</span><span class="rl-why">Long-run returns across many countries, and why U.S. history may flatter.</span></li>
+    <li><span class="rl-title">R. Michaud, "The Markowitz Optimization Enigma: Is 'Optimized' Optimal?"</span><span class="rl-meta">Financial Analysts Journal, 1989</span><span class="rl-why">The classic statement of the error-maximisation problem.</span></li>
+    <li><span class="rl-title">R. Grinold and K. Kroner, "The Equity Risk Premium"</span><span class="rl-meta">Investment Insights, Barclays Global Investors, 2002</span><span class="rl-why">The building-block model of PM1.3.</span></li>
+    <li><span class="rl-title">G. Brinson, L. R. Hood and G. Beebower, "Determinants of Portfolio Performance"</span><span class="rl-meta">Financial Analysts Journal, 1986</span><span class="rl-why">The study behind the claim that allocation drives most of a fund's ups and downs; read it with the critiques it prompted.</span></li>
+    <li><span class="rl-title">D. Swensen, Pioneering Portfolio Management</span><span class="rl-meta">Free Press, revised edition 2009</span><span class="rl-why">How an endowment writes and keeps to an investment policy, including rebalancing in falling markets.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Objectives, history, expectations, the frontier and the policy.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="IPS">Return objective, risk tolerance (ability and willingness; the lower governs) and constraints: horizon, liquidity, legal, taxes, unique.</div>
+    <div class="flash" data-front="Required return">(1 + s)(1 + π)(1 + c) − 1. Spend 4.5%, inflation 2.5%, costs 0.4%: 7.54%.</div>
+    <div class="flash" data-front="Utility">U = E − ½Aσ², a certainty equivalent. A = 4: 60/40 mix 7.62 − 2.94 = 4.68%.</div>
+    <div class="flash" data-front="Arithmetic vs geometric">Arithmetic forecasts one year; geometric describes compound growth. G ≈ A − σ²/2.</div>
+    <div class="flash" data-front="Stocks 1928–2025">11.86% arithmetic, 10.02% geometric, 6.79% real, volatility 19.40%, max drawdown −64.77%.</div>
+    <div class="flash" data-front="Real return">(1 + r)/(1 + π) − 1. Bills 1928–2025: 0.34% a year.</div>
+    <div class="flash" data-front="2008 and 2022">2008: stocks −36.5%, Treasuries +20.1%. 2022: both about −18%, with inflation at 8%.</div>
+    <div class="flash" data-front="Building blocks">Equities: yield + ERP; D/P + buybacks + π + g; E/P + π. Average 7.44% geometric in Dec 2026.</div>
+    <div class="flash" data-front="ERP now vs history">Building blocks: 2.46% over Treasuries. History: 5.25%.</div>
+    <div class="flash" data-front="Portfolio variance">Σ Σ wᵢwⱼσᵢⱼ. Low correlation lowers risk: 14/86 stocks/Treasuries beats Treasuries alone.</div>
+    <div class="flash" data-front="Tangency">Highest Sharpe ratio; everyone with the same inputs holds it and cash: two-fund separation.</div>
+    <div class="flash" data-front="Optimal share">y* = (E_T − r_f)/(Aσ_T²). Tangency 7.15%, 8.45%, cash 4.31%, A = 8: 49.7%.</div>
+    <div class="flash" data-front="Error maximiser">Optimisers bet most where inputs are most flattered: 55.6% gold on 2000–2025 data.</div>
+    <div class="flash" data-front="Rebalancing">Risk control. 60/40 left alone from 1928 ended 99.6% stocks. Bands: fewer trades, similar result.</div>
+    <div class="flash" data-front="Clip and rescale">Feasible but not optimal. Caught by random portfolios and target-return checks, not by shape checks.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: an investment policy and a tested allocation</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 1 of 5</span>
+    <p><b>What to build.</b> The first folder of a portfolio-management toolkit:</p>
+    <ol>
+      <li><b>An investment policy statement</b> for an illustrative client of your choice (a foundation, a pension plan or an individual), two to three pages: objectives, risk tolerance with the reasoning for ability and willingness, constraints, the required return computed, and any conflict between them stated plainly with the options to resolve it.</li>
+      <li><b>A data reader and history report</b>: download annual returns from a public source, keep the raw files with the source and date, cross-check returns against any cumulative column, and produce a table of arithmetic and geometric means, volatility, real returns, worst years and drawdowns, with a one-page note on what the history does and does not tell you.</li>
+      <li><b>A capital market expectations sheet</b> for at least four asset classes, built from current yields and spreads and a stated equity method, with every assumption visible, and a comparison with history.</li>
+      <li><b>An exact long-only optimiser</b> (enumeration for a few assets, or a quadratic programming library checked against enumeration), producing the frontier, the tangency portfolio and the best mix for several values of \(A\), with tests that compare each answer against random portfolios and targets.</li>
+      <li><b>A strategic allocation</b> for your client: targets and ranges, the expected return and volatility, the shortfall probability against the requirement, and a rebalancing policy, tested on history with the simulation of PM1.5.</li>
+    </ol>
+    <p><b>Quality bar.</b> One command regenerates every table from the raw files. The optimiser's tests include at least one that fails on a deliberately broken version kept in the repository. Every source disagreement found is reported, not fixed silently. Every illustrative number is labelled, every real one has a source and date, and the allocation is explained in words a non-specialist could follow.</p>
+    <p><b>How to publish.</b> Create a <code>portfolio-management-toolkit/</code> repository with this chapter's work in <code>01-ips-allocation/</code>. Check each data source's terms before republishing raw files; if in doubt, publish the download script and the derived tables only. Do not present the allocation as advice to any real person.</p>
+    <p><b>How to use it in an interview.</b> Be ready to walk through the IPS and explain the allocation in five minutes, then defend it: why not more equities, why these expected returns rather than history, what happens in a 2022-style year, and how the policy decides when to rebalance. Expect to be asked to compute a required return, a utility, a two-asset minimum-variance portfolio or a drifted weight on the spot. Showing the conflict between return and risk, and how you would put it to a client, signals judgement as well as technique.</p>
+    <p><b>Time.</b> About 12 to 18 hours. <b>Feeds:</b> PM2 explains returns with factors, PM3 builds portfolios that are robust to the input errors shown here, PM4 measures the allocation's risk, and PM5 attributes its performance.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In A Century of Returns, compare real T-bills and real 10-year Treasuries from 1940 to 1981. Which lost more buying power, and why did "safe" assets do so badly?</li>
+      <li>In the Efficient Frontier lab, switch between the three history windows with all six assets on. Which asset's weight changes most, and what does that say about trusting any one window?</li>
+      <li>In the Rebalancing lab, find a start year and band for which never rebalancing ends with less money than rebalancing every year.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-pm-01.js"></script>
+</body>
+</html>

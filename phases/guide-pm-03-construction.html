@@ -1,0 +1,1468 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Portfolio Management 3 · Portfolio Construction and Sizing — The One Guide</title>
+<meta name="description" content="Turning estimates into a portfolio: why optimisers amplify estimation error, tested out of sample on a century of U.S. industry returns; shrinkage of means and covariances; Black-Litterman views; risk budgeting and risk parity; position sizing with the Kelly criterion, constraints, turnover and costs; and testing construction code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="59" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Portfolio Management · Chapter 3 · The One Guide Library</span>
+      <h1>Portfolio Construction <span class="accent">and Sizing</span></h1>
+      <p class="lede">PM1 built the efficient frontier as if expected returns and covariances were known. They are not: they are estimated from noisy data, and an optimiser treats every estimate as the truth. It piles into whatever looks best in the sample, which is often whatever was luckiest. This chapter is about building portfolios that survive that problem: testing methods out of sample, shrinking estimates towards something sensible, starting from the market and adding views with a stated confidence, budgeting risk instead of dollars, and deciding how big each position should be once trading costs and constraints are counted.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>PM1, PM2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="62" y="132" width="96" height="16" rx="3" fill="rgba(var(--phase-rgb),.95)"/><rect x="70" y="112" width="40" height="16" rx="3" fill="rgba(var(--phase-rgb),.6)"/><rect x="114" y="112" width="36" height="16" rx="3" fill="rgba(var(--phase-rgb),.75)"/><rect x="78" y="92" width="26" height="16" rx="3" fill="rgba(var(--phase-rgb),.45)"/><rect x="108" y="92" width="34" height="16" rx="3" fill="rgba(var(--phase-rgb),.55)"/><rect x="92" y="72" width="36" height="16" rx="3" fill="rgba(var(--phase-rgb),.35)"/></svg>
+      <span class="num">PM3</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Explain why mean-variance optimisation amplifies estimation error, and test a construction method out of sample with realistic turnover and costs</li>
+      <li>Shrink expected returns and covariances, and judge when shrinkage helps and when it barely matters</li>
+      <li>Derive market-implied returns, add views with Black-Litterman, and control how far the result moves from the market</li>
+      <li>Compute risk contributions, build risk-budget and risk-parity portfolios, and explain what leverage does to them</li>
+      <li>Size positions with the Kelly criterion and its fractions, apply constraints and turnover limits, and test construction code so that hidden rebalancing and wrong shortcuts are caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The data is <b>real</b>: monthly returns of ten value-weighted U.S. industry portfolios, with the number of firms and their average size in each month, and the Fama–French factors, from Kenneth R. French's Data Library at Dartmouth, July 1926 to October 2026 (built from CRSP data); annual S&amp;P 500, T-bill and 10-year Treasury returns 1928–2025 from Aswath Damodaran's data page at NYU Stern, as in PM1. The 4.87% market premium and 4.31% cash rate are PM1's building blocks. The views in the Black–Litterman examples are <b>illustrative</b>, chosen to show the method, not forecasts. Industry results describe portfolios of many stocks, not any company. Nothing here is a recommendation to buy or sell any security or fund.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The third part of your <b>portfolio-management toolkit</b>: an out-of-sample backtester that rebalances on a schedule, lets holdings drift and charges costs on what is really traded; shrinkage estimators; a Black–Litterman tool with a confidence control; a risk-budgeting solver; and a <b>construction study</b> that compares methods on real data and says which you would use and why. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="estimation">
+  <div class="section-head">
+    <span class="section-num">PM3.1</span>
+    <div><h2>Estimation Error and the Optimiser</h2><p>Why the "optimal" portfolio from a sample is rarely optimal, and how to find out.</p></div>
+  </div>
+
+  <p class="lead-p">An optimiser is a machine for finding the portfolio with the best ratio of expected return to risk. Give it estimates and it finds the best portfolio <i>for those estimates</i>. If one industry's mean is overstated by luck, the optimiser will hold a lot of it; if two industries look less correlated than they are, it will treat them as a hedge for each other. Richard Michaud called mean-variance optimisers "estimation-error maximisers" for this reason. The practical question is not which portfolio is optimal in the sample, but which method of building portfolios does well on data it has not seen.</p>
+
+  <div class="defn"><span class="defn-term">Estimation error</span><p>The difference between an estimate from a finite sample and the true value it is meant to measure. For a mean return it shrinks only with the length of history in years, not with the number of observations within them.</p></div>
+  <div class="defn"><span class="defn-term">Out-of-sample test</span><p>Building a portfolio from data available at the time, holding it over a later period, and measuring how it did; then repeating as time moves forward. Every number used at a decision date must have been known on that date.</p></div>
+
+  <div class="eq"><span class="eq-label">How precisely a mean return is known</span>
+    $$\begin{aligned} \text{SE}(\hat\mu) &amp;= \frac{\sigma}{\sqrt{T}} \\ T_{\text{needed}} &amp;= \left(\frac{\sigma}{\text{SE}}\right)^2 \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\hat\mu\)</dt><dd>the sample mean, a year</dd><dt>\(\sigma\)</dt><dd>volatility, a year</dd><dt>\(T\)</dt><dd>years of data</dd><dt>\(\text{SE}\)</dt><dd>standard error of the mean</dd></dl>
+    <p class="eq-plain">Sampling more often does not help: a year of daily data tells you no more about the mean than the year's total return. Volatilities and correlations, by contrast, are measured more precisely with more frequent data, which is why risk is easier to estimate than return.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">How well a century pins down industry means (real data, 1926–2026)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The estimates.</b> Over 1,204 months, mean returns range from 9.63% a year (telecoms) to 14.15% (durables). Standard errors range from 1.58% (consumer staples) to 2.85% (durables).</li>
+      <li><b>Technology.</b> Mean 14.04%, volatility 24.75%, so \(\text{SE} = 24.75/\sqrt{100.3} = 2.47\%\). A 95% range of roughly 9.1% to 19.0%.</li>
+      <li><b>To know it within 1%.</b> \(T = (24.75/1)^2 = 613\) years.</li>
+      <li><b>Differences.</b> Of the 45 pairs of industries, only 2 have mean returns that differ by more than two standard errors of the difference (technology and health each beat telecoms). The data cannot rank the rest with confidence even after a century.</li>
+    </ol>
+    <div class="answer">A hundred years of data leave the expected return of each industry uncertain by several percentage points. Five or ten years, the window most practitioners use, leave it almost unknown. Any method that relies heavily on estimated means is relying on noise.</div>
+  </div></div>
+
+  <p>A simulation makes the consequence concrete. Treat the full-sample means and covariances as the truth. The long-only tangency portfolio of those true inputs holds consumer staples 35%, health 37%, energy 19%, telecoms 6% and technology 3%, with a Sharpe ratio of 0.55. Now draw 200 samples of 60 months from that truth and optimise on each. The technology weight alone ranges from 0% to 51% between the 5th and 95th percentiles, and the median portfolio holds nothing in 8 of the 10 industries. Each sample's optimiser believes its portfolio has a Sharpe ratio of 0.83 (the median). Measured with the true inputs, those portfolios have a median Sharpe ratio of 0.48. The optimiser is most confident exactly where it has been fooled most.</p>
+
+  <p>The out-of-sample test asks what this costs in practice. Each January from 1937 to 2026, each strategy is re-estimated on the trailing window, the portfolio trades to the new weights and the holdings then drift with returns for the year. Turnover is the value bought plus sold, as a share of the portfolio; costs of 0.25% are charged on every dollar traded.</p>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>1937–2026, 5-year window</th><th>A year</th><th>Vol</th><th>Sharpe</th><th>Max DD</th><th>Turnover</th><th>Net Sharpe</th></tr></thead>
+    <tbody>
+      <tr><td>Market cap</td><td>10.91%</td><td>15.69%</td><td>0.52</td><td>−50.0%</td><td>3%</td><td>0.52</td></tr>
+      <tr><td>Equal weight</td><td>11.56%</td><td>14.96%</td><td>0.58</td><td>−47.5%</td><td>9%</td><td>0.58</td></tr>
+      <tr><td>Min variance</td><td>9.97%</td><td>12.18%</td><td>0.56</td><td>−37.9%</td><td>36%</td><td>0.56</td></tr>
+      <tr><td>Min variance, shrunk</td><td>9.64%</td><td>12.18%</td><td>0.54</td><td>−39.5%</td><td>34%</td><td>0.53</td></tr>
+      <tr><td>Tangency</td><td>10.06%</td><td>15.91%</td><td>0.47</td><td>−50.6%</td><td>94%</td><td>0.45</td></tr>
+      <tr><td>Tangency, shrunk</td><td>8.78%</td><td>13.10%</td><td>0.45</td><td>−47.9%</td><td>69%</td><td>0.44</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>Three results stand out. The tangency portfolio, the one the theory calls optimal, has the lowest Sharpe ratio of the unshrunk methods and turns over almost its whole value every year. Minimum variance, which ignores the means entirely, delivers lower volatility and a smaller drawdown, as it promises, with a Sharpe ratio close to the market's. And equal weight, which estimates nothing, has the best Sharpe ratio. With a ten-year window the tangency portfolio does no better (0.43), and with James–Stein means and a shrunk covariance it improves to 0.55. These are ten broad portfolios, where every method's results are close; differences in Sharpe ratio below about 0.1 over ninety years are within the noise. With hundreds of stocks, the same errors are much larger.</p>
+
+  <pre data-lang="python" data-title="estimation.py: precision of means, a simulation, and an out-of-sample backtest with drift, turnover and costs">&quot;&quot;&quot;Estimation error in mean-variance inputs, on Kenneth French&#x27;s ten U.S. industry portfolios.
+1. How precisely a century of data pins down each industry&#x27;s mean, against its volatility.
+2. Simulation: take the full-sample means and covariances as the truth, draw 60-month samples, optimise on each,
+   and see how far the weights and the in-sample Sharpe ratio stray from the truth.
+3. Out of sample, 1937-2026: each January, estimate from the trailing window, trade to the new weights, then hold
+   the positions for the year, letting the weights drift with returns. Turnover is the value traded at each
+   rebalance (buys plus sells) as a share of the portfolio. Strategies: market-cap weights, equal weights, minimum variance (sample or Ledoit-Wolf
+   covariance), and the tangency portfolio (sample, or James-Stein means with Ledoit-Wolf covariance).
+Run: python estimation.py &lt;pm.json&gt; &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, random, sys
+from frontier import min_var, tangency, pvar, pmean
+from shrink import sample_cov, james_stein, ledoit_wolf, cholesky
+
+COST = 0.0025          # cost per dollar traded (buys plus sells)
+STRATS = [&quot;market cap&quot;, &quot;equal weight&quot;, &quot;min variance&quot;, &quot;min variance, shrunk&quot;, &quot;tangency&quot;, &quot;tangency, shrunk&quot;]
+
+def weights(strategy, window, rf, capw):
+    &quot;&quot;&quot;Long-only weights for one strategy from a window of monthly returns (decimals, one list per asset).&quot;&quot;&quot;
+    n = len(window)
+    if strategy == &quot;market cap&quot;:
+        return capw
+    if strategy == &quot;equal weight&quot;:
+        return [1 / n] * n
+    S = sample_cov(window)
+    mu = [sum(s) / len(s) for s in window]
+    if strategy == &quot;min variance&quot;:
+        return min_var(mu, S)
+    if strategy == &quot;min variance, shrunk&quot;:
+        return min_var(mu, ledoit_wolf(window)[0])
+    if strategy == &quot;tangency&quot;:
+        return tangency(mu, S, rf) or min_var(mu, S)
+    if strategy == &quot;tangency, shrunk&quot;:
+        L = ledoit_wolf(window)[0]
+        m2 = james_stein(window, L)[0]
+        return tangency(m2, L, rf) or min_var(m2, L)
+    raise ValueError(strategy)
+
+def backtest(D, E, est_months=120, first_year=1937, last_month=None, strategies=STRATS):
+    &quot;&quot;&quot;Monthly out-of-sample returns, weights at each rebalance, and turnover, for each strategy.&quot;&quot;&quot;
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    last_month = last_month or ms[-1]
+    R = {c: [D[&quot;ind&quot;][c][m] / 100 for m in ms] for c in cols}
+    rf = [x / 100 for x in D[&quot;ff3&quot;][&quot;RF&quot;]]
+    out = {s: dict(ret=[], months=[], w=[], turnover=[]) for s in strategies}
+    i = ms.index(f&quot;{first_year}01&quot;)
+    while i &lt; len(ms) and ms[i] &lt;= last_month:
+        lo = i - est_months
+        if lo &lt; 0:
+            raise ValueError(&quot;not enough history before &quot; + ms[i])
+        window = [R[c][lo:i] for c in cols]
+        rfm = sum(rf[lo:i]) / est_months
+        tot = sum(E[&quot;mcap&quot;][c][i] for c in cols)               # sizes in row i are measured at the end of month i-1
+        capw = [E[&quot;mcap&quot;][c][i] / tot for c in cols]
+        end = min(i + 12, len(ms))
+        while end &gt; i and ms[end - 1] &gt; last_month:
+            end -= 1
+        for s in strategies:
+            w = weights(s, window, rfm, capw)
+            o = out[s]
+            o[&quot;turnover&quot;].append(sum(abs(a - b) for a, b in zip(w, o[&quot;drift&quot;])) if o.get(&quot;drift&quot;) else 0.0)
+            o[&quot;w&quot;].append(w)
+            h = list(w)                                         # holdings per $1 at the start of the year
+            for k in range(i, end):
+                v0 = sum(h)
+                h = [x * (1 + R[c][k]) for x, c in zip(h, cols)]
+                o[&quot;ret&quot;].append(sum(h) / v0 - 1)
+                o[&quot;months&quot;].append(ms[k])
+            o[&quot;drift&quot;] = [x / sum(h) for x in h]
+        i = end
+    return out
+
+def summary(rets, rf_by_month, months):
+    T = len(rets)
+    ex = [r - rf_by_month[m] for r, m in zip(rets, months)]
+    m, sd = sum(ex) / T, math.sqrt(sum((x - sum(ex) / T) ** 2 for x in ex) / (T - 1))
+    w = peak = 1.0; dd = 0.0
+    for r in rets:
+        w *= 1 + r; peak = max(peak, w); dd = min(dd, w / peak - 1)
+    g = w ** (12 / T) - 1
+    return dict(geo=g, vol=math.sqrt(12) * sd, sharpe=math.sqrt(12) * m / sd, maxdd=dd, wealth=w)
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    R = [[D[&quot;ind&quot;][c][m] / 100 for m in ms] for c in cols]
+    T = len(ms)
+    # 1. Precision of means
+    print(f&quot;1. means and their standard errors, {ms[0]}-{ms[-1]} ({T} months), % a year:&quot;)
+    for c, s in zip(cols, R):
+        m = sum(s) / T; sd = math.sqrt(sum((x - m) ** 2 for x in s) / (T - 1))
+        print(f&quot;   {c:6s} mean {12 * m:6.2%}  s.e. {12 * sd / math.sqrt(T):5.2%}  volatility {math.sqrt(12) * sd:6.2%}&quot;)
+    # 2. Simulation from known parameters
+    mu = [sum(s) / T for s in R]; S = sample_cov(R); rf = sum(D[&quot;ff3&quot;][&quot;RF&quot;]) / 100 / T
+    tw = tangency(mu, S, rf)
+    true_sr = (pmean(tw, mu) - rf) / math.sqrt(pvar(tw, S)) * math.sqrt(12)
+    L = cholesky(S); rng = random.Random(3); n = len(cols)
+    wh, ins, outs, zeros = [], [], [], []
+    for _ in range(200):
+        X = [[0.0] * 60 for _ in range(n)]
+        for t in range(60):
+            z = [rng.gauss(0, 1) for _ in range(n)]
+            for i in range(n):
+                X[i][t] = mu[i] + sum(L[i][k] * z[k] for k in range(i + 1))
+        m2 = [sum(x) / 60 for x in X]; S2 = sample_cov(X)
+        w = tangency(m2, S2, rf) or min_var(m2, S2)
+        wh.append(w[cols.index(&quot;HiTec&quot;)])
+        ins.append((pmean(w, m2) - rf) / math.sqrt(pvar(w, S2)) * math.sqrt(12))
+        outs.append((pmean(w, mu) - rf) / math.sqrt(pvar(w, S)) * math.sqrt(12))
+        zeros.append(sum(x &lt; 1e-9 for x in w))
+    q = lambda v, p: sorted(v)[int(p * (len(v) - 1))]
+    print(f&quot;2. true tangency portfolio (full-sample inputs): Sharpe {true_sr:.2f}; weights &quot; +
+          &quot;, &quot;.join(f&quot;{c} {x:.0%}&quot; for c, x in zip(cols, tw) if x &gt; 0.005))
+    print(f&quot;   200 samples of 60 months drawn from it: HiTec weight 5th-95th percentile {q(wh, .05):.0%} to {q(wh, .95):.0%}; &quot;
+          f&quot;assets at zero, median {q(zeros, .5)}&quot;)
+    print(f&quot;   Sharpe ratio, median: estimated in sample {q(ins, .5):.2f}, true for those weights {q(outs, .5):.2f} (best possible {true_sr:.2f})&quot;)
+    # 3. Out of sample
+    rfm = dict(zip(ms, [x / 100 for x in D[&quot;ff3&quot;][&quot;RF&quot;]]))
+    for est in (60, 120):
+        out = backtest(D, E, est)
+        o0 = out[STRATS[0]]
+        print(f&quot;3. out of sample {o0[&#x27;months&#x27;][0]}-{o0[&#x27;months&#x27;][-1]}, estimated on the trailing {est} months, rebalanced each January; costs {COST:.2%} of each dollar traded:&quot;)
+        print(f&quot;   {&#x27;&#x27;:22s} {&#x27;a year&#x27;:&gt;7s} {&#x27;vol&#x27;:&gt;6s} {&#x27;Sharpe&#x27;:&gt;6s} {&#x27;max DD&#x27;:&gt;7s} {&#x27;turnover&#x27;:&gt;8s} {&#x27;Sharpe after costs&#x27;:&gt;18s}&quot;)
+        for s in STRATS:
+            o = out[s]; sm = summary(o[&quot;ret&quot;], rfm, o[&quot;months&quot;])
+            to = sum(o[&quot;turnover&quot;][1:]) / (len(o[&quot;turnover&quot;]) - 1)
+            net = list(o[&quot;ret&quot;])
+            for k, tv in enumerate(o[&quot;turnover&quot;]):
+                net[12 * k] -= COST * tv                        # charged in the first month of each year
+            sn = summary(net, rfm, o[&quot;months&quot;])
+            print(f&quot;   {s:22s} {sm[&#x27;geo&#x27;]:7.2%} {sm[&#x27;vol&#x27;]:6.2%} {sm[&#x27;sharpe&#x27;]:6.2f} {sm[&#x27;maxdd&#x27;]:7.1%} {to:8.0%} {sn[&#x27;sharpe&#x27;]:18.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python estimation.py pm.json pm34.json">1. means and their standard errors, 192607-202610 (1204 months), % a year:
+   NoDur  mean 11.30%  s.e. 1.58%  volatility 15.81%
+   Durbl  mean 14.15%  s.e. 2.85%  volatility 28.54%
+   Manuf  mean 12.27%  s.e. 2.15%  volatility 21.50%
+   Enrgy  mean 12.65%  s.e. 2.22%  volatility 22.26%
+   HiTec  mean 14.04%  s.e. 2.47%  volatility 24.75%
+   Telcm  mean  9.63%  s.e. 1.63%  volatility 16.36%
+   Shops  mean 12.42%  s.e. 2.00%  volatility 20.02%
+   Hlth   mean 12.91%  s.e. 1.90%  volatility 19.05%
+   Utils  mean 10.61%  s.e. 1.88%  volatility 18.84%
+   Other  mean 11.05%  s.e. 2.19%  volatility 21.99%
+2. true tangency portfolio (full-sample inputs): Sharpe 0.55; weights NoDur 35%, Enrgy 19%, HiTec 3%, Telcm 6%, Hlth 37%
+   200 samples of 60 months drawn from it: HiTec weight 5th-95th percentile 0% to 51%; assets at zero, median 8
+   Sharpe ratio, median: estimated in sample 0.83, true for those weights 0.48 (best possible 0.55)
+3. out of sample 193701-202610, estimated on the trailing 60 months, rebalanced each January; costs 0.25% of each dollar traded:
+                           a year    vol Sharpe  max DD turnover Sharpe after costs
+   market cap              10.91% 15.69%   0.52  -50.0%       3%               0.52
+   equal weight            11.56% 14.96%   0.58  -47.5%       9%               0.58
+   min variance             9.97% 12.18%   0.56  -37.9%      36%               0.56
+   min variance, shrunk     9.64% 12.18%   0.54  -39.5%      34%               0.53
+   tangency                10.06% 15.91%   0.47  -50.6%      94%               0.45
+   tangency, shrunk         8.78% 13.10%   0.45  -47.9%      69%               0.44
+3. out of sample 193701-202610, estimated on the trailing 120 months, rebalanced each January; costs 0.25% of each dollar traded:
+                           a year    vol Sharpe  max DD turnover Sharpe after costs
+   market cap              10.91% 15.69%   0.52  -50.0%       3%               0.52
+   equal weight            11.56% 14.96%   0.58  -47.5%       9%               0.58
+   min variance            10.13% 12.23%   0.57  -37.0%      23%               0.57
+   min variance, shrunk    10.07% 12.19%   0.57  -38.0%      22%               0.57
+   tangency                 9.31% 15.81%   0.43  -51.2%      67%               0.42
+   tangency, shrunk         9.99% 12.70%   0.55  -46.0%      40%               0.54</pre>
+
+  <div class="demo"><div class="demo-head"><span>🧪</span><h4>Out-of-Sample Test</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-oos"></div></div>
+
+  <details class="deep"><summary>Why equal weights are so hard to beat</summary><div class="deep-body">
+    <p>DeMiguel, Garlappi and Uppal (2009) compared 14 optimised strategies with the naive \(1/N\) rule on seven data sets and found that none consistently beat it out of sample. Their calculation of why is simple. The gain from optimising is the difference between the true optimal Sharpe ratio and the \(1/N\) one; the loss is the error in the estimated weights, which grows with the number of assets and shrinks only with the length of the sample. For 25 assets they estimated that around 3,000 months of data would be needed before the sample tangency portfolio reliably beats \(1/N\). Equal weight also has a quiet advantage: it rebalances towards whatever has fallen, which earns a small premium when returns partly reverse. None of this means optimisation is useless. It means the inputs must be disciplined, which is what the rest of this chapter is about.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM3.1</span>
+    <ol>
+      <li>An asset has volatility of 18% a year. What is the standard error of its mean after 10 years, and after 40? How many years give a standard error of 2%?</li>
+      <li>In the Out-of-Sample Test, choose the 20-year window (results start in 1947). Compare minimum variance and tangency with market cap and equal weight. Which has the best net Sharpe ratio?</li>
+      <li>Set the cost to 1% with the 5-year window from 1937. How much does the tangency portfolio's net Sharpe ratio fall, and why does equal weight's barely move?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(18/\sqrt{10} = 5.7\%\); \(18/\sqrt{40} = 2.8\%\); \((18/2)^2 = 81\) years.</p>
+      <p><b>2.</b> From 1947 at 0.25% costs: market cap 0.56, equal weight 0.62, minimum variance 0.60 (turnover 14%), tangency 0.44 (turnover 46%). Equal weight is best, minimum variance close behind with much lower volatility (12.1% against 14.1%) and a smaller drawdown (−37.8% against −47.6%). A longer window steadies the estimates and cuts turnover, but the tangency portfolio still trails.</p>
+      <p><b>3.</b> From 0.45 at 0.25% to 0.41 (0.47 before costs). It trades 94% of the portfolio a year, so 1% costs about 0.94% a year. Equal weight trades only 9% a year, the amount needed to undo drift, so costs take about 0.09% a year.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Estimation error">
+    <div class="q" data-answer="2">
+      <div class="q-text">Moving from monthly to daily data over the same ten years makes the estimated mean return…</div>
+      <div class="q-opts"><button class="q-opt">About 4.6 times more precise</button><button class="q-opt">About 21 times more precise</button><button class="q-opt">No more precise</button><button class="q-opt">Less precise</button></div>
+      <div class="q-explain">The precision of a mean depends on the length of the sample in time, not on how often it is sampled.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the simulation, each sample's optimiser expected a Sharpe ratio of 0.83, but its portfolio truly had 0.48. This happens because…</div>
+      <div class="q-opts"><button class="q-opt">The optimiser overweights assets whose means were overstated by chance</button><button class="q-opt">The true inputs were wrong</button><button class="q-opt">Long-only constraints raise the Sharpe ratio</button><button class="q-opt">60 months is too many</button></div>
+      <div class="q-explain">The optimiser selects for estimation error, so in-sample performance is biased upwards.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Out of sample from 1937, with a 5-year window, which strategy had the highest turnover?</div>
+      <div class="q-opts"><button class="q-opt">Market cap</button><button class="q-opt">Equal weight</button><button class="q-opt">Minimum variance</button><button class="q-opt">Tangency</button></div>
+      <div class="q-explain">94% a year: noisy means swing the weights from one year to the next.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Minimum-variance portfolios are popular in practice mainly because…</div>
+      <div class="q-opts"><button class="q-opt">They always have the highest return</button><button class="q-opt">They need no estimate of expected returns, the noisiest input</button><button class="q-opt">They hold every asset equally</button><button class="q-opt">They never trade</button></div>
+      <div class="q-explain">Covariances are estimated far more precisely than means.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="shrinkage">
+  <div class="section-head">
+    <span class="section-num">PM3.2</span>
+    <div><h2>Shrinkage</h2><p>Pulling noisy estimates towards a sensible target, and how much to pull.</p></div>
+  </div>
+
+  <p class="lead-p">If the sample means are too dispersed because of luck, the natural repair is to pull them towards each other. If the sample covariance treats every pairwise correlation as a separate fact, the repair is to pull it towards a simpler structure. Both are <b>shrinkage</b>: a weighted average of the noisy estimate and a target that is wrong in a known, stable way. The art is in the weight, and for both estimators there is a formula for the weight that minimises expected error.</p>
+
+  <div class="defn"><span class="defn-term">Shrinkage estimator</span><p>\(\delta \times \text{target} + (1 - \delta) \times \text{sample estimate}\), with \(0 \le \delta \le 1\). The target has little variance but some bias; the sample has no bias but a lot of variance; the blend can have a smaller total error than either.</p></div>
+  <div class="defn"><span class="defn-term">Constant-correlation target</span><p>A covariance matrix that keeps each asset's own variance but sets every correlation to the average sample correlation. Ledoit and Wolf (2004) derived the shrinkage intensity towards it that minimises expected squared error.</p></div>
+
+  <div class="eq"><span class="eq-label">James–Stein means and Ledoit–Wolf covariance</span>
+    $$\begin{aligned} \hat\mu_i^{\text{JS}} &amp;= \bar\mu + (1 - c)\,(\hat\mu_i - \bar\mu) \\ c &amp;= \min\!\left(1, \frac{N-2}{T\,d}\right) \\ d &amp;= (\hat\mu - \bar\mu\mathbf{1})^\top \hat\Sigma^{-1} (\hat\mu - \bar\mu\mathbf{1}) \\ \hat\Sigma^{\text{LW}} &amp;= \delta F + (1 - \delta)\,S \\ \delta &amp;= \min\!\left(1, \max\!\left(0, \frac{\pi - \rho}{\gamma\,T}\right)\right) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\bar\mu\)</dt><dd>the grand mean across assets</dd><dt>\(N, T\)</dt><dd>number of assets and of observations</dd><dt>\(d\)</dt><dd>how far apart the means are, in units of their noise</dd><dt>\(S, F\)</dt><dd>sample covariance and constant-correlation target</dd><dt>\(\pi, \rho, \gamma\)</dt><dd>the sample's noise, its co-movement with the target's noise, and the target's distance from the sample</dd></dl>
+    <p class="eq-plain">Both formulas shrink harder when there is less data and when the sample differs from the target by no more than noise could explain. When the means are far apart relative to their noise, James–Stein leaves them alone; when they are close, it pulls them all the way together.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Shrinkage on the ten industries, windows ending October 2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>36 months.</b> Ledoit–Wolf intensity 0.48 (average correlation 0.26). James–Stein puts all the weight on the grand mean (\(c = 1.00\)): sample means from 5.8% to 29.3% a year are judged indistinguishable, and every industry gets 19.2%.</li>
+      <li><b>60 months.</b> Intensity 0.25; \(c = 0.91\). Means from −1.6% to 24.3% become 9.8% to 12.1%.</li>
+      <li><b>120 months.</b> Intensity 0.32; \(c = 0.61\). Means from 4.3% to 25.4% become 10.4% to 18.5%.</li>
+      <li><b>240 months.</b> Intensity 0.21; \(c = 0.84\). Means from 6.8% to 16.8% become 10.8% to 12.4%.</li>
+      <li><b>Effect on minimum variance, 60 months.</b> The sample covariance holds six industries, staples 46% and technology 20%. The shrunk one holds seven, staples 44% and technology 13%, with health, utilities and retail larger.</li>
+    </ol>
+    <div class="answer">James–Stein is severe with industry means: with five years of data it pulls them nearly together, which says the five-year ranking of industries is mostly noise. Ledoit–Wolf moves the covariance by a quarter to a half, which spreads minimum-variance weights over more industries.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="shrink.py: sample covariance, James-Stein means, Ledoit-Wolf covariance">&quot;&quot;&quot;Shrinkage estimators for portfolio inputs: James-Stein shrinkage of mean returns towards their grand mean, and
+Ledoit and Wolf&#x27;s (2004) shrinkage of the sample covariance matrix towards a constant-correlation target.
+Returns are decimals, one list per asset, all the same length.&quot;&quot;&quot;
+import math
+from frontier import solve
+
+def sample_cov(series, ddof=1):
+    n, T = len(series), len(series[0])
+    m = [sum(s) / T for s in series]
+    return [[sum((series[i][t] - m[i]) * (series[j][t] - m[j]) for t in range(T)) / (T - ddof) for j in range(n)] for i in range(n)]
+
+def james_stein(series, S=None):
+    &quot;&quot;&quot;Shrink each asset&#x27;s mean towards the average of the means. The weight on the grand mean is
+    c = min(1, (N - 2) / (T * d)), where d = (m - mbar)&#x27; S^-1 (m - mbar): the more the means differ relative to their
+    noise, the less they are shrunk. Returns (shrunk means, c).&quot;&quot;&quot;
+    n, T = len(series), len(series[0])
+    m = [sum(s) / T for s in series]
+    S = S or sample_cov(series)
+    gm = sum(m) / n
+    dev = [x - gm for x in m]
+    z = solve(S, dev)
+    d = sum(a * b for a, b in zip(dev, z))
+    c = 1.0 if d &lt;= 0 else min(1.0, (n - 2) / (T * d))
+    return [gm + (1 - c) * x for x in dev], c
+
+def ledoit_wolf(series):
+    &quot;&quot;&quot;Ledoit-Wolf shrinkage towards constant correlation. Returns (shrunk covariance, intensity delta in [0, 1],
+    average correlation). Uses the divisor T throughout, as in the paper.&quot;&quot;&quot;
+    n, T = len(series), len(series[0])
+    m = [sum(s) / T for s in series]
+    y = [[s[t] - mi for t in range(T)] for s, mi in zip(series, m)]
+    S = [[sum(y[i][t] * y[j][t] for t in range(T)) / T for j in range(n)] for i in range(n)]
+    sd = [math.sqrt(S[i][i]) for i in range(n)]
+    rbar = sum(S[i][j] / (sd[i] * sd[j]) for i in range(n) for j in range(n) if i != j) / (n * (n - 1))
+    F = [[S[i][i] if i == j else rbar * sd[i] * sd[j] for j in range(n)] for i in range(n)]
+    # pi: sum of asymptotic variances of the sample covariances
+    pi_mat = [[sum((y[i][t] * y[j][t] - S[i][j]) ** 2 for t in range(T)) / T for j in range(n)] for i in range(n)]
+    pi_hat = sum(map(sum, pi_mat))
+    # rho: covariance of the target&#x27;s entries with the sample&#x27;s
+    rho = sum(pi_mat[i][i] for i in range(n))
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            th_ii = sum((y[i][t] ** 2 - S[i][i]) * (y[i][t] * y[j][t] - S[i][j]) for t in range(T)) / T
+            th_jj = sum((y[j][t] ** 2 - S[j][j]) * (y[i][t] * y[j][t] - S[i][j]) for t in range(T)) / T
+            rho += rbar / 2 * (sd[j] / sd[i] * th_ii + sd[i] / sd[j] * th_jj)
+    gamma = sum((F[i][j] - S[i][j]) ** 2 for i in range(n) for j in range(n))
+    delta = 0.0 if gamma == 0 else max(0.0, min(1.0, (pi_hat - rho) / gamma / T))
+    return [[delta * F[i][j] + (1 - delta) * S[i][j] for j in range(n)] for i in range(n)], delta, rbar
+
+def cholesky(S):
+    n = len(S)
+    L = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1):
+            s = S[i][j] - sum(L[i][k] * L[j][k] for k in range(j))
+            if i == j:
+                if s &lt;= 0:
+                    raise ValueError(&quot;matrix is not positive definite&quot;)
+                L[i][i] = math.sqrt(s)
+            else:
+                L[i][j] = s / L[j][j]
+    return L</pre>
+  <pre data-lang="python" data-title="shrink_demo.py: shrinkage on the industries, a hold-out test, and a simulation with more assets">&quot;&quot;&quot;Shrinkage on the ten industries: Ledoit-Wolf intensity and James-Stein weight for recent windows, and the effect on
+minimum-variance weights. Run: python shrink_demo.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from shrink import sample_cov, ledoit_wolf, james_stein
+from frontier import min_var, pvar
+
+D = json.load(open(sys.argv[1])); cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+last = ms.index(&quot;202610&quot;)
+for n in (36, 60, 120, 240):
+    X = [[D[&quot;ind&quot;][c][m] / 100 for m in ms[last - n + 1:last + 1]] for c in cols]
+    S = sample_cov(X); L, delta, rbar = ledoit_wolf(X); m2, cj = james_stein(X, L)
+    m = [12 * sum(x) / n for x in X]
+    w1, w2 = min_var(m, S), min_var(m, L)
+    print(f&quot;{n:3d} months to {ms[last]}: Ledoit-Wolf intensity {delta:.2f}, average correlation {rbar:.2f}; James-Stein weight on the grand mean {cj:.2f}&quot;)
+    print(f&quot;     means, % a year: range {min(m):.1%} to {max(m):.1%}; shrunk {12 * min(m2):.1%} to {12 * max(m2):.1%}&quot;)
+    print(&quot;     min variance, sample: &quot; + &quot;, &quot;.join(f&quot;{c} {x:.0%}&quot; for c, x in zip(cols, w1) if x &gt; 0.005))
+    print(&quot;     min variance, shrunk: &quot; + &quot;, &quot;.join(f&quot;{c} {x:.0%}&quot; for c, x in zip(cols, w2) if x &gt; 0.005))
+# Hold-out test: for each January 1937-2026, which covariance (sample or shrunk, 60 months) better predicts the next
+# 12 months&#x27; variance of its own minimum-variance portfolio?
+pred_s = pred_l = 0; real_s = real_l = []
+rs, rl, ps, pl = [], [], [], []
+for y in range(1937, 2026):
+    i = ms.index(f&quot;{y}01&quot;); X = [[D[&quot;ind&quot;][c][m] / 100 for m in ms[i - 60:i]] for c in cols]
+    Y = [[D[&quot;ind&quot;][c][m] / 100 for m in ms[i:i + 12]] for c in cols]
+    S = sample_cov(X); L = ledoit_wolf(X)[0]; m = [0.0] * 10
+    for M, pr, rr in ((S, ps, rs), (L, pl, rl)):
+        w = min_var(m, M); pr.append(math.sqrt(12 * pvar(w, M)))
+        r = [sum(w[k] * Y[k][t] for k in range(10)) for t in range(12)]; mu = sum(r) / 12
+        rr.append(math.sqrt(12 * sum((x - mu) ** 2 for x in r) / 11))
+for name, pr, rr in ((&quot;sample&quot;, ps, rs), (&quot;Ledoit-Wolf&quot;, pl, rl)):
+    print(f&quot;min variance with {name:11s} covariance, 60 months, 89 years: predicted vol {sum(pr) / len(pr):.2%}, realised next year {sum(rr) / len(rr):.2%} (ratio {sum(rr) / sum(pr):.2f})&quot;)
+# Simulation: where shrinkage matters. N assets with one market factor (beta 0.5 to 1.5, specific vol 20-40% a year),
+# 60 monthly observations; unconstrained minimum-variance weights (fully invested, shorts allowed) from the sample and
+# the shrunk covariance; true volatility of each, against the true minimum.
+import random
+from frontier import solve
+rng = random.Random(11)
+def gmv(S):
+    x = solve(S, [1.0] * len(S)); s = sum(x); return [v / s for v in x]
+for N in (10, 30, 50):
+    res = {&quot;sample&quot;: [], &quot;Ledoit-Wolf&quot;: [], &quot;true&quot;: []}
+    for rep in range(20):
+        b = [rng.uniform(0.5, 1.5) for _ in range(N)]; e = [rng.uniform(0.2, 0.4) / math.sqrt(12) for _ in range(N)]; fm = 0.16 / math.sqrt(12)
+        St = [[b[i] * b[j] * fm * fm + (e[i] ** 2 if i == j else 0) for j in range(N)] for i in range(N)]
+        X = [[0.0] * 60 for _ in range(N)]
+        for t in range(60):
+            f = rng.gauss(0, fm)
+            for i in range(N):
+                X[i][t] = b[i] * f + rng.gauss(0, e[i])
+        for name, M in ((&quot;sample&quot;, sample_cov(X)), (&quot;Ledoit-Wolf&quot;, ledoit_wolf(X)[0]), (&quot;true&quot;, St)):
+            w = gmv(M); res[name].append(math.sqrt(12 * pvar(w, St)))
+    print(f&quot;simulated, {N} assets, 60 months, 20 trials: true volatility of the minimum-variance portfolio built with &quot;
+          + &quot;; &quot;.join(f&quot;{k} {sum(v) / len(v):.2%}&quot; for k, v in res.items()))</pre>
+  <pre data-lang="text" data-title="Output: python shrink_demo.py pm.json"> 36 months to 202610: Ledoit-Wolf intensity 0.48, average correlation 0.26; James-Stein weight on the grand mean 1.00
+     means, % a year: range 5.8% to 29.3%; shrunk 19.2% to 19.2%
+     min variance, sample: NoDur 26%, Enrgy 16%, HiTec 27%, Telcm 4%, Hlth 16%, Utils 10%
+     min variance, shrunk: NoDur 27%, Enrgy 7%, HiTec 14%, Telcm 5%, Shops 10%, Hlth 17%, Utils 14%, Other 6%
+ 60 months to 202610: Ledoit-Wolf intensity 0.25, average correlation 0.43; James-Stein weight on the grand mean 0.91
+     means, % a year: range -1.6% to 24.3%; shrunk 9.8% to 12.1%
+     min variance, sample: NoDur 46%, Enrgy 6%, HiTec 20%, Telcm 4%, Hlth 19%, Utils 5%
+     min variance, shrunk: NoDur 44%, Enrgy 2%, HiTec 13%, Telcm 4%, Shops 5%, Hlth 22%, Utils 11%
+120 months to 202610: Ledoit-Wolf intensity 0.32, average correlation 0.53; James-Stein weight on the grand mean 0.61
+     means, % a year: range 4.3% to 25.4%; shrunk 10.4% to 18.5%
+     min variance, sample: NoDur 25%, HiTec 10%, Telcm 7%, Hlth 29%, Utils 30%
+     min variance, shrunk: NoDur 31%, HiTec 6%, Telcm 5%, Shops 2%, Hlth 29%, Utils 28%
+240 months to 202610: Ledoit-Wolf intensity 0.21, average correlation 0.59; James-Stein weight on the grand mean 0.84
+     means, % a year: range 6.8% to 16.8%; shrunk 10.8% to 12.4%
+     min variance, sample: NoDur 34%, Shops 9%, Hlth 24%, Utils 33%
+     min variance, shrunk: NoDur 37%, Shops 8%, Hlth 23%, Utils 31%
+min variance with sample      covariance, 60 months, 89 years: predicted vol 11.00%, realised next year 11.07% (ratio 1.01)
+min variance with Ledoit-Wolf covariance, 60 months, 89 years: predicted vol 11.11%, realised next year 11.06% (ratio 1.00)
+simulated, 10 assets, 60 months, 20 trials: true volatility of the minimum-variance portfolio built with sample 18.26%; Ledoit-Wolf 17.66%; true 16.72%
+simulated, 30 assets, 60 months, 20 trials: true volatility of the minimum-variance portfolio built with sample 18.24%; Ledoit-Wolf 14.96%; true 13.13%
+simulated, 50 assets, 60 months, 20 trials: true volatility of the minimum-variance portfolio built with sample 27.82%; Ledoit-Wolf 14.30%; true 11.30%</pre>
+
+  <p>The output holds an honest surprise. With ten industries and five years of data, shrinking the covariance barely changes the out-of-sample result: the minimum-variance portfolio built with the sample covariance went on to have 11.07% volatility the following year, on average over 89 years, and the shrunk one 11.06%. The out-of-sample table in PM3.1 shows the same, with the shrunk version slightly behind. Ten assets and 60 observations is a comfortable ratio. The simulation at the end shows where shrinkage earns its keep: with one market factor and 60 months of data, the minimum-variance portfolio built from the sample covariance has a true volatility of 18.2% with 30 assets and 27.8% with 50, against 15.0% and 14.3% with Ledoit–Wolf and 13.1% and 11.3% at the true optimum. As the number of assets approaches the number of observations, the sample covariance becomes nearly singular and the optimiser exploits its errors with huge long-short positions. A real equity portfolio with hundreds of stocks is always in that regime, which is why risk models (PM4) and shrinkage are standard.</p>
+
+  <details class="deep"><summary>Other ways to discipline an optimiser</summary><div class="deep-body">
+    <p><b>Constraints</b> act as shrinkage: Jagannathan and Ma (2003) showed that a long-only constraint on minimum variance is equivalent to shrinking the covariance of the assets that hit the constraint. <b>Factor models</b> (PM4) replace thousands of pairwise covariances with a few factor exposures. <b>Resampling</b> (Michaud) averages optimal weights over many bootstrapped samples. <b>Robust optimisation</b> optimises against the worst means within a confidence region. <b>Regularisation</b> adds a penalty on the size of weights or of trades. All of them trade a little bias for a large cut in variance, and all of them need the same out-of-sample test to show they help on your data.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM3.2</span>
+    <ol>
+      <li>Two assets have sample variances of 0.04 and 0.09 and a sample correlation of 0.8; the average correlation in the universe is 0.4. With a shrinkage intensity of 0.3, what is the shrunk covariance between them?</li>
+      <li>Ten assets have sample means with a grand mean of 8%. James–Stein gives \(c = 0.75\). What happens to an asset with a sample mean of 16%? Of 2%?</li>
+      <li>Explain why the shrinkage intensity should fall as \(T\) grows.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Volatilities 0.2 and 0.3. Sample covariance \(0.8 \times 0.2 \times 0.3 = 0.048\); target \(0.4 \times 0.06 = 0.024\). Shrunk \(0.3 \times 0.024 + 0.7 \times 0.048 = 0.0408\), a correlation of 0.68.</p>
+      <p><b>2.</b> \(8 + 0.25 \times 8 = 10\%\); \(8 + 0.25 \times (-6) = 6.5\%\).</p>
+      <p><b>3.</b> The sample estimate's noise falls with \(T\), while the target's bias does not, so with more data the sample deserves more weight. Both formulas divide by \(T\).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Shrinkage">
+    <div class="q" data-answer="1">
+      <div class="q-text">A shrinkage estimator can beat the sample estimate because…</div>
+      <div class="q-opts"><button class="q-opt">It has no bias</button><button class="q-opt">It accepts a small bias for a large reduction in variance</button><button class="q-opt">It uses future data</button><button class="q-opt">It always picks the target</button></div>
+      <div class="q-explain">Total error is bias squared plus variance; shrinkage lowers the sum.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">With 36 months of industry data, James–Stein set \(c = 1\). That means…</div>
+      <div class="q-opts"><button class="q-opt">The sample means are kept</button><button class="q-opt">The covariance is replaced</button><button class="q-opt">The data are wrong</button><button class="q-opt">Every industry is given the grand mean</button></div>
+      <div class="q-explain">The spread of the means was no larger than noise would produce.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Covariance shrinkage matters most when…</div>
+      <div class="q-opts"><button class="q-opt">The number of assets is large relative to the number of observations</button><button class="q-opt">There are only two assets</button><button class="q-opt">The sample is very long</button><button class="q-opt">All correlations are zero</button></div>
+      <div class="q-explain">Then the sample covariance is close to singular and the optimiser exploits its errors.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A long-only constraint on a minimum-variance optimisation…</div>
+      <div class="q-opts"><button class="q-opt">Has no effect on estimation error</button><button class="q-opt">Always increases volatility out of sample</button><button class="q-opt">Works like shrinking the covariance of the constrained assets</button><button class="q-opt">Requires expected returns</button></div>
+      <div class="q-explain">Jagannathan and Ma's result: constraints are a form of shrinkage.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="black-litterman">
+  <div class="section-head">
+    <span class="section-num">PM3.3</span>
+    <div><h2>Black–Litterman: Starting from the Market</h2><p>Market-implied returns as the prior, views blended in with a stated confidence.</p></div>
+  </div>
+
+  <p class="lead-p">Fischer Black and Robert Litterman, working at Goldman Sachs around 1990, turned the estimation problem around. Instead of estimating expected returns from history and letting the optimiser loose on them, start from the one portfolio that needs no estimate: the market. If the market's weights are optimal for an average investor, they imply a set of expected returns. Use those as the neutral starting point, and move away from them only where you have a view, by an amount that depends on how confident you are. With no views you hold the market; with views you tilt, and the tilts are sensible in size.</p>
+
+  <div class="defn"><span class="defn-term">Implied (equilibrium) returns</span><p>The expected excess returns \(\pi\) that would make the market weights the optimal portfolio for an investor with risk aversion \(\delta\): found by running the optimiser backwards, so-called reverse optimisation.</p></div>
+  <div class="defn"><span class="defn-term">View</span><p>A statement about the expected return of a portfolio of assets, either absolute ("energy will earn 6% over cash") or relative ("health will beat technology by 1%"), with a confidence attached.</p></div>
+
+  <div class="eq"><span class="eq-label">Reverse optimisation and the blend</span>
+    $$\begin{aligned} \delta &amp;= \frac{\text{market premium}}{\sigma_m^2} \\ \pi &amp;= \delta\,\Sigma\,w_{\text{mkt}} \\ \mu_{\text{BL}} &amp;= \big[(\tau\Sigma)^{-1} + P^\top\Omega^{-1}P\big]^{-1} \\ &amp;\quad \times \big[(\tau\Sigma)^{-1}\pi + P^\top\Omega^{-1}Q\big] \\ w^* &amp;= (\delta\Sigma)^{-1}\mu_{\text{BL}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\Sigma\)</dt><dd>covariance of returns, a year</dd><dt>\(w_{\text{mkt}}\)</dt><dd>market weights</dd><dt>\(\tau\)</dt><dd>uncertainty of the prior relative to returns, typically 0.025 to 0.05</dd><dt>\(P, Q\)</dt><dd>the view portfolios (one row each) and their expected returns</dd><dt>\(\Omega\)</dt><dd>uncertainty of each view (diagonal)</dd></dl>
+    <p class="eq-plain">The blended return is a precision-weighted average of the prior and the views. A common choice, from He and Litterman, sets each view's uncertainty equal to the prior's uncertainty about that view portfolio, \(\Omega_k = \tau\,p_k\Sigma p_k^\top\), divided by a confidence factor. At confidence 1 a single view moves halfway from the prior to your number.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Implied returns for the ten industries, October 2026 (real data; illustrative views)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Inputs.</b> Covariance from the 120 months to October 2026; market weights at the end of September 2026, with technology 45.2% and the other nine industries 2.2% to 17.8%. The market's volatility is 16.44%.</li>
+      <li><b>Risk aversion.</b> \(\delta = 0.0487/0.1644^2 = 1.80\).</li>
+      <li><b>Implied excess returns.</b> Durables 8.31%, technology 5.56%, other 4.69%, manufacturing 4.67%, retail 4.57%, energy 4.39%, telecoms 3.52%, health 2.91%, staples 2.62%, utilities 2.25%. Each is \(\delta\) times the industry's covariance with the market portfolio: volatile industries that move with technology get the highest.</li>
+      <li><b>Compare history.</b> The last ten years' excess returns were 1.88% (telecoms) to 23.00% (durables), with technology 20.16%. Fed to a long-only optimiser, they give technology 60%, health 22%, utilities 13%, energy 5%. Unconstrained, they give technology +389%, health +222%, utilities +206%, staples −175% and telecoms −199%.</li>
+      <li><b>One view.</b> Health will beat technology by 1% a year. The prior says health trails by 2.65%. At confidence ×1 the single view moves halfway: \(-2.65 + 0.5 \times (1 + 2.65) = -0.82\%\).</li>
+      <li><b>Two views at ×1</b> (adding energy at 6% over cash, against a prior of 4.39%): the blend gives health minus technology −0.81% and energy 5.26%. Weights: health 37.2% (from 7.9%), technology 15.8% (from 45.2%), energy 7.3% (from 3.0%); the seven industries without a view keep their market weights exactly. Tracking error against the market: 5.66%.</li>
+    </ol>
+    <div class="answer">The historical optimiser produces a portfolio nobody would hold. Black–Litterman starts at the market and moves only the industries named in views, by amounts that grow with confidence. Even a modest view with default confidence produced a large tilt here, because technology is so large a share of the market and so correlated with the rest: a portfolio manager would usually cap the tracking error or lower the confidence.</div>
+  </div></div>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Confidence</th><th>Hlth − Tech</th><th>Energy</th><th>Health w</th><th>Tech w</th><th>Energy w</th><th>Sum</th><th>TE</th></tr></thead>
+    <tbody>
+      <tr><td>×0.25</td><td>−1.91%</td><td>4.75%</td><td>19.6%</td><td>33.4%</td><td>4.8%</td><td>1.018</td><td>2.28%</td></tr>
+      <tr><td>×1</td><td>−0.81%</td><td>5.26%</td><td>37.2%</td><td>15.8%</td><td>7.3%</td><td>1.043</td><td>5.66%</td></tr>
+      <tr><td>×4</td><td>+0.28%</td><td>5.72%</td><td>54.7%</td><td>−1.7%</td><td>9.5%</td><td>1.065</td><td>8.99%</td></tr>
+      <tr><td>Certain</td><td>+1.00%</td><td>6.00%</td><td>66.3%</td><td>−13.3%</td><td>10.8%</td><td>1.078</td><td>11.20%</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>The weights sum to slightly more than 1 because the energy view raises expected returns overall, so the unconstrained investor with the market's risk aversion holds a little more equity. In practice the weights are rescaled or passed to an optimiser with constraints. The first draft of these views stated the relative view as 3% a year, and at default confidence it produced a 53.4% health weight and a short position in technology: an illustration that the size of a view matters as much as its direction, and that confidence should be calibrated, for example from how often your past views of that size have been right.</p>
+
+  <pre data-lang="python" data-title="bl.py: implied returns, views and Black-Litterman weights">&quot;&quot;&quot;Black-Litterman on the ten U.S. industry portfolios. The prior is the set of expected excess returns that would
+make today&#x27;s market weights optimal (reverse optimisation); views are blended in with a stated confidence; the
+result is turned back into unconstrained weights. Annual units throughout.
+Run: python bl.py &lt;pm.json&gt; &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from frontier import solve, tangency, pmean, pvar
+from shrink import sample_cov
+
+PREMIUM = 0.0487      # market premium over cash, PM1&#x27;s building blocks (9.18% - 4.31%)
+TAU = 0.05
+
+def matmul(A, B):
+    return [[sum(a * b for a, b in zip(r, c)) for c in zip(*B)] for r in A]
+
+def inv(M):
+    n = len(M)
+    cols = [solve(M, [1.0 if i == j else 0.0 for i in range(n)]) for j in range(n)]
+    return [[cols[j][i] for j in range(n)] for i in range(n)]
+
+def implied(S, w, premium=PREMIUM):
+    &quot;&quot;&quot;Reverse optimisation: delta = premium / market variance; pi = delta * S w.&quot;&quot;&quot;
+    delta = premium / pvar(w, S)
+    return [delta * sum(S[i][j] * w[j] for j in range(len(w))) for i in range(len(w))], delta
+
+def posterior(S, pi, P, Q, omega, tau=TAU):
+    &quot;&quot;&quot;Black-Litterman mean: [(tau S)^-1 + P&#x27; O^-1 P]^-1 [(tau S)^-1 pi + P&#x27; O^-1 Q], O diagonal.&quot;&quot;&quot;
+    n = len(pi)
+    tSi = inv([[tau * x for x in r] for r in S])
+    Oi = [1 / o for o in omega]
+    A = [[tSi[i][j] + sum(P[k][i] * Oi[k] * P[k][j] for k in range(len(P))) for j in range(n)] for i in range(n)]
+    b = [sum(tSi[i][j] * pi[j] for j in range(n)) + sum(P[k][i] * Oi[k] * Q[k] for k in range(len(P))) for i in range(n)]
+    return solve(A, b)
+
+def he_litterman_omega(S, P, tau=TAU, confidence=1.0):
+    &quot;&quot;&quot;View uncertainty proportional to the prior uncertainty of each view portfolio, divided by `confidence`.&quot;&quot;&quot;
+    return [tau * pvar(p, S) / confidence for p in P]
+
+def weights(S, mu, delta):
+    &quot;&quot;&quot;Unconstrained mean-variance weights (delta S)^-1 mu.&quot;&quot;&quot;
+    return solve([[delta * x for x in r] for r in S], mu)
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    last = ms[-1]; lo = len(ms) - 120
+    S = [[12 * x for x in r] for r in sample_cov([[D[&quot;ind&quot;][c][m] / 100 for m in ms[lo:]] for c in cols])]
+    tot = sum(E[&quot;mcap&quot;][c][-1] for c in cols)
+    w = [E[&quot;mcap&quot;][c][-1] / tot for c in cols]
+    pi, delta = implied(S, w)
+    hist = [12 * sum(D[&quot;ind&quot;][c][m] / 100 - D[&quot;ff3&quot;][&quot;RF&quot;][ms.index(m)] / 100 for m in ms[lo:]) / 120 for c in cols]
+    print(f&quot;covariance: 120 months to {last}; market weights at the end of {ms[-2]}; premium {PREMIUM:.2%}, &quot;
+          f&quot;market volatility {math.sqrt(pvar(w, S)):.2%}, risk aversion delta {delta:.2f}, tau {TAU}&quot;)
+    print(f&quot;{&#x27;&#x27;:6s} {&#x27;weight&#x27;:&gt;7s} {&#x27;vol&#x27;:&gt;6s} {&#x27;implied&#x27;:&gt;8s} {&#x27;10y hist&#x27;:&gt;8s}&quot;)
+    for i, c in enumerate(cols):
+        print(f&quot;{c:6s} {w[i]:7.1%} {math.sqrt(S[i][i]):6.1%} {pi[i]:8.2%} {hist[i]:8.2%}&quot;)
+    # Mean-variance on 10 years of history, long-only, against cash at 0: the usual surprise
+    t = tangency(hist, S, 0.0)
+    print(&quot;long-only tangency on 10-year historical means: &quot; + &quot;, &quot;.join(f&quot;{c} {x:.0%}&quot; for c, x in zip(cols, t) if x &gt; 0.005))
+    wu = weights(S, hist, delta)
+    print(&quot;unconstrained weights on historical means: &quot; + &quot;, &quot;.join(f&quot;{c} {x:+.0%}&quot; for c, x in zip(cols, wu)))
+    # Two illustrative views
+    ix = {c: i for i, c in enumerate(cols)}
+    P = [[0.0] * 10 for _ in range(2)]
+    P[0][ix[&quot;Hlth&quot;]], P[0][ix[&quot;HiTec&quot;]] = 1.0, -1.0           # view 1: health beats technology by 1% a year
+    P[1][ix[&quot;Enrgy&quot;]] = 1.0                                    # view 2: energy earns 6% a year over cash
+    Q = [0.01, 0.06]
+    print(&quot;views (illustrative): Hlth - HiTec = +1.0%; Enrgy = 6.0% over cash&quot;)
+    for conf in (0.25, 1.0, 4.0, 1e6):
+        om = he_litterman_omega(S, P, confidence=conf)
+        mu = posterior(S, pi, P, Q, om)
+        wb = weights(S, mu, delta)
+        vp = [sum(p * m for p, m in zip(row, mu)) for row in P]
+        print(f&quot;  confidence x{conf:g}: views become Hlth-HiTec {vp[0]:+.2%}, Enrgy {vp[1]:.2%}; weights &quot; +
+              &quot;, &quot;.join(f&quot;{c} {x:.1%}&quot; for c, x in zip(cols, wb) if abs(x - w[cols.index(c)]) &gt; 0.0005) +
+              f&quot;; others unchanged; sum {sum(wb):.3f}; tracking error {math.sqrt(pvar([a - b for a, b in zip(wb, w)], S)):.2%}&quot;)
+    mu = posterior(S, pi, P, Q, he_litterman_omega(S, P))
+    print(&quot;posterior expected excess returns, confidence x1: &quot; + &quot;, &quot;.join(f&quot;{c} {x:.2%}&quot; for c, x in zip(cols, mu)))</pre>
+  <pre data-lang="text" data-title="Output: python bl.py pm.json pm34.json">covariance: 120 months to 202610; market weights at the end of 202609; premium 4.87%, market volatility 16.44%, risk aversion delta 1.80, tau 0.05
+        weight    vol  implied 10y hist
+NoDur     2.2%  14.1%    2.62%    5.02%
+Durbl     2.4%  40.9%    8.31%   23.00%
+Manuf     7.5%  19.0%    4.67%   10.89%
+Enrgy     3.0%  30.9%    4.39%   13.91%
+HiTec    45.2%  20.2%    5.56%   20.16%
+Telcm     2.9%  19.4%    3.52%    1.88%
+Shops     8.9%  17.6%    4.57%   13.00%
+Hlth      7.9%  15.0%    2.91%   10.79%
+Utils     2.2%  15.1%    2.25%    8.19%
+Other    17.8%  18.4%    4.69%   11.61%
+long-only tangency on 10-year historical means: Enrgy 5%, HiTec 60%, Hlth 22%, Utils 13%
+unconstrained weights on historical means: NoDur -175%, Durbl -2%, Manuf -101%, Enrgy +83%, HiTec +389%, Telcm -199%, Shops -150%, Hlth +222%, Utils +206%, Other +49%
+views (illustrative): Hlth - HiTec = +1.0%; Enrgy = 6.0% over cash
+  confidence x0.25: views become Hlth-HiTec -1.91%, Enrgy 4.75%; weights Enrgy 4.8%, HiTec 33.4%, Hlth 19.6%; others unchanged; sum 1.018; tracking error 2.28%
+  confidence x1: views become Hlth-HiTec -0.81%, Enrgy 5.26%; weights Enrgy 7.3%, HiTec 15.8%, Hlth 37.2%; others unchanged; sum 1.043; tracking error 5.66%
+  confidence x4: views become Hlth-HiTec +0.28%, Enrgy 5.72%; weights Enrgy 9.5%, HiTec -1.7%, Hlth 54.7%; others unchanged; sum 1.065; tracking error 8.99%
+  confidence x1e+06: views become Hlth-HiTec +1.00%, Enrgy 6.00%; weights Enrgy 10.8%, HiTec -13.3%, Hlth 66.3%; others unchanged; sum 1.078; tracking error 11.20%
+posterior expected excess returns, confidence x1: NoDur 2.90%, Durbl 6.82%, Manuf 4.50%, Enrgy 5.26%, HiTec 4.28%, Telcm 3.47%, Shops 4.10%, Hlth 3.47%, Utils 2.41%, Other 4.65%</pre>
+
+  <div class="demo"><div class="demo-head"><span>🧭</span><h4>Black–Litterman Views</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-bl"></div></div>
+
+  <details class="deep"><summary>What τ does, and why it is argued about</summary><div class="deep-body">
+    <p>\(\tau\) scales how uncertain the prior is. With He and Litterman's \(\Omega\), it cancels out of the blended returns: making both the prior and the views more uncertain by the same factor leaves their relative weights unchanged. It matters when \(\Omega\) is set some other way, for example from a confidence interval stated in percentage points ("1% plus or minus 2%"), and in the full Bayesian version, where the posterior covariance \(\Sigma + M\) is used for the optimisation. Values from 0.01 to 1 appear in the literature. Practitioners usually fix \(\tau\) once, at 0.025 to 0.05, and express confidence through \(\Omega\). Idzorek's method goes further and lets the user state confidence as a percentage, 0% to 100%, of the way from the market weight to the weight implied by a certain view.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM3.3</span>
+    <ol>
+      <li>The market has volatility of 15% and a premium of 5%. What is \(\delta\)? An asset's covariance with the market portfolio is 0.03. What is its implied excess return?</li>
+      <li>With He–Litterman uncertainty, a single view at confidence ×3 moves what fraction of the way from the prior to the view?</li>
+      <li>The prior says health trails technology by 2.65%. In the Black–Litterman lab, turn view 2 off and set view 1 to −2.75%, then to −2.50%, at confidence ×1. What happens to the weights and the tracking error, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(\delta = 0.05/0.0225 = 2.22\); \(\pi = 2.22 \times 0.03 = 6.67\%\).</p>
+      <p><b>2.</b> The view's weight is confidence over (1 + confidence): \(3/4 = 75\%\).</p>
+      <p><b>3.</b> At −2.75% health falls to 7.0% (from 7.9%) and technology rises to 46.0%; at −2.50% health rises to 9.1% and technology falls to 44.0%. Tracking error is only 0.15% and 0.22%. Each view differs from the prior by about 0.1 to 0.15 points, so it carries almost no new information, and a view exactly at −2.65% would leave the market weights unchanged at any confidence.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Black–Litterman">
+    <div class="q" data-answer="2">
+      <div class="q-text">With no views, the Black–Litterman portfolio is…</div>
+      <div class="q-opts"><button class="q-opt">Equal weight</button><button class="q-opt">The minimum-variance portfolio</button><button class="q-opt">The market portfolio</button><button class="q-opt">The historical tangency portfolio</button></div>
+      <div class="q-explain">The implied returns are built so that the market weights are optimal.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Technology has a high implied return mainly because…</div>
+      <div class="q-opts"><button class="q-opt">It is volatile and a large part of the market, so it covaries strongly with the market portfolio</button><button class="q-opt">Its past ten-year return was high</button><button class="q-opt">Analysts forecast it</button><button class="q-opt">τ is small</button></div>
+      <div class="q-explain">\(\pi = \delta\Sigma w\): an asset's implied return is its covariance with the market, scaled.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">With He–Litterman uncertainty, assets not mentioned in any view…</div>
+      <div class="q-opts"><button class="q-opt">Are dropped</button><button class="q-opt">Get equal weights</button><button class="q-opt">Are shorted</button><button class="q-opt">Keep their market weights, though their expected returns change</button></div>
+      <div class="q-explain">The tilts are confined to the view portfolios; correlations move the other expected returns but not their weights.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Raising the confidence in a view…</div>
+      <div class="q-opts"><button class="q-opt">Moves the portfolio towards the market</button><button class="q-opt">Moves the blended return towards the view and increases tracking error</button><button class="q-opt">Changes the implied returns</button><button class="q-opt">Has no effect on weights</button></div>
+      <div class="q-explain">In the example, tracking error rises from 2.28% at ×0.25 to 11.20% for a certain view.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="risk-budgets">
+  <div class="section-head">
+    <span class="section-num">PM3.4</span>
+    <div><h2>Risk Budgeting and Risk Parity</h2><p>Allocating risk instead of dollars.</p></div>
+  </div>
+
+  <p class="lead-p">A 60/40 portfolio sounds balanced. Measured by risk it is not: stocks are about two and a half times as volatile as bonds, so they supply over 90% of its risk. <b>Risk budgeting</b> starts from the other end: decide what share of the portfolio's risk each asset should carry, then find the weights that deliver it. When every asset gets an equal share, the result is called <b>equal risk contribution</b> or <b>risk parity</b>. It needs no expected returns at all, which makes it attractive after PM3.1, but it has its own assumptions, and when leverage is added to reach a return target, its own dangers.</p>
+
+  <div class="defn"><span class="defn-term">Risk contribution</span><p>The part of the portfolio's volatility attributable to one asset: its weight times its marginal contribution to volatility. The contributions add up exactly to the portfolio's volatility.</p></div>
+  <div class="defn"><span class="defn-term">Risk parity</span><p>Weights chosen so that every asset contributes the same share of risk. With leverage, the low-risk portfolio is scaled up to a target volatility.</p></div>
+
+  <div class="eq"><span class="eq-label">Risk contributions and the risk-budget problem</span>
+    $$\begin{aligned} \text{RC}_i &amp;= w_i\,\frac{(\Sigma w)_i}{\sigma_p} \\ \textstyle\sum_i \text{RC}_i &amp;= \sigma_p \\ \text{target: } \text{RC}_i/\sigma_p &amp;= b_i \\ \text{solve: } &amp;\min_{y &gt; 0}\ \tfrac12\,y^\top\Sigma y - \textstyle\sum_i b_i \ln y_i \\ w &amp;= y \,\big/ \textstyle\sum_j y_j \end{aligned}$$
+    <dl class="eq-legend"><dt>\(w_i\)</dt><dd>weight of asset \(i\)</dd><dt>\(\sigma_p\)</dt><dd>portfolio volatility</dd><dt>\(b_i\)</dt><dd>risk budget of asset \(i\), summing to 1</dd></dl>
+    <p class="eq-plain">At the minimum of the convex problem, \(y_i(\Sigma y)_i = b_i\), which is exactly the budget condition after rescaling. Newton's method solves it in a handful of steps. For two assets equal risk reduces to weights inversely proportional to volatility; with more assets it does so only if every correlation is the same.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">60/40 against equal risk, S&amp;P 500 and Treasuries 1928–2025 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Inputs.</b> Volatility 19.40% (stocks) and 7.90% (10-year Treasuries), correlation 0.02.</li>
+      <li><b>60/40.</b> \(\sigma_p^2 = 0.6^2(0.194)^2 + 0.4^2(0.079)^2 + 2(0.6)(0.4)(0.02)(0.194)(0.079) = 0.01469\), so \(\sigma_p = 12.12\%\). Stocks' contribution: \(0.6 \times (0.6 \times 0.194^2 + 0.4 \times 0.02 \times 0.194 \times 0.079)/0.1212 = 11.24\%\), or 92.7% of the risk.</li>
+      <li><b>Equal risk.</b> With two assets, \(w_s = 7.90/(19.40 + 7.90) = 28.9\%\) stocks, 71.1% Treasuries; volatility 8.01%.</li>
+      <li><b>The return problem.</b> 8.01% volatility is too low for most investors, so risk-parity portfolios borrow to reach a target, here 10%.</li>
+    </ol>
+    <div class="answer">The "balanced" 60/40 portfolio is mostly a bet on stocks. Equal risk balances it, but at a volatility so low that leverage is needed to earn a useful return. That leverage is what makes risk parity a different kind of portfolio, not just a different weighting.</div>
+  </div></div>
+
+  <p>On the ten industries the same logic applies, less dramatically because the industries are more alike. Market weights put 45.2% in technology, which carries 51.6% of the risk. Equal weights are not equal risk either: durables, the most volatile industry (40.9%), carry 18.7% of the risk with 10% of the money. Equal risk gives utilities the largest weight, 14.1%, and durables the smallest, 5.5%; its volatility, 14.45%, is almost the same as inverse volatility's 14.43%, but inverse volatility's risk shares range from 8.3% to 12.1% rather than all being 10%.</p>
+
+  <p>The leveraged version's history is mixed. From 1948 to 2025, holding stocks and Treasuries in equal-risk proportions estimated from the trailing 20 years, levered to 10% volatility at the T-bill rate (0.95 to 3.64 times), earned 7.12% a year with 13.62% volatility and a Sharpe ratio of 0.29, against 9.35%, 10.64% and 0.53 for 60/40. Risk parity gained 1.1% in 2008, when Treasuries rallied, and lost 41.1% in 2022, when it was levered 2.16 times on a 32/68 mix and both stocks and Treasuries fell by about 18%. Its realised volatility missed the 10% target because the correlation it assumed, and the rate it paid to borrow, changed. Two assets and annual rebalancing are a crude test; commercial risk-parity funds hold more asset classes, rebalance often and manage leverage dynamically. But the lesson stands: risk parity's balance depends on the diversifying asset continuing to diversify.</p>
+
+  <pre data-lang="python" data-title="riskparity.py: risk contributions, risk budgets and a levered risk-parity history">&quot;&quot;&quot;Risk contributions, risk budgeting and risk parity.
+The contribution of asset i to portfolio volatility is w_i (S w)_i / sigma_p; the contributions add up to sigma_p.
+Risk-budget weights are found by Newton&#x27;s method on the convex problem min 1/2 y&#x27;Sy - sum b_i log y_i, whose
+solution has y_i (S y)_i = b_i, then normalised to sum to one (Spinu, 2013).
+Run: python riskparity.py &lt;pm.json&gt; &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from frontier import solve, pvar
+from shrink import sample_cov
+
+def contributions(w, S):
+    &quot;&quot;&quot;Each asset&#x27;s contribution to volatility, and its share of the total.&quot;&quot;&quot;
+    Sw = [sum(S[i][j] * w[j] for j in range(len(w))) for i in range(len(w))]
+    vol = math.sqrt(sum(a * b for a, b in zip(w, Sw)))
+    rc = [wi * x / vol for wi, x in zip(w, Sw)]
+    return rc, [x / vol for x in rc]
+
+def budget_weights(S, b=None, tol=1e-12, max_iter=100):
+    &quot;&quot;&quot;Long-only weights whose risk contributions are proportional to b (equal if b is None).&quot;&quot;&quot;
+    n = len(S)
+    b = b or [1.0 / n] * n
+    y = [1 / math.sqrt(S[i][i]) for i in range(n)]
+    for _ in range(max_iter):
+        Sy = [sum(S[i][j] * y[j] for j in range(n)) for i in range(n)]
+        g = [Sy[i] - b[i] / y[i] for i in range(n)]
+        if max(abs(x) for x in g) &lt; tol:
+            break
+        H = [[S[i][j] + (b[i] / y[i] ** 2 if i == j else 0.0) for j in range(n)] for i in range(n)]
+        step = solve(H, g)
+        t = 1.0
+        while any(y[i] - t * step[i] &lt;= 0 for i in range(n)):   # stay positive
+            t /= 2
+        y = [y[i] - t * step[i] for i in range(n)]
+    else:
+        raise RuntimeError(&quot;risk budgeting did not converge&quot;)
+    s = sum(y)
+    return [x / s for x in y]
+
+def inverse_vol(S):
+    iv = [1 / math.sqrt(S[i][i]) for i in range(len(S))]
+    return [x / sum(iv) for x in iv]
+
+def show(label, w, S, names):
+    rc, share = contributions(w, S)
+    print(f&quot;  {label:18s} vol {math.sqrt(pvar(w, S)):6.2%}  &quot; + &quot;  &quot;.join(f&quot;{n} {wi:5.1%}/{sh:5.1%}&quot; for n, wi, sh in zip(names, w, share)))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+    # 1. Stocks and Treasuries, annual 1928-2025
+    R = D[&quot;ret&quot;]; ys = D[&quot;years&quot;]
+    S2 = sample_cov([R[&quot;stocks&quot;], R[&quot;treasuries&quot;]])
+    print(f&quot;1. S&amp;P 500 and 10y Treasuries, {ys[0]}-{ys[-1]}: vol {math.sqrt(S2[0][0]):.2%} and {math.sqrt(S2[1][1]):.2%}, &quot;
+          f&quot;correlation {S2[0][1] / math.sqrt(S2[0][0] * S2[1][1]):.2f}; weight / share of risk&quot;)
+    for lab, w in ((&quot;60/40&quot;, [0.6, 0.4]), (&quot;inverse volatility&quot;, inverse_vol(S2)), (&quot;equal risk&quot;, budget_weights(S2))):
+        show(lab, w, S2, [&quot;stocks&quot;, &quot;Tsy&quot;])
+    # 2. Industries: market weights against risk parity, 120 months to the end of the data
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    S = [[12 * x for x in r] for r in sample_cov([[D[&quot;ind&quot;][c][m] / 100 for m in ms[-120:]] for c in cols])]
+    tot = sum(E[&quot;mcap&quot;][c][-1] for c in cols)
+    wm = [E[&quot;mcap&quot;][c][-1] / tot for c in cols]
+    print(f&quot;2. ten industries, covariance from the 120 months to {ms[-1]}; weight / share of risk&quot;)
+    for lab, w in ((&quot;market weights&quot;, wm), (&quot;equal weight&quot;, [0.1] * 10), (&quot;inverse volatility&quot;, inverse_vol(S)), (&quot;equal risk&quot;, budget_weights(S))):
+        show(lab, w, S, cols)
+    # 3. A levered stock-bond risk parity portfolio, 1948-2025, estimated each year on the trailing 20 years
+    bills = R[&quot;bills&quot;]; out = {&quot;60/40&quot;: [], &quot;risk parity, 10% vol&quot;: []}; lev = []
+    for k in range(20, len(ys)):
+        Sk = sample_cov([R[&quot;stocks&quot;][k - 20:k], R[&quot;treasuries&quot;][k - 20:k]])
+        w = budget_weights(Sk)
+        L = 0.10 / math.sqrt(pvar(w, Sk))                       # leverage to a 10% volatility target, set in advance
+        lev.append(L)
+        out[&quot;risk parity, 10% vol&quot;].append(L * (w[0] * R[&quot;stocks&quot;][k] + w[1] * R[&quot;treasuries&quot;][k]) - (L - 1) * bills[k])
+        out[&quot;60/40&quot;].append(0.6 * R[&quot;stocks&quot;][k] + 0.4 * R[&quot;treasuries&quot;][k])
+    yy = ys[20:]
+    print(f&quot;3. {yy[0]}-{yy[-1]}, weights from the trailing 20 years, borrowing at the T-bill rate; leverage {min(lev):.2f} to {max(lev):.2f}x&quot;)
+    for lab, r in out.items():
+        g = 1.0; peak = 1.0; dd = 0.0
+        for x in r:
+            g *= 1 + x; peak = max(peak, g); dd = min(dd, g / peak - 1)
+        m = sum(r) / len(r); sd = math.sqrt(sum((x - m) ** 2 for x in r) / (len(r) - 1))
+        ex = [x - b for x, b in zip(r, bills[20:])]
+        sh = (sum(ex) / len(ex)) / math.sqrt(sum((x - sum(ex) / len(ex)) ** 2 for x in ex) / (len(ex) - 1))
+        print(f&quot;  {lab:22s} {g ** (1 / len(r)) - 1:6.2%} a year, vol {sd:6.2%}, Sharpe {sh:.2f}, max drawdown {dd:6.1%}, &quot;
+              f&quot;2008 {r[yy.index(2008)]:+.1%}, 2022 {r[yy.index(2022)]:+.1%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python riskparity.py pm.json pm34.json">1. S&amp;P 500 and 10y Treasuries, 1928-2025: vol 19.40% and 7.90%, correlation 0.02; weight / share of risk
+  60/40              vol 12.12%  stocks 60.0%/92.7%  Tsy 40.0%/ 7.3%
+  inverse volatility vol  8.01%  stocks 28.9%/50.0%  Tsy 71.1%/50.0%
+  equal risk         vol  8.01%  stocks 28.9%/50.0%  Tsy 71.1%/50.0%
+2. ten industries, covariance from the 120 months to 202610; weight / share of risk
+  market weights     vol 16.44%  NoDur  2.2%/ 1.2%  Durbl  2.4%/ 4.0%  Manuf  7.5%/ 7.2%  Enrgy  3.0%/ 2.7%  HiTec 45.2%/51.6%  Telcm  2.9%/ 2.1%  Shops  8.9%/ 8.3%  Hlth  7.9%/ 4.7%  Utils  2.2%/ 1.0%  Other 17.8%/17.1%
+  equal weight       vol 15.68%  NoDur 10.0%/ 6.8%  Durbl 10.0%/18.7%  Manuf 10.0%/10.4%  Enrgy 10.0%/12.9%  HiTec 10.0%/ 9.7%  Telcm 10.0%/ 8.7%  Shops 10.0%/ 9.4%  Hlth 10.0%/ 6.6%  Utils 10.0%/ 6.0%  Other 10.0%/10.7%
+  inverse volatility vol 14.43%  NoDur 13.5%/10.6%  Durbl  4.7%/ 8.4%  Manuf 10.0%/11.7%  Enrgy  6.2%/ 8.3%  HiTec  9.4%/ 9.8%  Telcm  9.8%/ 9.4%  Shops 10.8%/11.1%  Hlth 12.7%/ 9.8%  Utils 12.6%/ 8.9%  Other 10.3%/12.1%
+  equal risk         vol 14.45%  NoDur 12.8%/10.0%  Durbl  5.5%/10.0%  Manuf  8.7%/10.0%  Enrgy  7.3%/10.0%  HiTec  9.7%/10.0%  Telcm 10.5%/10.0%  Shops  9.8%/10.0%  Hlth 13.1%/10.0%  Utils 14.1%/10.0%  Other  8.6%/10.0%
+3. 1948-2025, weights from the trailing 20 years, borrowing at the T-bill rate; leverage 0.95 to 3.64x
+  60/40                   9.35% a year, vol 10.64%, Sharpe 0.53, max drawdown -20.8%, 2008 -13.9%, 2022 -18.0%
+  risk parity, 10% vol    7.12% a year, vol 13.62%, Sharpe 0.29, max drawdown -41.1%, 2008 +1.1%, 2022 -41.1%</pre>
+
+  <div class="demo"><div class="demo-head"><span>⚖️</span><h4>Risk Budgets</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-rb"></div></div>
+
+  <details class="deep"><summary>Diversification ratio and effective number of bets</summary><div class="deep-body">
+    <p>Two numbers summarise how diversified a portfolio is. The <b>diversification ratio</b> is the weighted average of the assets' volatilities divided by the portfolio's volatility: 1 means no diversification benefit at all. Market weights on the ten industries give 1.20; equal weight, inverse volatility and equal risk give 1.32 to 1.34. The <b>effective number of bets</b> used in the lab is one over the sum of squared risk shares: market weights 3.20, equal weight 8.89, equal risk exactly 10. A more careful version, due to Meucci, first rotates the assets into uncorrelated factors, since ten highly correlated industries are not ten independent bets whatever their risk shares.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM3.4</span>
+    <ol>
+      <li>Two uncorrelated assets have volatilities of 20% and 5%. Find the equal-risk weights and the portfolio volatility. What leverage reaches 10% volatility?</li>
+      <li>In a 50/50 portfolio of those two assets, what share of risk does each carry?</li>
+      <li>In the Risk Budgets lab, give technology a 30% risk budget. What weight does it get, and how does the volatility compare with equal risk?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(w_1 = 5/25 = 20\%\), \(w_2 = 80\%\). \(\sigma_p = \sqrt{0.2^2(0.2)^2 + 0.8^2(0.05)^2} = \sqrt{0.0016 + 0.0016} = 5.66\%\). Leverage \(10/5.66 = 1.77\) times.</p>
+      <p><b>2.</b> Variances contributed: \(0.25 \times 0.04 = 0.01\) and \(0.25 \times 0.0025 = 0.000625\), so 94.1% and 5.9%. (With no correlation, the risk shares equal the variance shares.)</p>
+      <p><b>3.</b> 26.0%, with volatility 14.67% against 14.45% for equal risk. A 50% budget would need 41.6% in technology, close to its market weight, with volatility 15.25%.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Risk budgeting">
+    <div class="q" data-answer="1">
+      <div class="q-text">In a 60/40 stock–Treasury portfolio, 1928–2025, stocks carried about…</div>
+      <div class="q-opts"><button class="q-opt">60% of the risk</button><button class="q-opt">93% of the risk</button><button class="q-opt">40% of the risk</button><button class="q-opt">50% of the risk</button></div>
+      <div class="q-explain">92.7%: stocks are far more volatile and correlation was near zero.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Inverse-volatility weights give equal risk contributions when…</div>
+      <div class="q-opts"><button class="q-opt">Always</button><button class="q-opt">Never</button><button class="q-opt">Volatilities are equal</button><button class="q-opt">There are two assets, or all correlations are equal</button></div>
+      <div class="q-explain">Otherwise correlations change each asset's contribution.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Risk parity lost heavily in 2022 mainly because…</div>
+      <div class="q-opts"><button class="q-opt">It was levered and stocks and bonds fell together</button><button class="q-opt">It held too many stocks</button><button class="q-opt">It used expected returns</button><button class="q-opt">Treasuries rallied</button></div>
+      <div class="q-explain">The diversifying asset stopped diversifying, and leverage magnified the loss.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Risk contributions computed as \(w_i(\Sigma w)_i/\sigma_p\)…</div>
+      <div class="q-opts"><button class="q-opt">Are always positive</button><button class="q-opt">Add up to the sum of the assets' volatilities</button><button class="q-opt">Add up exactly to the portfolio's volatility</button><button class="q-opt">Ignore correlations</button></div>
+      <div class="q-explain">This is Euler's theorem for a function that scales with the weights.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="sizing">
+  <div class="section-head">
+    <span class="section-num">PM3.5</span>
+    <div><h2>Sizing, Constraints and Costs</h2><p>How big each position should be, and what it costs to get there.</p></div>
+  </div>
+
+  <p class="lead-p">The last step from a view to a portfolio is sizing: how much of the portfolio, or how much risk, to commit to each position. Too small and a good idea makes no difference; too large and a bad run of luck does damage that compounding cannot repair. The Kelly criterion gives the size that maximises long-run growth, and its main lesson is about the cost of overestimating your edge. After sizing come the practical limits: position and liquidity constraints, turnover, and trading costs, which decide how much of a paper result survives.</p>
+
+  <div class="defn"><span class="defn-term">Kelly fraction</span><p>The fraction of wealth to hold in a risky bet that maximises the expected growth rate of wealth over many periods. For returns with mean excess \(\mu\) and volatility \(\sigma\) it is about \(\mu/\sigma^2\).</p></div>
+  <div class="defn"><span class="defn-term">Fractional Kelly</span><p>Holding a fixed share of the Kelly fraction, often a half. It gives up a little growth for a large cut in volatility and drawdowns, and protects against an overestimated edge.</p></div>
+
+  <div class="eq"><span class="eq-label">Growth rate and the Kelly fraction</span>
+    $$\begin{aligned} g(f) &amp;\approx r + f\mu - \tfrac12 f^2\sigma^2 \\ f^* &amp;= \mu/\sigma^2 \\ g(f^*) &amp;= r + \frac{\mu^2}{2\sigma^2} = r + \tfrac12\,\text{SR}^2 \\ g(k f^*) - r &amp;= (2k - k^2)\,\big(g(f^*) - r\big) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(f\)</dt><dd>fraction of wealth in the risky asset (above 1 means borrowing)</dd><dt>\(r\)</dt><dd>cash rate</dd><dt>\(\mu, \sigma\)</dt><dd>expected excess return and volatility, a year</dd><dt>\(\text{SR}\)</dt><dd>Sharpe ratio \(\mu/\sigma\)</dd><dt>\(k\)</dt><dd>share of the Kelly fraction held</dd></dl>
+    <p class="eq-plain">Growth rises with exposure at first, then falls, because volatility drags on compounding by half the variance. At twice the Kelly fraction the extra growth is gone entirely; beyond that, more risk means less wealth in the long run. Half Kelly keeps three quarters of the extra growth with half the volatility.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Kelly for U.S. stocks (building blocks from PM1, history 1928–2025)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Forward-looking inputs.</b> Premium 4.87%, volatility 19.4%, cash 4.31%. \(f^* = 0.0487/0.194^2 = 1.29\).</li>
+      <li><b>Growth.</b> \(g(1) = 4.31 + 4.87 - 0.5(0.194)^2 = 7.30\%\); \(g(1.29) = 7.46\%\); half Kelly (0.65) 6.67%; twice Kelly (2.59) 4.31%, no better than cash; three times Kelly −5.14%.</li>
+      <li><b>Half Kelly.</b> Extra growth \(6.67 - 4.31 = 2.36\) against \(7.46 - 4.31 = 3.15\): 75%, with volatility of 12.6% instead of 25.1%.</li>
+      <li><b>With hindsight.</b> 1928–2025 had an excess return of 8.44% and volatility of 19.70%, a Kelly fraction of 2.17. Rebalanced yearly, \(f = 2\) earned 11.46% a year and \(f = 2.17\) only 9.60%, with a worst year of −98.0% in 1931. Any fraction above 2.28 lost everything in 1931 alone.</li>
+    </ol>
+    <div class="answer">Even the Kelly fraction computed from the actual history would have come within 2% of ruin in a single year. The fraction computed from an overestimated premium would have been ruinous. Because growth falls off slowly below the Kelly fraction and steeply above it, the costs of error are asymmetric, and practitioners size at a half or less of their estimate.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="sizing.py: the Kelly criterion, forward-looking and with hindsight">&quot;&quot;&quot;Position sizing with the Kelly criterion. Holding a fraction f of wealth in a risky asset (borrowing or lending
+the rest at the cash rate) grows wealth at about g(f) = r + f*mu - f^2*sigma^2/2 a year, where mu is the expected
+excess return; growth is greatest at f* = mu / sigma^2. Then the same rule on the actual S&amp;P 500, 1928-2025.
+Run: python sizing.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+def growth(f, mu, sigma, r=0.0):
+    return r + f * mu - f * f * sigma * sigma / 2
+
+def realised(f, stock, bills):
+    &quot;&quot;&quot;Compound growth a year holding a fraction f of wealth in stocks, rebalanced yearly, the rest at the bill
+    rate (negative when borrowing). Returns None if wealth is wiped out.&quot;&quot;&quot;
+    w = 1.0
+    for s, b in zip(stock, bills):
+        w *= 1 + f * s + (1 - f) * b
+        if w &lt;= 0:
+            return None
+    return w ** (1 / len(stock)) - 1
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    mu, sigma, r = 0.0487, 0.194, 0.0431            # PM1: building-block premium, 1928-2025 volatility, cash yield
+    k = mu / sigma ** 2
+    print(f&quot;building blocks: premium {mu:.2%}, volatility {sigma:.1%}, cash {r:.2%}: Kelly fraction {k:.2f}&quot;)
+    for f in (0.25, 0.5, 1.0, k / 2, k, 2 * k, 3 * k):
+        print(f&quot;  f = {f:4.2f}: expected growth {growth(f, mu, sigma, r):6.2%} a year, volatility {f * sigma:6.1%}&quot;)
+    print(f&quot;  half Kelly keeps {growth(k / 2, mu, sigma) / growth(k, mu, sigma):.0%} of the extra growth with half the volatility&quot;)
+    R = D[&quot;ret&quot;]; ys = D[&quot;years&quot;]
+    st, bi = R[&quot;stocks&quot;], R[&quot;bills&quot;]
+    ex = [s - b for s, b in zip(st, bi)]
+    m = sum(ex) / len(ex); sd = math.sqrt(sum((x - m) ** 2 for x in ex) / (len(ex) - 1))
+    kh = m / sd ** 2
+    print(f&quot;history {ys[0]}-{ys[-1]}: excess return {m:.2%}, volatility {sd:.2%}, Kelly fraction with hindsight {kh:.2f}&quot;)
+    for f in (0.5, 1.0, 1.5, 2.0, kh, 3.0):
+        g = realised(f, st, bi)
+        worst = min(f * s + (1 - f) * b for s, b in zip(st, bi))
+        print(f&quot;  f = {f:4.2f}: {&#x27;wiped out&#x27; if g is None else f&#x27;{g:6.2%} a year&#x27;}; worst year {worst:7.1%} ({ys[[f * s + (1 - f) * b for s, b in zip(st, bi)].index(worst)]})&quot;)
+    print(f&quot;  a fraction above {1 / 0.4384 + 0:.2f} would have lost everything in 1931 alone, when stocks fell 43.84% (before the bill return)&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python sizing.py pm.json">building blocks: premium 4.87%, volatility 19.4%, cash 4.31%: Kelly fraction 1.29
+  f = 0.25: expected growth  5.41% a year, volatility   4.9%
+  f = 0.50: expected growth  6.27% a year, volatility   9.7%
+  f = 1.00: expected growth  7.30% a year, volatility  19.4%
+  f = 0.65: expected growth  6.67% a year, volatility  12.6%
+  f = 1.29: expected growth  7.46% a year, volatility  25.1%
+  f = 2.59: expected growth  4.31% a year, volatility  50.2%
+  f = 3.88: expected growth -5.14% a year, volatility  75.3%
+  half Kelly keeps 75% of the extra growth with half the volatility
+history 1928-2025: excess return 8.44%, volatility 19.70%, Kelly fraction with hindsight 2.17
+  f = 0.50:  7.18% a year; worst year  -20.8% (1931)
+  f = 1.00: 10.02% a year; worst year  -43.8% (1931)
+  f = 1.50: 11.72% a year; worst year  -66.9% (1931)
+  f = 2.00: 11.46% a year; worst year  -90.0% (1931)
+  f = 2.17:  9.60% a year; worst year  -98.0% (1931)
+  f = 3.00: wiped out; worst year -136.1% (1931)
+  a fraction above 2.28 would have lost everything in 1931 alone, when stocks fell 43.84% (before the bill return)</pre>
+
+  <p>For active positions the same logic gives a widely used rule: size each position in proportion to its expected alpha divided by its residual variance, \(w_i \propto \alpha_i/\omega_i^2\), then scale the whole book to a target tracking error. A position in a volatile stock needs a larger expected alpha to earn the same size. In practice four limits then apply.</p>
+  <ul>
+    <li><b>Position limits</b>: a maximum weight per name or per active bet (for example 5% or ±3% against the benchmark), so that one wrong idea cannot sink the portfolio.</li>
+    <li><b>Liquidity</b>: days to trade a position = position size ÷ (share of daily volume you are willing to be, often 10% to 20%, × average daily volume). A position that takes more than a few days to exit is a risk in itself.</li>
+    <li><b>Exposure limits</b>: on sectors, factors (PM2) and the market, so that the book is a set of stock bets rather than one hidden factor bet.</li>
+    <li><b>Turnover and costs</b>: every trade pays commission, half the bid-ask spread and market impact. Impact grows roughly with the square root of the trade's size relative to volume: \(\text{impact} \approx k\,\sigma_{\text{daily}}\sqrt{Q/V}\), with \(k\) near 1 in many studies.</li>
+  </ul>
+
+  <div class="worked"><div class="w-head">The cost of a trade and of a strategy (illustrative stock; real turnover)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>One trade.</b> Buying 5% of a stock's average daily volume, with daily volatility of 2%, a spread of 0.10% and \(k = 1\): half-spread 0.05% plus impact \(2\% \times \sqrt{0.05} = 0.45\%\), about 0.50% of the value traded.</li>
+      <li><b>Spread over days.</b> Trading the same amount at 1% of volume a day over five days costs about \(0.05 + 2 \times \sqrt{0.01} = 0.25\%\) per dollar, half as much, at the price of five days' exposure to the price moving away.</li>
+      <li><b>A strategy.</b> The tangency portfolio in PM3.1 traded 94% of its value a year; at 0.25% per dollar traded that is 0.24% a year, and at 0.50% it is 0.47%. Equal weight's 9% costs 0.02% to 0.05%.</li>
+    </ol>
+    <div class="answer">Costs scale with turnover times cost per trade, and cost per trade rises with size. A strategy whose edge is smaller than its turnover times realistic costs has no edge. Most of the defences, such as trading less often, trading only when weights drift outside a band (PM1), and spreading large trades over time, reduce turnover without changing the idea.</div>
+  </div></div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant. Three lessons came out of it: a real modelling error in the first draft of the backtest, a real question about the timing of the data, and a deliberately planted shortcut to show what the tests catch.</p>
+  <p><b>The real error: turnover between targets.</b> The first draft of the backtest held each year's target weights fixed for every month of the year and measured turnover as the change from last year's target to this year's. Both choices look reasonable and both are wrong. Fixed weights each month means the portfolio is silently rebalanced back to target every month, and that trading is never counted. And the turnover measured between targets ignores the drift in between. The draft reported equal weight's turnover as 0%, when keeping equal weights actually needs trading every year, and it reported 9% for market-cap weights, a portfolio that by its nature needs almost none. The fix holds the positions and lets them drift for the year, then measures turnover from the drifted weights to the new target:</p>
+  <pre data-lang="diff" data-title="The fix to the first draft of the backtest">--- estimation_draft1.py
++++ estimation.py
+@@ -2,14 +2,16 @@
+ 1. How precisely a century of data pins down each industry&#x27;s mean, against its volatility.
+ 2. Simulation: take the full-sample means and covariances as the truth, draw 60-month samples, optimise on each,
+    and see how far the weights and the in-sample Sharpe ratio stray from the truth.
+-3. Out of sample, 1937-2026: each January, estimate from the trailing window, set weights, hold them (rebalanced
+-   monthly) for the year. Strategies: market-cap weights, equal weights, minimum variance (sample or Ledoit-Wolf
++3. Out of sample, 1937-2026: each January, estimate from the trailing window, trade to the new weights, then hold
++   the positions for the year, letting the weights drift with returns. Turnover is the value traded at each
++   rebalance (buys plus sells) as a share of the portfolio. Strategies: market-cap weights, equal weights, minimum variance (sample or Ledoit-Wolf
+    covariance), and the tangency portfolio (sample, or James-Stein means with Ledoit-Wolf covariance).
+ Run: python estimation.py &lt;pm.json&gt; &lt;pm34.json&gt;&quot;&quot;&quot;
+ import json, math, random, sys
+ from frontier import min_var, tangency, pvar, pmean
+ from shrink import sample_cov, james_stein, ledoit_wolf, cholesky
+ 
++COST = 0.0025          # cost per dollar traded (buys plus sells)
+ STRATS = [&quot;market cap&quot;, &quot;equal weight&quot;, &quot;min variance&quot;, &quot;min variance, shrunk&quot;, &quot;tangency&quot;, &quot;tangency, shrunk&quot;]
+ 
+ def weights(strategy, window, rf, capw):
+@@ -55,11 +57,15 @@
+         for s in strategies:
+             w = weights(s, window, rfm, capw)
+             o = out[s]
+-            o[&quot;turnover&quot;].append(sum(abs(a - b) for a, b in zip(w, o[&quot;w&quot;][-1])) if o[&quot;w&quot;] else 0.0)
++            o[&quot;turnover&quot;].append(sum(abs(a - b) for a, b in zip(w, o[&quot;drift&quot;])) if o.get(&quot;drift&quot;) else 0.0)
+             o[&quot;w&quot;].append(w)
++            h = list(w)                                         # holdings per $1 at the start of the year
+             for k in range(i, end):
+-                o[&quot;ret&quot;].append(sum(wj * R[c][k] for wj, c in zip(w, cols)))
++                v0 = sum(h)
++                h = [x * (1 + R[c][k]) for x, c in zip(h, cols)]
++                o[&quot;ret&quot;].append(sum(h) / v0 - 1)
+                 o[&quot;months&quot;].append(ms[k])
++            o[&quot;drift&quot;] = [x / sum(h) for x in h]
+         i = end
+     return out
+ 
+@@ -112,13 +118,13 @@
+     for est in (60, 120):
+         out = backtest(D, E, est)
+         o0 = out[STRATS[0]]
+-        print(f&quot;3. out of sample {o0[&#x27;months&#x27;][0]}-{o0[&#x27;months&#x27;][-1]}, estimated on the trailing {est} months, rebalanced each January:&quot;)
+-        print(f&quot;   {&#x27;&#x27;:22s} {&#x27;a year&#x27;:&gt;7s} {&#x27;vol&#x27;:&gt;6s} {&#x27;Sharpe&#x27;:&gt;6s} {&#x27;max DD&#x27;:&gt;7s} {&#x27;turnover&#x27;:&gt;8s} {&#x27;Sharpe, 0.5% costs&#x27;:&gt;18s}&quot;)
++        print(f&quot;3. out of sample {o0[&#x27;months&#x27;][0]}-{o0[&#x27;months&#x27;][-1]}, estimated on the trailing {est} months, rebalanced each January; costs {COST:.2%} of each dollar traded:&quot;)
++        print(f&quot;   {&#x27;&#x27;:22s} {&#x27;a year&#x27;:&gt;7s} {&#x27;vol&#x27;:&gt;6s} {&#x27;Sharpe&#x27;:&gt;6s} {&#x27;max DD&#x27;:&gt;7s} {&#x27;turnover&#x27;:&gt;8s} {&#x27;Sharpe after costs&#x27;:&gt;18s}&quot;)
+         for s in STRATS:
+             o = out[s]; sm = summary(o[&quot;ret&quot;], rfm, o[&quot;months&quot;])
+             to = sum(o[&quot;turnover&quot;][1:]) / (len(o[&quot;turnover&quot;]) - 1)
+             net = list(o[&quot;ret&quot;])
+             for k, tv in enumerate(o[&quot;turnover&quot;]):
+-                net[12 * k] -= 0.005 * tv                       # cost charged in the first month of each year
++                net[12 * k] -= COST * tv                        # charged in the first month of each year
+             sn = summary(net, rfm, o[&quot;months&quot;])
+             print(f&quot;   {s:22s} {sm[&#x27;geo&#x27;]:7.2%} {sm[&#x27;vol&#x27;]:6.2%} {sm[&#x27;sharpe&#x27;]:6.2f} {sm[&#x27;maxdd&#x27;]:7.1%} {to:8.0%} {sn[&#x27;sharpe&#x27;]:18.2f}&quot;)</pre>
+  <p>With the fix, equal weight trades 9% a year and market cap 3% (from industries' changing share of the market), and returns change slightly because drift replaces monthly rebalancing. The test that caught it uses a two-asset market where one asset doubles in the first year: equal weights drift to 2/3 and 1/3, and rebalancing back to 1/2 trades exactly 1/3 of the portfolio. The draft reports zero:</p>
+  <pre data-lang="text" data-title="Output: python test_pm3.py pm.json pm34.json estimation_draft1">modules riskparity, estimation_draft1: data checks plus 200 random cases
+  PASS  industry market values positive, on the same months as returns
+  PASS  market-weighted industries match the market factor (median error below 0.05pp), same-row sizes
+  PASS  risk contributions add up to portfolio volatility
+  PASS  risk-budget weights: each asset&#x27;s share of risk equals its budget (3 to 8 assets)
+  PASS  two assets: equal risk = inverse volatility
+  PASS  no views: implied returns give back the market weights
+  PASS  near-certain view: the posterior meets it
+  PASS  near-worthless view: the posterior is the prior
+  PASS  assets outside every view keep their market weights
+  PASS  Ledoit-Wolf: intensity in [0, 1], result symmetric and positive definite
+  PASS  James-Stein: weight in [0, 1], grand mean kept, order of means kept
+  PASS  Ledoit-Wolf closer to a constant-correlation truth than the sample covariance
+  FAIL  turnover is the value traded to undo drift (equal weights: 1/3 after one asset doubles)  (1 failures)
+  PASS  Kelly fraction maximises expected growth
+  PASS  fraction 1 earns the stock market&#x27;s compound return</pre>
+  <p><b>The real question: when is a firm's size measured?</b> The market-cap strategy needs each industry's market value at the start of each year. French's industry file gives the number of firms and their average size each month, and the product is the industry's market value. But is the size in the January row measured at the end of January or the end of December? Using end-of-January values to set January weights would be a small look-ahead. The data reader tested both readings by rebuilding the market from cap-weighted industries: with the sizes in the same row, the rebuilt market misses the published market return by a median of 0.019 percentage points a month (0.102 at the 90th percentile); with the previous row's sizes, by 0.032 (0.139). So the size in row \(t\) behaves like the value at the end of month \(t-1\), known before the month starts, and the backtest uses the same row's sizes for the weights of that month. The check is part of the test suite, so a later file with a different convention would fail it.</p>
+  <pre data-lang="python" data-title="pm34_data.py: market values and daily returns from the French files, with checks">&quot;&quot;&quot;Extra data for Portfolio Management chapters 3 and 4, from Kenneth French&#x27;s Data Library:
+industry market values (number of firms x average firm size, monthly), and daily returns of the market factor and
+the ten industry portfolios. Daily data are checked against the monthly files: compounding each month&#x27;s daily
+returns should give that month&#x27;s published return.
+Run: python pm34_data.py &lt;folder with the monthly zips&gt; &lt;folder with the daily zips&gt; &lt;pm.json&gt; [output json]&quot;&quot;&quot;
+import datetime, json, os, re, sys, zipfile
+
+def block(path, title, keylen):
+    &quot;&quot;&quot;The rows under the line `title` in the (only) CSV inside a French zip file, keyed by a date of `keylen`
+    digits. Reading stops at the first blank line, so other blocks (annual rows, equal-weighted returns) are
+    never mixed in. Missing values (-99.99, -999) become None.&quot;&quot;&quot;
+    z = zipfile.ZipFile(path)
+    lines = z.read(z.namelist()[0]).decode(&quot;latin-1&quot;).splitlines()
+    start = next(i for i, l in enumerate(lines) if l.strip() == title) if title else 0
+    head = next(i for i in range(start, len(lines)) if lines[i].startswith(&quot;,&quot;))
+    cols = [c.strip() for c in lines[head].split(&quot;,&quot;)[1:]]
+    out = {}
+    for l in lines[head + 1:]:
+        if not l.strip():
+            break
+        parts = [p.strip() for p in l.split(&quot;,&quot;)]
+        assert re.fullmatch(r&quot;\d{%d}&quot; % keylen, parts[0]), (path, l)
+        out[parts[0]] = {c: (None if float(v) in (-99.99, -999.0) else float(v)) for c, v in zip(cols, parts[1:])}
+    return cols, out
+
+def compound(rs):
+    g = 1.0
+    for r in rs:
+        g *= 1 + r / 100
+    return 100 * (g - 1)
+
+if __name__ == &quot;__main__&quot;:
+    mdir, ddir, pmjson = sys.argv[1:4]
+    out_path = sys.argv[4] if len(sys.argv) &gt; 4 else &quot;pm34.json&quot;
+    PM = json.load(open(pmjson))
+    ind_zip = os.path.join(mdir, &quot;10_Industry_Portfolios_CSV.zip&quot;)
+    cols, nfirms = block(ind_zip, &quot;Number of Firms in Portfolios&quot;, 6)
+    _, size = block(ind_zip, &quot;Average Firm Size&quot;, 6)
+    months = sorted(nfirms)
+    mcap = {m: {c: nfirms[m][c] * size[m][c] for c in cols} for m in months}     # $ millions
+    last = months[-1]
+    tot = sum(mcap[last].values())
+    print(f&quot;industry market values: {len(months)} months {months[0]}-{last}; total {last}: ${tot / 1e6:,.1f} trillion&quot;)
+    print(&quot;  weights &quot; + last + &quot;: &quot; + &quot;, &quot;.join(f&quot;{c} {mcap[last][c] / tot:.1%}&quot; for c in cols))
+
+    dcols, dfac = block(os.path.join(ddir, &quot;F-F_Research_Data_Factors_daily_CSV.zip&quot;), None, 8)
+    _, dind = block(os.path.join(ddir, &quot;10_Industry_Portfolios_daily_CSV.zip&quot;), &quot;Average Value Weighted Returns -- Daily&quot;, 8)
+    days = sorted(dfac)
+    assert days == sorted(dind), &quot;daily factor and industry files cover different days&quot;
+    dates = [datetime.date(int(d[:4]), int(d[4:6]), int(d[6:])) for d in days]       # raises on an impossible date
+    assert all(a &lt; b for a, b in zip(dates, dates[1:]))
+    sat = [d for d, x in zip(days, dates) if x.weekday() == 5]
+    sun = [d for d, x in zip(days, dates) if x.weekday() == 6]
+    miss = sum(v is None for d in days for v in list(dfac[d].values()) + list(dind[d].values()))
+    print(f&quot;daily: {len(days)} days {days[0]}-{days[-1]}; Saturdays {len(sat)} (last {sat[-1] if sat else &#x27;-&#x27;}), Sundays {len(sun)}; missing values {miss}&quot;)
+
+    # Round trip: compound the daily returns of each month and compare with the monthly file
+    mind = {m: dict(zip(PM[&quot;ind_cols&quot;], [PM[&quot;ind&quot;][c][m] for c in PM[&quot;ind_cols&quot;]])) for m in PM[&quot;months&quot;]}
+    mmkt = {m: a + b for m, a, b in zip(PM[&quot;months&quot;], PM[&quot;ff3&quot;][&quot;Mkt-RF&quot;], PM[&quot;ff3&quot;][&quot;RF&quot;])}
+    bymonth = {}
+    for d in days:
+        bymonth.setdefault(d[:6], []).append(d)
+    worst_i, worst_m, big = (0, None, None), (0, None), []
+    for m, ds in bymonth.items():
+        if m not in mind:
+            continue
+        for c in cols:
+            diff = compound([dind[d][c] for d in ds]) - mind[m][c]
+            if abs(diff) &gt; abs(worst_i[0]):
+                worst_i = (diff, m, c)
+            if abs(diff) &gt; 0.1:
+                big.append((m, c, round(diff, 2)))
+        diff = compound([dfac[d][&quot;Mkt-RF&quot;] + dfac[d][&quot;RF&quot;] for d in ds]) - mmkt[m]
+        if abs(diff) &gt; abs(worst_m[0]):
+            worst_m = (diff, m)
+    print(f&quot;  daily compounded vs monthly, industries: worst {worst_i[0]:+.2f}pp ({worst_i[2]} {worst_i[1]}); months off by more than 0.1pp: {len(big)}&quot;)
+    print(f&quot;  daily compounded vs monthly, market: worst {worst_m[0]:+.2f}pp ({worst_m[1]})&quot;)
+    if big:
+        print(&quot;  first few: &quot; + &quot;; &quot;.join(f&quot;{m} {c} {d:+.2f}&quot; for m, c, d in big[:6]))
+
+    D = dict(mcap_months=months, mcap={c: [mcap[m][c] for m in months] for c in cols},
+             days=days, mkt=[round(dfac[d][&quot;Mkt-RF&quot;] + dfac[d][&quot;RF&quot;], 2) for d in days], rf_d=[dfac[d][&quot;RF&quot;] for d in days],
+             dind={c: [dind[d][c] for d in days] for c in cols})
+    json.dump(D, open(out_path, &quot;w&quot;))
+    print(&quot;written&quot;, out_path)</pre>
+  <pre data-lang="text" data-title="Output: python pm34_data.py (the daily checks are used in PM4)">industry market values: 1204 months 192607-202610; total 202610: $75.0 trillion
+  weights 202610: NoDur 2.2%, Durbl 2.4%, Manuf 7.5%, Enrgy 3.0%, HiTec 45.2%, Telcm 2.9%, Shops 8.9%, Hlth 7.9%, Utils 2.2%, Other 17.8%
+daily: 26360 days 19260701-20261030; Saturdays 1158 (last 19520524), Sundays 0; missing values 0
+  daily compounded vs monthly, industries: worst +3.15pp (Telcm 197312); months off by more than 0.1pp: 108
+  daily compounded vs monthly, market: worst -0.40pp (193109)
+  first few: 192710 Enrgy +0.13; 192803 Hlth +1.26; 192910 Utils -1.13; 193006 Hlth -1.28; 193109 Utils -3.02; 193204 Other -0.46
+written ../run/pm34.json</pre>
+  <p><b>The planted error: inverse volatility called equal risk.</b> To show what the property tests detect, we wrote a deliberately broken version of the risk-budgeting function, <code>riskparity_v1.py</code>. It was not a mistake in a real first draft. It returns weights proportional to budget divided by volatility, a common shortcut that is exact for two assets:</p>
+  <pre data-lang="python" data-title="riskparity_v1.py: the deliberately broken shortcut, kept to show what the tests catch">&quot;&quot;&quot;A shortcut version of riskparity.py, kept to show what the tests catch: &quot;equal risk&quot; weights computed as inverse
+volatilities. With two assets the two are the same; with three or more they differ unless all correlations are equal.&quot;&quot;&quot;
+import math
+from riskparity import contributions, inverse_vol
+
+def budget_weights(S, b=None, tol=1e-12, max_iter=100):
+    n = len(S)
+    b = b or [1.0 / n] * n
+    w = [bi / math.sqrt(S[i][i]) for i, bi in enumerate(b)]   # weight proportional to budget / volatility
+    return [x / sum(w) for x in w]</pre>
+  <p>On the stock–Treasury example in PM3.4 it gives exactly the right answer, 28.9/71.1, and a test with two assets passes. On the ten industries its risk shares range from 8.3% to 12.1% instead of 10%. The test that caught it checks the defining property, that each asset's share of risk equals its budget, on 200 random covariance matrices of three to eight assets:</p>
+  <pre data-lang="python" data-title="test_pm3.py: data checks and properties of the construction code">&quot;&quot;&quot;Checks on the industry market values and properties of the construction code on random cases.
+Run: python test_pm3.py &lt;pm.json&gt; &lt;pm34.json&gt; [replacement module, e.g. riskparity_v1 or estimation_draft1]&quot;&quot;&quot;
+import importlib, json, math, random, sys
+import bl, sizing
+from shrink import sample_cov, ledoit_wolf, james_stein, cholesky
+from frontier import pvar
+alt = sys.argv[3] if len(sys.argv) &gt; 3 else &quot;&quot;
+RP = importlib.import_module(alt if alt.startswith(&quot;riskparity&quot;) else &quot;riskparity&quot;)
+ES = importlib.import_module(alt if alt.startswith(&quot;estimation&quot;) else &quot;estimation&quot;)
+D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data: market values positive and on the same months as the returns; weighting the industries by the sizes in
+#    the same row reproduces the market (the sizes are measured at the end of the previous month)
+cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+check(&quot;industry market values positive, on the same months as returns&quot;, E[&quot;mcap_months&quot;] == ms and all(v &gt; 0 for c in cols for v in E[&quot;mcap&quot;][c]))
+mkt = [a + b for a, b in zip(D[&quot;ff3&quot;][&quot;Mkt-RF&quot;], D[&quot;ff3&quot;][&quot;RF&quot;])]
+def err(lag):
+    e = []
+    for i in range(1, len(ms)):
+        tot = sum(E[&quot;mcap&quot;][c][i - lag] for c in cols)
+        e.append(abs(sum(E[&quot;mcap&quot;][c][i - lag] / tot * D[&quot;ind&quot;][c][ms[i]] for c in cols) - mkt[i]))
+    return sorted(e)[len(e) // 2]
+check(&quot;market-weighted industries match the market factor (median error below 0.05pp), same-row sizes&quot;, err(0) &lt; 0.05 and err(0) &lt; err(1))
+
+rng = random.Random(59)
+def rand_cov(n):
+    A = [[rng.gauss(0, 1) for _ in range(n + 3)] for _ in range(n)]
+    return [[sum(a * b for a, b in zip(A[i], A[j])) / (n + 3) * 0.04 for j in range(n)] for i in range(n)]
+
+for _ in range(200):
+    n = rng.randint(3, 8)
+    S = rand_cov(n)
+    # 2. Risk contributions add up to volatility; risk budgets are met
+    w = [rng.random() for _ in range(n)]; w = [x / sum(w) for x in w]
+    rc, share = RP.contributions(w, S)
+    check(&quot;risk contributions add up to portfolio volatility&quot;, abs(sum(rc) - math.sqrt(pvar(w, S))) &lt; 1e-12)
+    b = [rng.uniform(0.2, 1) for _ in range(n)]; b = [x / sum(b) for x in b]
+    wb = RP.budget_weights(S, b)
+    check(&quot;risk-budget weights: each asset&#x27;s share of risk equals its budget (3 to 8 assets)&quot;,
+          all(abs(s - x) &lt; 1e-8 for s, x in zip(RP.contributions(wb, S)[1], b)) and min(wb) &gt; 0)
+    S2 = rand_cov(2)
+    w2 = RP.budget_weights(S2)
+    check(&quot;two assets: equal risk = inverse volatility&quot;, all(abs(a - c) &lt; 1e-9 for a, c in zip(w2, RP.inverse_vol(S2))))
+    # 3. Black-Litterman
+    w = [rng.random() for _ in range(n)]; w = [x / sum(w) for x in w]
+    pi, delta = bl.implied(S, w)
+    check(&quot;no views: implied returns give back the market weights&quot;, all(abs(a - c) &lt; 1e-9 for a, c in zip(bl.weights(S, pi, delta), w)))
+    i, j = rng.sample(range(n), 2)
+    P = [[0.0] * n]; P[0][i], P[0][j] = 1.0, -1.0
+    Q = [rng.uniform(-0.05, 0.05)]
+    mu = bl.posterior(S, pi, P, Q, bl.he_litterman_omega(S, P, confidence=1e9))
+    check(&quot;near-certain view: the posterior meets it&quot;, abs(mu[i] - mu[j] - Q[0]) &lt; 1e-6)
+    mu = bl.posterior(S, pi, P, Q, bl.he_litterman_omega(S, P, confidence=1e-9))
+    check(&quot;near-worthless view: the posterior is the prior&quot;, all(abs(a - c) &lt; 1e-6 for a, c in zip(mu, pi)))
+    mu = bl.posterior(S, pi, P, Q, bl.he_litterman_omega(S, P))
+    wb = bl.weights(S, mu, delta)
+    check(&quot;assets outside every view keep their market weights&quot;, all(abs(wb[k] - w[k]) &lt; 1e-9 for k in range(n) if k not in (i, j)))
+    # 4. Shrinkage
+    T = rng.randint(40, 120)
+    L = cholesky(S)
+    X = [[0.0] * T for _ in range(n)]
+    for t in range(T):
+        z = [rng.gauss(0, 1) for _ in range(n)]
+        for a in range(n):
+            X[a][t] = 0.01 + sum(L[a][k] * z[k] for k in range(a + 1))
+    Sh, dlt, _ = ledoit_wolf(X)
+    check(&quot;Ledoit-Wolf: intensity in [0, 1], result symmetric and positive definite&quot;,
+          0 &lt;= dlt &lt;= 1 and all(abs(Sh[a][c] - Sh[c][a]) &lt; 1e-15 for a in range(n) for c in range(n)) and cholesky(Sh) is not None)
+    m2, c = james_stein(X)
+    m = [sum(x) / T for x in X]
+    check(&quot;James-Stein: weight in [0, 1], grand mean kept, order of means kept&quot;,
+          0 &lt;= c &lt;= 1 and abs(sum(m2) - sum(m)) &lt; 1e-12 and sorted(range(n), key=lambda k: m[k]) == sorted(range(n), key=lambda k: m2[k]) or c == 1)
+
+# 5. Ledoit-Wolf beats the sample covariance when the truth has constant correlation (200 samples of 36 months)
+n, sd, rho = 8, [0.04 + 0.01 * k for k in range(8)], 0.5
+St = [[sd[a] * sd[c] * (1 if a == c else rho) for c in range(n)] for a in range(n)]
+L = cholesky(St); e_s = e_lw = 0.0
+for _ in range(200):
+    X = [[0.0] * 36 for _ in range(n)]
+    for t in range(36):
+        z = [rng.gauss(0, 1) for _ in range(n)]
+        for a in range(n):
+            X[a][t] = sum(L[a][k] * z[k] for k in range(a + 1))
+    Ss = [[x * 35 / 36 for x in r] for r in sample_cov(X)]
+    Sh = ledoit_wolf(X)[0]
+    e_s += sum((Ss[a][c] - St[a][c]) ** 2 for a in range(n) for c in range(n))
+    e_lw += sum((Sh[a][c] - St[a][c]) ** 2 for a in range(n) for c in range(n))
+check(&quot;Ledoit-Wolf closer to a constant-correlation truth than the sample covariance&quot;, e_lw &lt; e_s)
+
+# 6. Turnover is the value actually traded: one asset doubles in year one, so equal weights drift to 2/3 and 1/3
+#    and rebalancing back to 1/2 trades 1/3 of the portfolio
+months = [f&quot;{y}{m:02d}&quot; for y in range(1998, 2001) for m in range(1, 13)]
+FD = {&quot;ind_cols&quot;: [&quot;A&quot;, &quot;B&quot;], &quot;months&quot;: months, &quot;ff3&quot;: {&quot;RF&quot;: [0.0] * 36},
+      &quot;ind&quot;: {&quot;A&quot;: {m: (100.0 if m == &quot;199901&quot; else 0.0) for m in months}, &quot;B&quot;: {m: 0.0 for m in months}}}
+FE = {&quot;mcap&quot;: {&quot;A&quot;: [1.0] * 36, &quot;B&quot;: [1.0] * 36}}
+o = ES.backtest(FD, FE, 12, 1999, &quot;200012&quot;, [&quot;equal weight&quot;])[&quot;equal weight&quot;]
+check(&quot;turnover is the value traded to undo drift (equal weights: 1/3 after one asset doubles)&quot;, abs(o[&quot;turnover&quot;][1] - 1 / 3) &lt; 1e-12)
+
+# 7. Kelly: growth is highest at mu / sigma^2; fraction 1 earns the stock market&#x27;s own compound return
+mu, sg = 0.05, 0.2
+k = mu / sg ** 2
+check(&quot;Kelly fraction maximises expected growth&quot;, all(sizing.growth(k, mu, sg) &gt; sizing.growth(k + d, mu, sg) for d in (-0.1, -0.01, 0.01, 0.1)))
+g = 1.0
+for s in D[&quot;ret&quot;][&quot;stocks&quot;]:
+    g *= 1 + s
+check(&quot;fraction 1 earns the stock market&#x27;s compound return&quot;, abs(sizing.realised(1.0, D[&quot;ret&quot;][&quot;stocks&quot;], D[&quot;ret&quot;][&quot;bills&quot;]) - (g ** (1 / len(D[&quot;ret&quot;][&quot;stocks&quot;])) - 1)) &lt; 1e-12)
+
+print(f&quot;modules {RP.__name__}, {ES.__name__}: data checks plus 200 random cases&quot;)
+for k, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {k}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_pm3.py pm.json pm34.json">modules riskparity, estimation: data checks plus 200 random cases
+  PASS  industry market values positive, on the same months as returns
+  PASS  market-weighted industries match the market factor (median error below 0.05pp), same-row sizes
+  PASS  risk contributions add up to portfolio volatility
+  PASS  risk-budget weights: each asset&#x27;s share of risk equals its budget (3 to 8 assets)
+  PASS  two assets: equal risk = inverse volatility
+  PASS  no views: implied returns give back the market weights
+  PASS  near-certain view: the posterior meets it
+  PASS  near-worthless view: the posterior is the prior
+  PASS  assets outside every view keep their market weights
+  PASS  Ledoit-Wolf: intensity in [0, 1], result symmetric and positive definite
+  PASS  James-Stein: weight in [0, 1], grand mean kept, order of means kept
+  PASS  Ledoit-Wolf closer to a constant-correlation truth than the sample covariance
+  PASS  turnover is the value traded to undo drift (equal weights: 1/3 after one asset doubles)
+  PASS  Kelly fraction maximises expected growth
+  PASS  fraction 1 earns the stock market&#x27;s compound return</pre>
+  <pre data-lang="text" data-title="Output: python test_pm3.py pm.json pm34.json riskparity_v1">modules riskparity_v1, estimation: data checks plus 200 random cases
+  PASS  industry market values positive, on the same months as returns
+  PASS  market-weighted industries match the market factor (median error below 0.05pp), same-row sizes
+  PASS  risk contributions add up to portfolio volatility
+  FAIL  risk-budget weights: each asset&#x27;s share of risk equals its budget (3 to 8 assets)  (200 failures)
+  PASS  two assets: equal risk = inverse volatility
+  PASS  no views: implied returns give back the market weights
+  PASS  near-certain view: the posterior meets it
+  PASS  near-worthless view: the posterior is the prior
+  PASS  assets outside every view keep their market weights
+  PASS  Ledoit-Wolf: intensity in [0, 1], result symmetric and positive definite
+  PASS  James-Stein: weight in [0, 1], grand mean kept, order of means kept
+  PASS  Ledoit-Wolf closer to a constant-correlation truth than the sample covariance
+  PASS  turnover is the value traded to undo drift (equal weights: 1/3 after one asset doubles)
+  PASS  Kelly fraction maximises expected growth
+  PASS  fraction 1 earns the stock market&#x27;s compound return</pre>
+  <p>It failed on every random case, while the two-asset check kept passing. A test built from the example the code was written for will usually pass; a test of the defining property, on cases nobody chose, finds the shortcut. Common errors to look for in construction code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Fixed weights in a monthly loop</td><td>Hidden monthly rebalancing, uncounted</td></tr>
+      <tr><td>Turnover between targets</td><td>Ignores drift; wrong costs</td></tr>
+      <tr><td>Weights set with data from the same period</td><td>Look-ahead; results too good</td></tr>
+      <tr><td>Market values from the wrong date</td><td>Small, silent look-ahead</td></tr>
+      <tr><td>Inverse volatility used as equal risk</td><td>Right for two assets only</td></tr>
+      <tr><td>Annual and monthly covariances mixed</td><td>Implied returns off by 12 times</td></tr>
+      <tr><td>Costs charged on weights, not trades</td><td>Costs far too high or too low</td></tr>
+      <tr><td>Optimiser failure returns nothing</td><td>Crashes or silent cash holdings</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, construction code:</p>
+  <pre data-lang="text" data-title="A prompt for testing portfolio construction code">Below is Python code that backtests portfolio construction methods on
+monthly returns: each January it estimates weights from a trailing window,
+trades to them, holds for the year, and reports returns, turnover and
+returns after trading costs. It also computes risk-parity weights and
+Black-Litterman expected returns.
+
+Do not rewrite it. Instead:
+
+1. List every assumption it makes about timing: which data are known at
+   each decision date, when weights are set, whether holdings drift or
+   are silently rebalanced every month, and when costs are charged.
+2. Explain how turnover is measured. Is it the value actually traded,
+   from the drifted holdings to the new targets, or the change between
+   successive targets? Show a two-asset example where the two differ.
+3. Write a test with a hand-made two-asset market where one asset doubles
+   in the first year and nothing else moves, and check the turnover the
+   code reports against the value you can work out on paper.
+4. Write tests, on at least 200 random covariance matrices of three to
+   ten assets, for properties that do not depend on the code&#x27;s own
+   formulas: risk contributions add up to portfolio volatility; risk-
+   budget weights give each asset exactly its budget; with no views,
+   Black-Litterman returns the market weights. A crash counts as a
+   failure; print each failure with its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise PM3.5</span>
+    <ol>
+      <li>An asset has an expected excess return of 6% and volatility of 30%. Find the Kelly fraction, the extra growth at full and half Kelly, and the fraction at which extra growth falls to zero.</li>
+      <li>A manager expects 2% alpha from stock A (residual volatility 20%) and 2% from stock B (residual volatility 40%). In what ratio should the active weights be?</li>
+      <li>A portfolio of $200 million turns over 80% a year; the average trade costs 0.30%. What is the annual cost drag in dollars and in percent?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(f^* = 0.06/0.09 = 0.67\). Extra growth \(0.06^2/(2 \times 0.09) = 2.0\%\) at full Kelly; half Kelly 75% of that, 1.5%; zero at \(2f^* = 1.33\).</p>
+      <p><b>2.</b> \(\alpha/\omega^2\): \(0.02/0.04 = 0.5\) and \(0.02/0.16 = 0.125\), so A's active weight is four times B's.</p>
+      <p><b>3.</b> Traded value $160 million × 0.30% = $480,000, or 0.24% of the portfolio a year.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Sizing and costs">
+    <div class="q" data-answer="2">
+      <div class="q-text">At twice the Kelly fraction, the expected growth rate is…</div>
+      <div class="q-opts"><button class="q-opt">Twice the Kelly growth</button><button class="q-opt">The same as at the Kelly fraction</button><button class="q-opt">Equal to the cash rate</button><button class="q-opt">Negative</button></div>
+      <div class="q-explain">\(2k - k^2 = 0\) at \(k = 2\): all the extra growth is lost.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Practitioners prefer half Kelly mainly because…</div>
+      <div class="q-opts"><button class="q-opt">The edge is uncertain and overbetting costs far more than underbetting</button><button class="q-opt">It maximises growth</button><button class="q-opt">It needs no estimate of the edge</button><button class="q-opt">Regulators require it</button></div>
+      <div class="q-explain">Growth falls off steeply above the true Kelly fraction and gently below it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Market impact typically grows with trade size…</div>
+      <div class="q-opts"><button class="q-opt">Not at all</button><button class="q-opt">Linearly</button><button class="q-opt">With its square</button><button class="q-opt">Roughly with its square root</button></div>
+      <div class="q-explain">The empirical square-root law: impact ≈ \(k\sigma\sqrt{Q/V}\).</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">The first draft reported 0% turnover for equal weights because…</div>
+      <div class="q-opts"><button class="q-opt">Equal weights never need trading</button><button class="q-opt">It compared successive targets and hid monthly rebalancing</button><button class="q-opt">Costs were zero</button><button class="q-opt">The data had no returns</button></div>
+      <div class="q-explain">Turnover must be measured from the drifted holdings to the new target.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">PM3.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>An industry has volatility of 22% a year. How many years of data give a standard error of its mean of 3%? Of 1%?</li>
+      <li><span class="lvl e">warm-up</span>Two uncorrelated assets have volatilities of 15% and 10%. Find the inverse-volatility weights and each asset's share of risk. Are they equal?</li>
+      <li><span class="lvl m">core</span>A market has volatility of 16% and a premium of 4.5%. Two assets have covariances with the market portfolio of 0.035 and 0.018. Find \(\delta\) and their implied excess returns. You hold a view that the second will beat the first by 1% a year; with He–Litterman uncertainty at confidence ×1, and assuming the view's prior is as implied, what is the blended view?</li>
+      <li><span class="lvl m">core</span>Three assets have volatilities of 20%, 20% and 10%. Assets 1 and 2 have correlation 0.9; asset 3 is uncorrelated with both. Show that inverse-volatility weights do not give equal risk. Which asset is over-represented?</li>
+      <li><span class="lvl h">challenge</span>A strategy has an estimated Sharpe ratio of 0.6 and volatility of 15%. The true Sharpe ratio is 0.3. What leverage does full Kelly on the estimate imply, relative to the true Kelly leverage? What is the long-run excess growth at that leverage?</li>
+      <li><span class="lvl h">challenge</span>A backtest of a monthly-rebalanced strategy reports a gross Sharpe ratio of 0.7 with 12% volatility and 300% annual turnover. At what cost per dollar traded does the net Sharpe ratio fall to 0.4? Is that cost realistic for a strategy in small stocks?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \((22/3)^2 = 54\) years; \((22/1)^2 = 484\) years.</p>
+      <p><b>2.</b> Weights \(10/25 = 40\%\) and 60%. Variances contributed: \(0.16 \times 0.0225 = 0.0036\) and \(0.36 \times 0.01 = 0.0036\): equal, 50% each, because with two assets inverse volatility is equal risk.</p>
+      <p><b>3.</b> \(\delta = 0.045/0.0256 = 1.76\). Implied \(1.76 \times 0.035 = 6.15\%\) and \(1.76 \times 0.018 = 3.16\%\). The prior for the view is \(3.16 - 6.15 = -2.99\%\); halfway to +1% gives \(-2.99 + 0.5 \times 3.99 = -1.0\%\).</p>
+      <p><b>4.</b> Inverse-volatility weights: 25%, 25%, 50%. Covariance terms: \(\sigma_{11} = \sigma_{22} = 0.04\), \(\sigma_{12} = 0.036\), \(\sigma_{33} = 0.01\). \((\Sigma w)_1 = 0.25(0.04) + 0.25(0.036) = 0.019\), the same for asset 2, \((\Sigma w)_3 = 0.5(0.01) = 0.005\). Contributions to variance: \(0.25 \times 0.019 = 0.00475\) for each of assets 1 and 2 and \(0.5 \times 0.005 = 0.0025\) for asset 3; total 0.012. Shares 39.6%, 39.6%, 20.8%. The two correlated assets are over-represented; equal risk would give asset 3 more weight.</p>
+      <p><b>5.</b> Kelly leverage is \(\text{SR}/\sigma\): the estimate gives \(0.6/0.15 = 4\), the truth \(0.3/0.15 = 2\), so twice the true Kelly. Excess growth at \(k = 2\) is \((2k - k^2) \times \text{SR}^2/2 = 0\): the overestimate of the Sharpe ratio wipes out all the extra growth, and the volatility (60%) brings deep drawdowns.</p>
+      <p><b>6.</b> Excess return \(0.7 \times 12 = 8.4\%\); for a net Sharpe ratio of 0.4 it must fall to 4.8%, a drag of 3.6% a year. Cost per dollar \(3.6/300 = 1.2\%\). For small stocks, with wide spreads and high impact, round-trip costs of 1% or more are common, so the strategy's edge could disappear in practice.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">R. Michaud, "The Markowitz Optimization Enigma: Is 'Optimized' Optimal?"</span><span class="rl-meta">Financial Analysts Journal, 1989</span><span class="rl-why">Optimisers as estimation-error maximisers.</span></li>
+    <li><span class="rl-title">V. DeMiguel, L. Garlappi and R. Uppal, "Optimal Versus Naive Diversification"</span><span class="rl-meta">Review of Financial Studies, 2009</span><span class="rl-why">Why 1/N is so hard to beat out of sample.</span></li>
+    <li><span class="rl-title">O. Ledoit and M. Wolf, "Honey, I Shrunk the Sample Covariance Matrix"</span><span class="rl-meta">Journal of Portfolio Management, 2004</span><span class="rl-why">The constant-correlation shrinkage used here.</span></li>
+    <li><span class="rl-title">F. Black and R. Litterman, "Global Portfolio Optimization"</span><span class="rl-meta">Financial Analysts Journal, 1992</span><span class="rl-why">The original model.</span></li>
+    <li><span class="rl-title">G. He and R. Litterman, "The Intuition Behind Black-Litterman Model Portfolios"</span><span class="rl-meta">Goldman Sachs, 1999</span><span class="rl-why">The view uncertainty used in this chapter, and why weights change only for view assets.</span></li>
+    <li><span class="rl-title">T. Roncalli, Introduction to Risk Parity and Budgeting</span><span class="rl-meta">Chapman &amp; Hall, 2013</span><span class="rl-why">Risk contributions, budgeting algorithms and their properties.</span></li>
+    <li><span class="rl-title">E. Thorp, "The Kelly Criterion in Blackjack, Sports Betting and the Stock Market"</span><span class="rl-meta">2006</span><span class="rl-why">Kelly sizing by someone who used it, with its dangers.</span></li>
+    <li><span class="rl-title">R. Grinold and R. Kahn, Active Portfolio Management</span><span class="rl-meta">McGraw-Hill, 2nd edition, 1999</span><span class="rl-why">Sizing active bets, transaction costs and turnover.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Estimation error, shrinkage, views, risk budgets and sizing.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="SE of a mean">σ/√T in years. Technology: 24.75/√100.3 = 2.47%; within 1% needs 613 years.</div>
+    <div class="flash" data-front="Error maximiser">Simulated 60-month optimisers expected Sharpe 0.83; truly got 0.48 (best 0.55).</div>
+    <div class="flash" data-front="Out of sample, 1937–2026">Net Sharpe: market 0.52, equal 0.58, min variance 0.56, tangency 0.45 with 94% turnover.</div>
+    <div class="flash" data-front="1/N">Beats most optimisers out of sample unless the sample is very long relative to the number of assets.</div>
+    <div class="flash" data-front="Shrinkage">δ × target + (1 − δ) × sample: a little bias for much less variance.</div>
+    <div class="flash" data-front="James–Stein">Pulls means to the grand mean; with 36 months of industries, all the way (c = 1).</div>
+    <div class="flash" data-front="Ledoit–Wolf">Towards constant correlation; matters most when assets approach observations (50 assets: 27.8% vs 14.3% vol).</div>
+    <div class="flash" data-front="Implied returns">π = δΣw, δ = premium/σ²_m = 0.0487/0.1644² = 1.80.</div>
+    <div class="flash" data-front="BL blend">Precision-weighted prior and views; one view at ×1 moves halfway (conf/(1 + conf)).</div>
+    <div class="flash" data-front="BL weights">Change only for assets in views; tracking error 2.28% (×0.25) to 11.20% (certain).</div>
+    <div class="flash" data-front="Risk contribution">w_i(Σw)_i/σ_p; they add up to σ_p. 60/40: stocks 92.7% of risk.</div>
+    <div class="flash" data-front="Risk parity">Equal risk shares; levered to a target. 2022: −41.1% at 2.16× when stocks and bonds fell.</div>
+    <div class="flash" data-front="Kelly">f* = μ/σ²; g* = r + SR²/2. Half Kelly: 75% of the growth, half the volatility.</div>
+    <div class="flash" data-front="Overbetting">At 2× Kelly extra growth is zero; above 2.28× stocks were wiped out in 1931.</div>
+    <div class="flash" data-front="Turnover">From drifted holdings to new targets, never between targets. Cost drag = turnover × cost per $.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a construction study, out of sample</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 3 of 5</span>
+    <p><b>What to build.</b> The third folder of your portfolio-management toolkit:</p>
+    <ol>
+      <li><b>An out-of-sample backtester</b>: estimates only from data available at each decision date, trades to targets on a schedule, lets holdings drift between rebalances, measures turnover from drifted to target weights, and charges costs on the value traded.</li>
+      <li><b>Estimators</b>: sample, Ledoit–Wolf and James–Stein, with the shrinkage intensities reported for each window.</li>
+      <li><b>A Black–Litterman tool</b>: implied returns from market weights, any number of relative and absolute views, a confidence control, and the tracking error of the result.</li>
+      <li><b>A risk-budgeting solver</b> with risk contributions, equal-risk and custom budgets, and a leverage option to a volatility target.</li>
+      <li><b>A construction study</b> on real data (the French industry or size–value portfolios, or a set of index funds with published returns): at least five methods compared out of sample over several decades, with gross and net Sharpe ratios, drawdowns and turnover, and a two-page note recommending one method for a stated investor and saying what would change your mind.</li>
+      <li><b>Tests</b>: risk contributions add up to volatility, budgets are met on random cases, Black–Litterman with no views returns the market, shrinkage intensities lie in [0, 1], and a hand-made market where turnover can be worked out on paper.</li>
+    </ol>
+    <p><b>Quality bar.</b> Every result states its window, rebalancing rule and cost assumption. No weight is set with data from the period it is applied to. Differences in Sharpe ratio are reported with a sense of their noise, not as a ranking. At least one test fails on a deliberately broken version kept in the repository. Views used in examples are labelled illustrative.</p>
+    <p><b>How to publish.</b> Add <code>03-construction/</code> to your <code>portfolio-management-toolkit/</code> repository. Publish code and derived tables; check each data source's terms before republishing raw files. Do not present any result as a recommendation to buy or sell a fund or security.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked why not just run a mean-variance optimiser, how you would add a house view to a benchmark portfolio, what risk parity is and what went wrong for it in 2022, and how you would size a new position. Prepare a five-minute walk through your construction study, including the turnover and cost assumptions, and one thing in the data that surprised you.</p>
+    <p><b>Time.</b> About 14 to 18 hours. <b>Feeds:</b> PM4 measures the risk of the portfolios you build here, and PM5 attributes their performance.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Out-of-Sample Test, find a start year and window where tangency, shrunk, beats equal weight after costs. How robust is that result to moving the start year by five years?</li>
+      <li>In the Black–Litterman lab, find the confidence at which your relative view pushes technology's weight below zero, for a view of +1% and of +2%.</li>
+      <li>In the Risk Budgets lab, compare inverse volatility and equal risk. Which industries does inverse volatility over-represent, and how are they correlated with the others?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-pm-03.js"></script>
+</body>
+</html>

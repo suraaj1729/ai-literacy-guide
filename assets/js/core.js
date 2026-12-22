@@ -126,7 +126,17 @@
     { id: 55, label: "FI4", guide: "fi", chapter: 4, file: "guide-fi-04-spreads.html", title: "Spreads, CDS and Relative Value", short: "Spreads & CDS", rgb: "20,184,166", icon: "📏", ready: true, sections: 5,
       blurb: "G-, I- and Z-spreads; what a spread pays for, with forty years of real FRED spread data; CDS hazard bootstrap, upfronts and CS01; Merton's model, calibration and distance to default; relative value, breakeven and the basis; testing AI-written credit pricers." },
     { id: 56, label: "FI5", guide: "fi", chapter: 5, file: "guide-fi-05-collateral.html", title: "Collateral and Market Plumbing", short: "Collateral & plumbing", rgb: "20,184,166", icon: "🔗", ready: true, sections: 5,
-      blurb: "Collateral, haircuts and the cheapest to post; repo, leverage and margin calls, with real New York Fed data on SOFR and the 2019 repo spike; central clearing, cover-2 and the default waterfall; liquidity spirals in the 2022 gilt crisis and the Archegos fire sale; a liquidity stress test; testing AI-written plumbing code." }
+      blurb: "Collateral, haircuts and the cheapest to post; repo, leverage and margin calls, with real New York Fed data on SOFR and the 2019 repo spike; central clearing, cover-2 and the default waterfall; liquidity spirals in the 2022 gilt crisis and the Archegos fire sale; a liquidity stress test; testing AI-written plumbing code." },
+    { id: 57, label: "PM1", guide: "pm", chapter: 1, file: "guide-pm-01-allocation.html", title: "Objectives, Constraints and Asset Allocation", short: "Asset allocation", rgb: "99,102,241", icon: "🎯", ready: true, sections: 5,
+      blurb: "The investment policy statement, required returns and risk aversion; a century of real U.S. returns, nominal and real; capital market expectations from yields and the equity risk premium; the efficient frontier solved exactly; strategic allocation and rebalancing; testing an AI-written optimiser." },
+    { id: 58, label: "PM2", guide: "pm", chapter: 2, file: "guide-pm-02-factors.html", title: "Factor Models", short: "Factor models", rgb: "99,102,241", icon: "🧮", ready: true, sections: 5,
+      blurb: "CAPM and beta on real industry portfolios; the Fama-French factors and momentum over a century of data; factor regressions, alpha and t-statistics; whether premia survive, with drawdowns, crowding and multiple testing; testing AI-written regression code." },
+    { id: 59, label: "PM3", guide: "pm", chapter: 3, file: "guide-pm-03-construction.html", title: "Portfolio Construction and Sizing", short: "Construction", rgb: "99,102,241", icon: "🏗️", ready: true, sections: 5,
+      blurb: "Estimation error tested out of sample on a century of industry returns; shrinkage of means and covariances; Black-Litterman views; risk budgeting and risk parity; Kelly sizing, constraints, turnover and costs; testing AI-written construction code." },
+    { id: 60, label: "PM4", guide: "pm", chapter: 4, file: "guide-pm-04-risk.html", title: "Portfolio Risk", short: "Portfolio risk", rgb: "99,102,241", icon: "🛡️", ready: true, sections: 5,
+      blurb: "Fat tails and volatility clustering in a century of daily returns; VaR and expected shortfall with full backtests; factor risk models and tracking error; stress tests and crisis correlations; volatility targeting, drawdown rules and limits; testing AI-written risk code." },
+    { id: 61, label: "PM5", guide: "pm", chapter: 5, file: "guide-pm-05-attribution.html", title: "Performance and Attribution", short: "Attribution", rgb: "99,102,241", icon: "🔍", ready: false, sections: 5,
+      blurb: "Returns, benchmarks and risk-adjusted measures; Brinson attribution; factor attribution; a capstone review of a portfolio." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -142,7 +152,9 @@
     { key: "er", name: "Equity Research", icon: "📊", rgb: "234,179,8", chapters: [47, 48, 49, 50, 51],
       line: "Reading a company the way an analyst does: the three statements from real filings, a forecast model, valuation, earnings quality, and turning a model into an investment view, with AI as a checked assistant." },
     { key: "fi", name: "Fixed Income, Credit & Derivatives", icon: "📐", rgb: "20,184,166", chapters: [52, 53, 54, 55, 56],
-      line: "Pricing and hedging bonds on the real Treasury curve, swaps and margin, credit analysis, spreads and CDS, and the collateral that holds markets together, with every formula in tested code." }
+      line: "Pricing and hedging bonds on the real Treasury curve, swaps and margin, credit analysis, spreads and CDS, and the collateral that holds markets together, with every formula in tested code." },
+    { key: "pm", name: "Portfolio Management", icon: "💼", rgb: "99,102,241", chapters: [57, 58, 59, 60, 61],
+      line: "Building portfolios the way a buy-side team does: the investment policy, asset allocation on real long-run returns, factor models on a century of data, construction, risk and attribution, with every method in tested code." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.

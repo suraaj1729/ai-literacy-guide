@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Portfolio Management 2 · Factor Models — The One Guide</title>
+<meta name="description" content="What explains returns: the CAPM and beta estimated on real U.S. industry portfolios; the Fama-French factors and momentum over a century of Kenneth French's data, with their drawdowns; factor regressions, alpha and t-statistics; whether premia are real, after multiple testing and publication; factors in practice; and testing regression code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="58" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Portfolio Management · Chapter 2 · The One Guide Library</span>
+      <h1>Factor <span class="accent">Models</span></h1>
+      <p class="lede">PM1 treated "U.S. equities" as one asset. Inside it, stocks differ in ways that matter: some move more with the market, some are cheap and some expensive, some small, some profitable, some recent winners. Factor models measure those differences and ask which of them have been paid. They are how the buy side describes a portfolio's exposures, judges whether a manager has skill or just tilts, and builds products that harvest premia. They also come with a warning that runs through this chapter: a premium that looks certain over a century can vanish for twenty years.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>PM1, ER3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><circle cx="72" cy="140" r="5" fill="rgba(var(--phase-rgb),.6)"/><circle cx="90" cy="118" r="5" fill="rgba(var(--phase-rgb),.6)"/><circle cx="104" cy="128" r="5" fill="rgba(var(--phase-rgb),.6)"/><circle cx="122" cy="98" r="5" fill="rgba(var(--phase-rgb),.6)"/><circle cx="138" cy="104" r="5" fill="rgba(var(--phase-rgb),.6)"/><circle cx="150" cy="80" r="5" fill="rgba(var(--phase-rgb),.6)"/><path d="M58 150 L166 72" stroke="rgba(var(--phase-rgb),.95)" stroke-width="5" stroke-linecap="round"/></svg>
+      <span class="num">PM2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Estimate a beta with its standard error, adjust it, and explain why betas drift and why the CAPM's line is too flat in the data</li>
+      <li>Explain how the size, value, momentum, profitability and investment factors are built, and read their century of returns, drawdowns and crashes</li>
+      <li>Run a factor regression, interpret the loadings, and decompose a portfolio's return into factor premia and alpha</li>
+      <li>Judge whether a premium or an alpha is real, using t-statistics, sub-periods, multiple-testing hurdles and evidence after publication</li>
+      <li>Describe how factors are used in practice, and test regression code so that misaligned data and degenerate cases are caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The data is <b>real</b>: monthly returns of the Fama–French three- and five-factor files, the momentum factor and ten value-weighted U.S. industry portfolios from Kenneth R. French's Data Library at Dartmouth, July 1926 to October 2026 (built from CRSP and Compustat data). The cash rate of 4.31% and the 4.87% market premium used for expected returns come from PM1. Funds, strategies and loadings in the examples and problems are <b>illustrative</b>, labelled as such. Industry results describe portfolios of many stocks, not any company. Nothing here is a recommendation to buy or sell any security or fund.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The second part of your <b>portfolio-management toolkit</b>: a factor data reader that checks the files against each other, a beta estimator with standard errors and rolling windows, a factor history report with drawdowns, and a <b>factor analysis</b> of real portfolios with t-statistics, sub-periods and a written judgement on what is skill and what is exposure. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="capm">
+  <div class="section-head">
+    <span class="section-num">PM2.1</span>
+    <div><h2>The CAPM and Beta</h2><p>One factor, the market: how to measure exposure to it, and how well it explains returns.</p></div>
+  </div>
+
+  <p class="lead-p">PM1 ended with two-fund separation: if everyone holds the tangency portfolio and cash, the tangency portfolio must be the market itself. The <b>capital asset pricing model</b> (CAPM) follows. An asset's risk that can be diversified away earns nothing; only its exposure to the market, its <b>beta</b>, is paid. It is the model behind the cost of equity in ER3, and the first benchmark any manager is judged against. Whether it is true is a question for data, and the data have a lot to say.</p>
+
+  <div class="defn"><span class="defn-term">Beta</span><p>The sensitivity of an asset's excess return to the market's: a beta of 1.3 means the asset tends to move 1.3% for each 1% the market moves. It is the slope of a regression of the asset's excess returns on the market's.</p></div>
+  <div class="defn"><span class="defn-term">Alpha</span><p>The intercept of that regression: the average return not explained by the asset's exposure. Under the CAPM every alpha is zero; a positive alpha is either skill, luck, or a missing factor.</p></div>
+
+  <div class="eq"><span class="eq-label">The market model and the CAPM</span>
+    $$\begin{aligned} R_{i,t} - r_{f,t} &amp;= \alpha_i + \beta_i\,(R_{m,t} - r_{f,t}) + \varepsilon_{i,t} \\ \beta_i &amp;= \frac{\operatorname{cov}(R_i, R_m)}{\operatorname{var}(R_m)} \\ E(R_i) &amp;= r_f + \beta_i\,\big(E(R_m) - r_f\big) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(R_{i,t}, R_{m,t}\)</dt><dd>returns of the asset and the market in month \(t\)</dd><dt>\(r_{f,t}\)</dt><dd>the one-month T-bill rate</dd><dt>\(\varepsilon_{i,t}\)</dt><dd>the part of the return unrelated to the market</dd></dl>
+    <p class="eq-plain">The first line is a regression that anyone can run. The last line is the CAPM's claim: expected returns line up on one straight line in beta, the <b>security market line</b>, through the risk-free rate.</p>
+  </div>
+
+  <div class="eq"><span class="eq-label">How precise a beta is</span>
+    $$\text{SE}(\hat\beta) \approx \frac{\sigma_\varepsilon}{\sigma_m \sqrt{T}}, \qquad \beta_{\text{Blume}} = 0.67\,\hat\beta + 0.33$$
+    <dl class="eq-legend"><dt>\(\sigma_\varepsilon\)</dt><dd>volatility of the residual</dd><dt>\(\sigma_m\)</dt><dd>volatility of the market</dd><dt>\(T\)</dt><dd>number of observations</dd></dl>
+    <p class="eq-plain">A beta is estimated more precisely when the asset tracks the market closely and the sample is long. Blume's adjustment pulls estimates towards 1, because betas far from 1 tend to move back towards it.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Betas of technology and utilities, 60 months to October 2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Estimates.</b> Technology: beta 1.26, standard error 0.08, R² 0.80. Utilities: 0.53, standard error 0.12, R² 0.26.</li>
+      <li><b>Ranges.</b> Two standard errors either side: technology 1.10 to 1.42; utilities 0.29 to 0.77. Utilities' beta is less certain, because most of their movement is unrelated to the market.</li>
+      <li><b>Blume.</b> Technology \(0.67 \times 1.26 + 0.33 = 1.17\); utilities \(0.67 \times 0.53 + 0.33 = 0.69\).</li>
+      <li><b>CAPM expected returns</b>, with cash at 4.31% and a market premium of 4.87% (PM1's building blocks): technology \(4.31 + 1.17 \times 4.87 = 10.03\%\); utilities \(4.31 + 0.69 \times 4.87 = 7.65\%\).</li>
+      <li><b>Alphas.</b> Technology +3.30% a year (t = 0.72); energy +17.69% a year (t = 1.50). Neither is statistically different from zero. Energy's standard error is \(17.69/1.50 = 11.8\%\) a year: five years of monthly data cannot tell a 17% alpha from none.</li>
+    </ol>
+    <div class="answer">Betas can be estimated usefully from five years of data; alphas cannot. That asymmetry is the single most important fact about performance measurement, and it returns in PM5. Betas also move: measured each October, the technology portfolio's 60-month beta has ranged from 1.02 to 2.02, and utilities' from 0.07 to 1.23.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="regress.py: least squares with standard errors, and series matched by month">&quot;&quot;&quot;Ordinary least squares with standard errors, and factor series aligned by month.
+Series are dicts keyed &#x27;YYYYMM&#x27; with returns in percent, as published in Kenneth French&#x27;s files.&quot;&quot;&quot;
+import math
+from frontier import solve
+
+def align(*series):
+    &quot;&quot;&quot;Months present in every series, in order, and the values of each series on those months.&quot;&quot;&quot;
+    common = sorted(set.intersection(*(set(k for k, v in s.items() if v is not None) for s in series)))
+    return common, [[s[m] for m in common] for s in series]
+
+def ols(y, X):
+    &quot;&quot;&quot;Regress y on the columns of X plus an intercept. Returns coefficients [alpha, b1, ...], standard errors,
+    t-statistics, R-squared and residuals.&quot;&quot;&quot;
+    T, k = len(y), len(X) + 1
+    cols = [[1.0] * T] + X
+    XtX = [[sum(a * b for a, b in zip(cols[i], cols[j])) for j in range(k)] for i in range(k)]
+    Xty = [sum(a * b for a, b in zip(cols[i], y)) for i in range(k)]
+    b = solve(XtX, Xty)
+    fit = [sum(b[i] * cols[i][t] for i in range(k)) for t in range(T)]
+    e = [yt - ft for yt, ft in zip(y, fit)]
+    s2 = sum(x * x for x in e) / (T - k)
+    inv = [solve(XtX, [1.0 if r == c else 0.0 for r in range(k)]) for c in range(k)]
+    se = [math.sqrt(s2 * inv[i][i]) for i in range(k)]
+    ybar = sum(y) / T
+    r2 = 1 - sum(x * x for x in e) / sum((v - ybar) ** 2 for v in y)
+    t = [bi / si if si &gt; 0 else math.copysign(math.inf, bi) for bi, si in zip(b, se)]   # a perfect fit has no error
+    return dict(b=b, se=se, t=t, r2=r2, resid=e, T=T)
+
+def window(months, start, end):
+    return [i for i, m in enumerate(months) if start &lt;= m &lt;= end]</pre>
+  <pre data-lang="python" data-title="capm.py: betas, Blume&#x27;s adjustment, rolling betas and the security market line">&quot;&quot;&quot;The CAPM on ten U.S. industry portfolios (value-weighted, Kenneth French&#x27;s library): betas with their standard
+errors, Blume&#x27;s adjustment, how betas drift, and whether average returns line up with beta.
+Run: python capm.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, sys
+from regress import align, ols, window
+
+def series(D):
+    mkt = dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;Mkt-RF&quot;]))
+    rf = dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;RF&quot;]))
+    ex = {c: {m: v - rf[m] for m, v in D[&quot;ind&quot;][c].items()} for c in D[&quot;ind_cols&quot;]}
+    return mkt, rf, ex
+
+def beta(ex, mkt, start, end):
+    ms, (y, x) = align(ex, mkt)
+    i = window(ms, start, end)
+    return ols([y[j] for j in i], [[x[j] for j in i]])
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    mkt, rf, ex = series(D)
+    last = D[&quot;months&quot;][-1]
+    print(f&quot;60 months to {last} (excess returns over the 1-month T-bill, monthly, in %):&quot;)
+    print(f&quot;{&#x27;&#x27;:6s} {&#x27;beta&#x27;:&gt;6s} {&#x27;s.e.&#x27;:&gt;6s} {&#x27;Blume&#x27;:&gt;6s} {&#x27;alpha/yr&#x27;:&gt;9s} {&#x27;t&#x27;:&gt;6s} {&#x27;R2&#x27;:&gt;5s} | {&#x27;beta 1926-&#x27;:&gt;10s}&quot;)
+    full = {}
+    for c in D[&quot;ind_cols&quot;]:
+        r = beta(ex[c], mkt, &quot;202111&quot;, last)
+        f = beta(ex[c], mkt, &quot;000000&quot;, last); full[c] = f
+        print(f&quot;{c:6s} {r[&#x27;b&#x27;][1]:6.2f} {r[&#x27;se&#x27;][1]:6.2f} {0.67 * r[&#x27;b&#x27;][1] + 0.33:6.2f} {12 * r[&#x27;b&#x27;][0]:8.2f}% {r[&#x27;t&#x27;][0]:6.2f} {r[&#x27;r2&#x27;]:5.2f} | {f[&#x27;b&#x27;][1]:10.2f}&quot;)
+    # Rolling 60-month betas: how much a beta moves
+    ms = D[&quot;months&quot;]
+    for c in (&quot;HiTec&quot;, &quot;Utils&quot;, &quot;Enrgy&quot;):
+        bs = []
+        for k in range(len(ms) - 1, 58, -12):       # 60-month windows ending in October of each year
+            bs.append((ms[k], beta(ex[c], mkt, ms[k - 59], ms[k])[&quot;b&quot;][1]))
+        lo = min(bs, key=lambda x: x[1]); hi = max(bs, key=lambda x: x[1])
+        print(f&quot;  {c}: 60-month beta, measured each October, from {lo[1]:.2f} ({lo[0][:4]}) to {hi[1]:.2f} ({hi[0][:4]}); &quot;
+              f&quot;{bs[0][1]:.2f} in {bs[0][0][:4]}&quot;)
+    # Security market line across industries, full sample
+    avg = {c: 12 * sum(v for v in ex[c].values()) / len(ex[c]) for c in D[&quot;ind_cols&quot;]}
+    xs, ys = [full[c][&quot;b&quot;][1] for c in D[&quot;ind_cols&quot;]], [avg[c] for c in D[&quot;ind_cols&quot;]]
+    s = ols(ys, [xs])
+    prem = 12 * sum(mkt.values()) / len(mkt)
+    print(f&quot;security market line {ms[0]}-{last}: average excess return = {s[&#x27;b&#x27;][0]:.2f}% + {s[&#x27;b&#x27;][1]:.2f}% x beta (CAPM: 0% + {prem:.2f}% x beta); &quot;
+          f&quot;betas {min(xs):.2f} to {max(xs):.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python capm.py pm.json">60 months to 202610 (excess returns over the 1-month T-bill, monthly, in %):
+         beta   s.e.  Blume  alpha/yr      t    R2 | beta 1926-
+NoDur    0.40   0.10   0.60    -0.15%  -0.03  0.21 |       0.74
+Durbl    1.68   0.30   1.46    -5.85%  -0.36  0.35 |       1.28
+Manuf    1.00   0.10   1.00    -1.37%  -0.24  0.62 |       1.12
+Enrgy    0.36   0.21   0.57    17.69%   1.50  0.05 |       0.89
+HiTec    1.26   0.08   1.17     3.30%   0.72  0.80 |       1.23
+Telcm    0.76   0.16   0.84   -11.37%  -1.32  0.28 |       0.67
+Shops    0.98   0.08   0.99    -1.85%  -0.43  0.72 |       0.97
+Hlth     0.53   0.11   0.68     2.51%   0.42  0.29 |       0.83
+Utils    0.53   0.12   0.69     3.82%   0.59  0.26 |       0.76
+Other    0.93   0.08   0.95    -1.65%  -0.38  0.70 |       1.12
+  HiTec: 60-month beta, measured each October, from 1.02 (2021) to 2.02 (2004); 1.26 in 2026
+  Utils: 60-month beta, measured each October, from 0.07 (2001) to 1.23 (1945); 0.53 in 2026
+  Enrgy: 60-month beta, measured each October, from 0.36 (2026) to 1.65 (2021); 0.36 in 2026
+security market line 192607-202610: average excess return = 4.10% + 4.96% x beta (CAPM: 0% + 8.31% x beta); betas 0.67 to 1.28</pre>
+
+  <p>The last line tests the CAPM itself. Across the ten industries since 1926, average excess returns line up as \(4.10\% + 4.96\% \times \beta\), against the CAPM's \(0\% + 8.31\% \times \beta\). The line is too flat: low-beta industries earned more than the CAPM predicts and high-beta ones less. With ten portfolios and betas only from 0.67 to 1.28, that is weak evidence on its own, but studies with thousands of stocks find the same, from Black, Jensen and Scholes in 1972 to "betting against beta" in 2014. One explanation is that many investors cannot borrow, so they buy high-beta stocks to get more market exposure and bid up their prices. Whatever the cause, beta is a good measure of exposure and a poor predictor of return on its own.</p>
+
+  <div class="demo"><div class="demo-head"><span>📐</span><h4>Beta Estimator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-beta"></div></div>
+
+  <details class="deep"><summary>Choices that change a beta: frequency, window, index and thin trading</summary><div class="deep-body">
+    <p>Data providers publish different betas for the same stock because they make different choices. <b>Frequency</b>: daily data give many observations but suffer when a stock trades less often than the index, which biases beta down; weekly or monthly returns reduce that. <b>Window</b>: longer windows are more precise but may average over a business that has changed. <b>Index</b>: a beta against the S&amp;P 500 differs from one against a world index. <b>Adjustments</b>: Blume's rule, or a Bayesian shrinkage towards the industry average (Vasicek's method). For thinly traded assets, adding the market's previous-period return as a second regressor and summing the coefficients (the Dimson method) corrects much of the bias. None of these choices is wrong; the error is not stating which was made.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM2.1</span>
+    <ol>
+      <li>A stock's monthly excess returns have a covariance with the market of 24 (in %²) and the market's variance is 20. What is its beta, its Blume-adjusted beta, and its CAPM expected return with a 4% risk-free rate and a 5% premium?</li>
+      <li>In the Beta Estimator, choose Utilities and compare a 24-month window with a 120-month window ending in October 2026. How do the beta and its standard error change?</li>
+      <li>Why does a low R² make the beta less precise but not biased?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(\beta = 24/20 = 1.2\); Blume \(0.67 \times 1.2 + 0.33 = 1.134\) (about 1.13); \(E(R) = 4 + 1.2 \times 5 = 10\%\), or 9.67% with the adjusted beta.</p>
+      <p><b>2.</b> 24 months: beta 0.22, standard error 0.25. 120 months: beta 0.50, standard error 0.07. The short window's range of two standard errors, roughly −0.28 to 0.72, includes almost any plausible beta for a utility; the ten-year estimate is much tighter. Standard errors shrink roughly with \(\sqrt{T}\); the ratio here, about 3.6, is larger than \(\sqrt{5} \approx 2.2\) because volatility differed between the two windows.</p>
+      <p><b>3.</b> A low R² means a large residual, which adds noise to the estimate (a larger standard error) but, if the residual is unrelated to the market, does not push the estimate in any direction.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The CAPM and beta">
+    <div class="q" data-answer="1">
+      <div class="q-text">Under the CAPM, the only risk that earns a premium is…</div>
+      <div class="q-opts"><button class="q-opt">Total volatility</button><button class="q-opt">Exposure to the market, measured by beta</button><button class="q-opt">Company-specific risk</button><button class="q-opt">Liquidity risk</button></div>
+      <div class="q-explain">Diversifiable risk can be removed for free, so it is not paid.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A beta of 1.6 adjusted by Blume's rule becomes about…</div>
+      <div class="q-opts"><button class="q-opt">1.60</button><button class="q-opt">1.00</button><button class="q-opt">1.40</button><button class="q-opt">1.07</button></div>
+      <div class="q-explain">\(0.67 \times 1.6 + 0.33 = 1.40\).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the data, the security market line is…</div>
+      <div class="q-opts"><button class="q-opt">Flatter than the CAPM predicts</button><button class="q-opt">Steeper than the CAPM predicts</button><button class="q-opt">Exactly as predicted</button><button class="q-opt">Downward sloping in every sample</button></div>
+      <div class="q-explain">Low-beta assets have earned more, and high-beta assets less, than the CAPM says.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Five years of monthly data give an alpha of 6% a year with a t-statistic of 0.9. The best conclusion is…</div>
+      <div class="q-opts"><button class="q-opt">The manager has skill</button><button class="q-opt">The manager has negative skill</button><button class="q-opt">The beta is wrong</button><button class="q-opt">The data cannot distinguish this alpha from zero</button></div>
+      <div class="q-explain">A t of 0.9 is well inside the range expected from luck alone.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="factors">
+  <div class="section-head">
+    <span class="section-num">PM2.2</span>
+    <div><h2>Size, Value, Momentum, Profitability and Investment</h2><p>How the factors are built, what they have paid, and what holding them felt like.</p></div>
+  </div>
+
+  <p class="lead-p">From the late 1970s researchers found patterns the CAPM could not explain: small companies and cheap companies (low price relative to book value) earned more than their betas implied, and so did recent winners. Eugene Fama and Kenneth French turned the first two into factors in 1993, Mark Carhart added momentum in 1997, and in 2015 Fama and French added profitability and investment. Each factor is a portfolio that is long one group of stocks and short another, so it measures a premium with the market's own movement largely removed.</p>
+
+  <div class="defn"><span class="defn-term">SMB, small minus big</span><p>Small stocks minus big stocks, averaged across value groups. Big and small are split at the median market value of NYSE stocks.</p></div>
+  <div class="defn"><span class="defn-term">HML, high minus low</span><p>Stocks with high book-to-market ratios (value) minus those with low ratios (growth), averaged across size groups. The cut-offs are the 30th and 70th percentiles of NYSE stocks.</p></div>
+  <div class="defn"><span class="defn-term">Mom, momentum</span><p>Stocks with the highest returns over the past year, skipping the most recent month, minus those with the lowest. Sometimes called UMD, up minus down.</p></div>
+  <div class="defn"><span class="defn-term">RMW and CMA</span><p>Robust minus weak operating profitability, and conservative minus aggressive investment (low minus high growth in total assets). Both from 1963, when the accounting data begin.</p></div>
+
+  <div class="eq"><span class="eq-label">Is a premium statistically real?</span>
+    $$t = \frac{\bar f}{s_f / \sqrt{T}} = \text{SR}_{\text{annual}} \times \sqrt{\text{years}}$$
+    <dl class="eq-legend"><dt>\(\bar f, s_f\)</dt><dd>mean and standard deviation of the factor's monthly returns</dd><dt>\(T\)</dt><dd>number of months</dd><dt>\(\text{SR}\)</dt><dd>the factor's annualised Sharpe ratio, \(\sqrt{12}\,\bar f / s_f\)</dd></dl>
+    <p class="eq-plain">The t-statistic of a premium is its Sharpe ratio times the square root of the number of years. A factor with a Sharpe ratio of 0.2 needs 100 years of data to reach t = 2.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The value premium, 1926 to 2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Statistics.</b> HML averaged 4.25% a year with 12.30% volatility over 1,204 months (100.3 years).</li>
+      <li><b>Sharpe ratio.</b> \(4.25/12.30 = 0.35\).</li>
+      <li><b>t-statistic.</b> \(0.35 \times \sqrt{100.3} = 3.46\): over the full century, clearly different from zero.</li>
+      <li><b>Halves.</b> $1 in HML from July 1926 grew to $48.49 by December 2006. From January 2007 to October 2026 it fell to $0.71: two decades with a loss of 29%, including a drawdown of 57.8% that ended in September 2020.</li>
+      <li><b>Since 1991.</b> 2.41% a year, t = 1.28: on that sample alone, the premium would not pass a standard test.</li>
+    </ol>
+    <div class="answer">A factor can be significant over a century and indistinguishable from zero over the 35 years a career lasts. Value then returned 61.6% from November 2020 to December 2022. Holding a factor premium means accepting long, painful stretches, and the investors who sell in them are the reason the premium can persist.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="factors.py: premia, t-statistics, drawdowns and sub-periods">&quot;&quot;&quot;The Fama-French factors and momentum, 1926 to 2026: average premiums with t-statistics, volatility, drawdowns,
+how the premiums changed after they were published, and the worst episodes. Run: python factors.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+def load(D):
+    f = {k: dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][k])) for k in (&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;)}
+    f[&quot;Mom&quot;] = D[&quot;mom&quot;]
+    f[&quot;RMW&quot;], f[&quot;CMA&quot;] = D[&quot;ff5&quot;][&quot;RMW&quot;], D[&quot;ff5&quot;][&quot;CMA&quot;]
+    return f
+
+def stats(x):
+    &quot;&quot;&quot;x: monthly returns in %. Annualised mean (x12), volatility (x sqrt 12), t-statistic of the mean, Sharpe.&quot;&quot;&quot;
+    T = len(x); m = sum(x) / T
+    sd = math.sqrt(sum((v - m) ** 2 for v in x) / (T - 1))
+    return dict(mean=12 * m, sd=math.sqrt(12) * sd, t=m / (sd / math.sqrt(T)), sharpe=math.sqrt(12) * m / sd, T=T)
+
+def drawdown(x, months):
+    &quot;&quot;&quot;Largest fall of the cumulative factor return, compounding (1 + f/100), with the months it ran between.&quot;&quot;&quot;
+    w, peak, pk, worst = 1.0, 1.0, months[0], (0.0, None, None)
+    for v, m in zip(x, months):
+        w *= 1 + v / 100
+        if w &gt; peak: peak, pk = w, m
+        if w / peak - 1 &lt; worst[0]: worst = (w / peak - 1, pk, m)
+    return worst
+
+def cum(f, a, b):
+    w = 1.0
+    for m in sorted(f):
+        if a &lt;= m &lt;= b: w *= 1 + f[m] / 100
+    return w - 1
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    F = load(D)
+    print(f&quot;{&#x27;&#x27;:7s} {&#x27;from&#x27;:&gt;7s} {&#x27;mean/yr&#x27;:&gt;8s} {&#x27;vol/yr&#x27;:&gt;7s} {&#x27;t&#x27;:&gt;6s} {&#x27;Sharpe&#x27;:&gt;6s} {&#x27;worst month&#x27;:&gt;12s} {&#x27;max drawdown&#x27;:&gt;13s}  peak to trough&quot;)
+    for k, f in F.items():
+        ms = sorted(f); x = [f[m] for m in ms]; s = stats(x)
+        wm = min(ms, key=lambda m: f[m]); dd = drawdown(x, ms)
+        print(f&quot;{k:7s} {ms[0]:&gt;7s} {s[&#x27;mean&#x27;]:7.2f}% {s[&#x27;sd&#x27;]:6.2f}% {s[&#x27;t&#x27;]:6.2f} {s[&#x27;sharpe&#x27;]:6.2f} {f[wm]:7.2f}% {wm} {100 * dd[0]:12.1f}%  {dd[1]}-{dd[2]}&quot;)
+    print(&quot;average premium by period (% a year, t-statistic in brackets):&quot;)
+    periods = [(&quot;192607&quot;, &quot;196306&quot;), (&quot;196307&quot;, &quot;199012&quot;), (&quot;199101&quot;, &quot;202610&quot;)]
+    for k in (&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;Mom&quot;, &quot;RMW&quot;, &quot;CMA&quot;):
+        cells = []
+        for a, b in periods:
+            x = [v for m, v in F[k].items() if a &lt;= m &lt;= b]
+            cells.append(f&quot;{stats(x)[&#x27;mean&#x27;]:6.2f} ({stats(x)[&#x27;t&#x27;]:5.2f})&quot; if len(x) &gt; 24 else f&quot;{&#x27;&#x27;:14s}&quot;)
+        print(f&quot;  {k:7s} &quot; + &quot;  &quot;.join(cells))
+    print(&quot;  periods: 1926-07 to 1963-06 | 1963-07 to 1990-12 (the sample of Fama and French 1992) | 1991-01 to 2026-10&quot;)
+    for k, a, b, what in ((&quot;Mom&quot;, &quot;200903&quot;, &quot;200905&quot;, &quot;momentum crash, March-May 2009&quot;), (&quot;HML&quot;, &quot;201801&quot;, &quot;202010&quot;, &quot;value, January 2018-October 2020&quot;),
+                          (&quot;HML&quot;, &quot;202011&quot;, &quot;202212&quot;, &quot;value, November 2020-December 2022&quot;), (&quot;Mom&quot;, &quot;193207&quot;, &quot;193208&quot;, &quot;momentum, July-August 1932&quot;)):
+        print(f&quot;  {what}: {100 * cum(F[k], a, b):+.1f}%&quot;)
+    ms = sorted(F[&quot;HML&quot;]); x = [F[&quot;HML&quot;][m] for m in ms]
+    print(f&quot;  HML growth of $1, 1926-07 to 2006-12: ${1 + cum(F[&#x27;HML&#x27;], &#x27;192607&#x27;, &#x27;200612&#x27;):.2f}; 2007-01 to 2026-10: ${1 + cum(F[&#x27;HML&#x27;], &#x27;200701&#x27;, &#x27;202610&#x27;):.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python factors.py pm.json">           from  mean/yr  vol/yr      t Sharpe  worst month  max drawdown  peak to trough
+Mkt-RF   192607    8.31%  18.35%   4.54   0.45  -28.74% 193109        -84.6%  192908-193206
+SMB      192607    1.96%  10.89%   1.81   0.18  -17.39% 200003        -54.9%  198307-199903
+HML      192607    4.25%  12.30%   3.46   0.35  -13.87% 202003        -57.8%  200612-202009
+Mom      192701    7.32%  16.28%   4.49   0.45  -52.61% 193208        -78.4%  193206-193909
+RMW      196307    2.92%   8.00%   2.91   0.37  -18.93% 200002        -41.8%  199808-200002
+CMA      196307    3.02%   7.21%   3.33   0.42   -7.11% 202207        -28.2%  202212-202510
+average premium by period (% a year, t-statistic in brackets):
+  Mkt-RF   10.27 ( 2.78)    4.16 ( 1.37)    9.47 ( 3.77)
+  SMB       2.37 ( 1.23)    2.78 ( 1.46)    0.92 ( 0.51)
+  HML       5.40 ( 2.17)    5.09 ( 3.01)    2.41 ( 1.28)
+  Mom       7.69 ( 2.46)   10.11 ( 4.43)    4.80 ( 1.76)
+  RMW                       2.24 ( 2.17)    3.45 ( 2.17)
+  CMA                       4.06 ( 3.18)    2.23 ( 1.76)
+  periods: 1926-07 to 1963-06 | 1963-07 to 1990-12 (the sample of Fama and French 1992) | 1991-01 to 2026-10
+  momentum crash, March-May 2009: -49.4%
+  value, January 2018-October 2020: -43.2%
+  value, November 2020-December 2022: +61.6%
+  momentum, July-August 1932: -74.2%
+  HML growth of $1, 1926-07 to 2006-12: $48.49; 2007-01 to 2026-10: $0.71</pre>
+
+  <p>The table shows each factor's character. The market has the highest premium and the deepest drawdown, −84.6% from 1929 to 1932. Momentum earned 7.32% a year, almost as much as the market, but crashed twice: −74.2% in July and August 1932 and −49.4% from March to May 2009. Both crashes came as markets rebounded from a collapse: the losers that momentum was short were the most beaten-down, highest-risk stocks, and they rose fastest. SMB has the weakest record: 1.96% a year over the century and 0.92% since 1991, with a t-statistic of 0.51. Profitability and investment are newer and have held up better since 1991 than size and value.</p>
+
+  <div class="demo"><div class="demo-head"><span>🧭</span><h4>Factor History</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-factors"></div></div>
+
+  <details class="deep"><summary>Why might these premia exist? Risk, behaviour and frictions</summary><div class="deep-body">
+    <p>There are three kinds of explanation, and the debate between them is not settled. <b>Risk</b>: value companies are often distressed or have inflexible assets that do badly in recessions, so investors demand a premium to hold them; momentum's crashes are a risk of their own. <b>Behaviour</b>: investors extrapolate, overpaying for glamorous growth and underpaying for dull or troubled firms, then correct slowly; they under-react to news, which creates momentum. <b>Frictions</b>: limits on leverage and short selling, benchmarks that penalise tracking error, and career risk stop professional investors from correcting mispricings fully. The answer matters for whether a premium will last. A risk premium should persist, because it pays for bearing something unpleasant. A behavioural one may shrink as it becomes known and capital chases it, which is the subject of PM2.4.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM2.2</span>
+    <ol>
+      <li>Momentum averaged 7.32% a year with 16.28% volatility over 1,198 months. Find its Sharpe ratio and t-statistic.</li>
+      <li>A new factor has a Sharpe ratio of 0.3. How many years of data does it need for a t-statistic of 2? Of 3?</li>
+      <li>In Factor History, show only momentum from 2005 to 2014. What was the largest drawdown, and between which months?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(7.32/16.28 = 0.45\); years \(1{,}198/12 = 99.8\); \(t = 0.45 \times \sqrt{99.8} = 4.49\).</p>
+      <p><b>2.</b> \((2/0.3)^2 = 44\) years; \((3/0.3)^2 = 100\) years.</p>
+      <p><b>3.</b> −57.8%, from November 2008 to September 2009. Momentum's short side was full of the stocks that had fallen most in 2008, and they rebounded fastest when the market turned in March 2009.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The factors">
+    <div class="q" data-answer="3">
+      <div class="q-text">HML is long…</div>
+      <div class="q-opts"><button class="q-opt">Small stocks</button><button class="q-opt">Recent winners</button><button class="q-opt">Profitable firms</button><button class="q-opt">High book-to-market (value) stocks</button></div>
+      <div class="q-explain">High minus low book-to-market: value minus growth.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A factor with an annual Sharpe ratio of 0.25 observed for 64 years has a t-statistic of…</div>
+      <div class="q-opts"><button class="q-opt">2.0</button><button class="q-opt">16.0</button><button class="q-opt">0.25</button><button class="q-opt">4.0</button></div>
+      <div class="q-explain">\(0.25 \times \sqrt{64} = 2.0\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Momentum's worst crashes, in 1932 and 2009, came when…</div>
+      <div class="q-opts"><button class="q-opt">Markets were at a peak</button><button class="q-opt">Interest rates rose sharply</button><button class="q-opt">Markets rebounded sharply after a collapse</button><button class="q-opt">Value stocks fell</button></div>
+      <div class="q-explain">The beaten-down losers it was short rose fastest in the rebound.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Over 1991–2026, the factor with the weakest premium in this data was…</div>
+      <div class="q-opts"><button class="q-opt">The market</button><button class="q-opt">Size (SMB)</button><button class="q-opt">Profitability (RMW)</button><button class="q-opt">Momentum</button></div>
+      <div class="q-explain">SMB: 0.92% a year, t = 0.51.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="regressions">
+  <div class="section-head">
+    <span class="section-num">PM2.3</span>
+    <div><h2>Factor Regressions and Alpha</h2><p>Explaining a portfolio's return with several factors at once, and what is left over.</p></div>
+  </div>
+
+  <p class="lead-p">A factor regression puts a portfolio's excess return on the left and several factor returns on the right. The slopes, called <b>loadings</b>, describe the portfolio's style: how much market it carries, whether it leans small or large, value or growth, towards profitable firms or away from them. The intercept is the alpha: average return that none of the factors explains. The same portfolio can have a large alpha under one model and none under another, because alpha is only defined relative to a model.</p>
+
+  <div class="defn"><span class="defn-term">Factor loading</span><p>The coefficient on a factor in the regression: the portfolio's exposure to it. A loading of 0.5 on HML means the portfolio behaves as if half a unit of the value-minus-growth portfolio were added to it.</p></div>
+  <div class="defn"><span class="defn-term">Return decomposition</span><p>The portfolio's average excess return split into each loading times its factor's average premium, plus alpha. It shows where the return came from.</p></div>
+
+  <div class="eq"><span class="eq-label">A multi-factor regression and its decomposition</span>
+    $$\begin{aligned} R_{p,t} - r_{f,t} &amp;= \alpha + \sum_k \beta_k f_{k,t} + \varepsilon_t \\ \overline{R_p - r_f} &amp;= \alpha + \sum_k \beta_k \bar f_k \end{aligned}$$
+    <dl class="eq-legend"><dt>\(f_{k,t}\)</dt><dd>return of factor \(k\) in month \(t\) (for the market, its excess return)</dd><dt>\(\beta_k\)</dt><dd>loading on factor \(k\)</dd><dt>\(\bar f_k\)</dt><dd>the factor's average over the same months</dd></dl>
+    <p class="eq-plain">With an intercept, least squares makes the second line hold exactly in the sample: average return equals alpha plus each exposure times its premium.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Where consumer staples' return came from, July 1963 to October 2026 (real data)</div><div class="w-body">
+    <p>The consumer staples industry portfolio (food, drink, tobacco and household goods) earned an average excess return of 7.71% a year over 760 months.</p>
+    <ol class="w-steps">
+      <li><b>CAPM.</b> Beta 0.76; the market premium averaged 7.17%. Explained: \(0.76 \times 7.17 = 5.45\%\). Alpha \(7.71 - 5.45 = 2.26\%\) a year, with t = 2.04. On the CAPM, staples look like a winner.</li>
+      <li><b>Five-factor loadings.</b> Market 0.86, SMB 0.09, HML −0.04, RMW 0.56, CMA 0.41.</li>
+      <li><b>Contributions.</b> Market \(0.864 \times 7.17 = 6.20\); SMB \(0.089 \times 2.18 = 0.19\); HML \(-0.042 \times 3.58 = -0.15\); RMW \(0.561 \times 2.92 = 1.64\); CMA \(0.413 \times 3.02 = 1.25\). Total 9.13%.</li>
+      <li><b>Alpha.</b> \(7.71 - 9.13 = -1.42\%\) a year, t = −1.49.</li>
+    </ol>
+    <div class="answer">The CAPM alpha of 2.26% was not a free lunch: staples are profitable companies that invest conservatively, and those two exposures earned 2.89% a year between them. Once they are counted, staples earned slightly less than their exposures imply. The same portfolio has a "significant" positive alpha under one model and an insignificant negative one under another.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="models.py: CAPM, three- and five-factor regressions, with and without momentum">&quot;&quot;&quot;Factor regressions of the ten industry portfolios: CAPM, Fama-French three-factor (+ momentum) and five-factor
+(+ momentum) models. Run: python models.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, sys
+from regress import align, ols
+
+MODELS = {&quot;CAPM&quot;: [&quot;Mkt-RF&quot;], &quot;FF3&quot;: [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;], &quot;FF3+Mom&quot;: [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;Mom&quot;],
+          &quot;FF5&quot;: [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RMW&quot;, &quot;CMA&quot;], &quot;FF5+Mom&quot;: [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RMW&quot;, &quot;CMA&quot;, &quot;Mom&quot;]}
+
+def factor_set(D, model):
+    &quot;&quot;&quot;Factors from the matching file: the five-factor file&#x27;s own SMB and HML for FF5 models.&quot;&quot;&quot;
+    five = model.startswith(&quot;FF5&quot;)
+    src = D[&quot;ff5&quot;] if five else {k: dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][k])) for k in (&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RF&quot;)}
+    f = {k: src[k] for k in MODELS[model] if k != &quot;Mom&quot;}
+    if &quot;Mom&quot; in MODELS[model]: f[&quot;Mom&quot;] = D[&quot;mom&quot;]
+    return f, src[&quot;RF&quot;]
+
+def run(D, target, model, start=&quot;000000&quot;, end=&quot;999999&quot;):
+    &quot;&quot;&quot;Regress the target&#x27;s excess return on the model&#x27;s factors, months aligned by date.&quot;&quot;&quot;
+    f, rf = factor_set(D, model)
+    ex = {m: v - rf[m] for m, v in target.items() if m in rf}
+    names = list(f)
+    ms, cols = align(ex, *[f[k] for k in names])
+    keep = [i for i, m in enumerate(ms) if start &lt;= m &lt;= end]
+    if len(keep) &lt; len(names) + 12:
+        raise ValueError(f&quot;{len(keep)} months between {start} and {end}: too few to estimate {len(names) + 1} coefficients&quot;)
+    r = ols([cols[0][i] for i in keep], [[c[i] for i in keep] for c in cols[1:]])
+    r.update(names=names, start=ms[keep[0]], end=ms[keep[-1]])
+    return r
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1]))
+    for c in (&quot;HiTec&quot;, &quot;Enrgy&quot;, &quot;Utils&quot;, &quot;NoDur&quot;):
+        print(f&quot;{c}, 1963-07 to 2026-10 (loadings; alpha in % a year; t-statistics in brackets):&quot;)
+        for model in MODELS:
+            r = run(D, D[&quot;ind&quot;][c], model, &quot;196307&quot;)
+            load = &quot;  &quot;.join(f&quot;{n} {b:5.2f} ({t:5.1f})&quot; for n, b, t in zip(r[&quot;names&quot;], r[&quot;b&quot;][1:], r[&quot;t&quot;][1:]))
+            print(f&quot;  {model:8s} alpha {12 * r[&#x27;b&#x27;][0]:6.2f}% ({r[&#x27;t&#x27;][0]:5.2f})  R2 {r[&#x27;r2&#x27;]:.2f}  {load}&quot;)
+    print(&quot;alphas of all ten industries, 1963-07 to 2026-10, % a year (t):&quot;)
+    for model in (&quot;CAPM&quot;, &quot;FF3+Mom&quot;, &quot;FF5+Mom&quot;):
+        rs = {c: run(D, D[&quot;ind&quot;][c], model, &quot;196307&quot;) for c in D[&quot;ind_cols&quot;]}
+        sig = sum(abs(r[&quot;t&quot;][0]) &gt; 2 for r in rs.values())
+        print(f&quot;  {model:8s} &quot; + &quot; &quot;.join(f&quot;{c} {12 * r[&#x27;b&#x27;][0]:+.1f} ({r[&#x27;t&#x27;][0]:+.1f})&quot; for c, r in rs.items()) + f&quot; | |t| &gt; 2: {sig}&quot;)
+    r = run(D, D[&quot;ind&quot;][&quot;HiTec&quot;], &quot;FF5+Mom&quot;, &quot;201611&quot;)
+    print(f&quot;HiTec, last ten years ({r[&#x27;start&#x27;]}-{r[&#x27;end&#x27;]}), FF5+Mom: alpha {12 * r[&#x27;b&#x27;][0]:.2f}% a year (t {r[&#x27;t&#x27;][0]:.2f}), R2 {r[&#x27;r2&#x27;]:.2f}, &quot;
+          + &quot;, &quot;.join(f&quot;{n} {b:.2f}&quot; for n, b in zip(r[&quot;names&quot;], r[&quot;b&quot;][1:])))</pre>
+  <pre data-lang="text" data-title="Output: python models.py pm.json">HiTec, 1963-07 to 2026-10 (loadings; alpha in % a year; t-statistics in brackets):
+  CAPM     alpha   0.32% ( 0.23)  R2 0.75  Mkt-RF  1.24 ( 47.6)
+  FF3      alpha   2.74% ( 2.28)  R2 0.82  Mkt-RF  1.13 ( 48.0)  SMB  0.18 (  5.1)  HML -0.54 (-15.9)
+  FF3+Mom  alpha   3.44% ( 2.83)  R2 0.82  Mkt-RF  1.11 ( 46.7)  SMB  0.17 (  5.1)  HML -0.57 (-16.2)  Mom -0.07 ( -3.0)
+  FF5      alpha   4.85% ( 4.15)  R2 0.84  Mkt-RF  1.07 ( 45.3)  SMB  0.07 (  2.1)  HML -0.36 ( -8.1)  RMW -0.32 ( -7.3)  CMA -0.43 ( -6.5)
+  FF5+Mom  alpha   5.33% ( 4.51)  R2 0.84  Mkt-RF  1.06 ( 44.5)  SMB  0.07 (  2.1)  HML -0.38 ( -8.5)  RMW -0.32 ( -7.2)  CMA -0.41 ( -6.3)  Mom -0.05 ( -2.3)
+Enrgy, 1963-07 to 2026-10 (loadings; alpha in % a year; t-statistics in brackets):
+  CAPM     alpha   2.45% ( 1.16)  R2 0.37  Mkt-RF  0.84 ( 21.3)
+  FF3      alpha   0.01% ( 0.01)  R2 0.44  Mkt-RF  0.93 ( 23.6)  SMB -0.10 ( -1.7)  HML  0.54 (  9.4)
+  FF3+Mom  alpha  -0.31% (-0.15)  R2 0.44  Mkt-RF  0.94 ( 23.3)  SMB -0.10 ( -1.7)  HML  0.55 (  9.3)  Mom  0.03 (  0.8)
+  FF5      alpha  -1.84% (-0.90)  R2 0.46  Mkt-RF  0.98 ( 23.8)  SMB  0.00 (  0.0)  HML  0.35 (  4.6)  RMW  0.26 (  3.4)  CMA  0.40 (  3.6)
+  FF5+Mom  alpha  -1.99% (-0.96)  R2 0.46  Mkt-RF  0.98 ( 23.6)  SMB  0.00 (  0.0)  HML  0.36 (  4.6)  RMW  0.26 (  3.4)  CMA  0.40 (  3.5)  Mom  0.02 (  0.4)
+Utils, 1963-07 to 2026-10 (loadings; alpha in % a year; t-statistics in brackets):
+  CAPM     alpha   1.99% ( 1.36)  R2 0.33  Mkt-RF  0.52 ( 19.2)
+  FF3      alpha   0.56% ( 0.40)  R2 0.40  Mkt-RF  0.61 ( 22.3)  SMB -0.20 ( -4.9)  HML  0.33 (  8.2)
+  FF3+Mom  alpha   0.02% ( 0.02)  R2 0.41  Mkt-RF  0.62 ( 22.3)  SMB -0.19 ( -4.9)  HML  0.34 (  8.5)  Mom  0.06 (  2.0)
+  FF5      alpha  -0.88% (-0.63)  R2 0.42  Mkt-RF  0.65 ( 23.0)  SMB -0.14 ( -3.3)  HML  0.19 (  3.6)  RMW  0.17 (  3.3)  CMA  0.35 (  4.5)
+  FF5+Mom  alpha  -1.24% (-0.88)  R2 0.43  Mkt-RF  0.66 ( 22.9)  SMB -0.14 ( -3.3)  HML  0.21 (  3.8)  RMW  0.17 (  3.2)  CMA  0.34 (  4.4)  Mom  0.04 (  1.5)
+NoDur, 1963-07 to 2026-10 (loadings; alpha in % a year; t-statistics in brackets):
+  CAPM     alpha   2.26% ( 2.04)  R2 0.64  Mkt-RF  0.76 ( 37.0)
+  FF3      alpha   1.51% ( 1.38)  R2 0.66  Mkt-RF  0.80 ( 37.5)  SMB -0.08 ( -2.5)  HML  0.17 (  5.5)
+  FF3+Mom  alpha   1.44% ( 1.29)  R2 0.66  Mkt-RF  0.80 ( 36.8)  SMB -0.08 ( -2.5)  HML  0.17 (  5.4)  Mom  0.01 (  0.3)
+  FF5      alpha  -1.42% (-1.49)  R2 0.75  Mkt-RF  0.86 ( 44.8)  SMB  0.09 (  3.2)  HML -0.04 ( -1.2)  RMW  0.56 ( 15.7)  CMA  0.41 (  7.8)
+  FF5+Mom  alpha  -1.30% (-1.34)  R2 0.75  Mkt-RF  0.86 ( 44.1)  SMB  0.09 (  3.2)  HML -0.05 ( -1.3)  RMW  0.56 ( 15.7)  CMA  0.42 (  7.8)  Mom -0.01 ( -0.7)
+alphas of all ten industries, 1963-07 to 2026-10, % a year (t):
+  CAPM     NoDur +2.3 (+2.0) Durbl -0.9 (-0.4) Manuf -0.0 (-0.0) Enrgy +2.5 (+1.2) HiTec +0.3 (+0.2) Telcm -0.6 (-0.4) Shops +1.3 (+1.1) Hlth +2.7 (+1.9) Utils +2.0 (+1.4) Other -0.7 (-0.8) | |t| &gt; 2: 1
+  FF3+Mom  NoDur +1.4 (+1.3) Durbl +0.5 (+0.2) Manuf -0.9 (-1.1) Enrgy -0.3 (-0.2) HiTec +3.4 (+2.8) Telcm -0.3 (-0.2) Shops +2.0 (+1.7) Hlth +3.2 (+2.3) Utils +0.0 (+0.0) Other -2.1 (-2.7) | |t| &gt; 2: 3
+  FF5+Mom  NoDur -1.3 (-1.3) Durbl +0.5 (+0.2) Manuf -2.1 (-2.6) Enrgy -2.0 (-1.0) HiTec +5.3 (+4.5) Telcm +0.1 (+0.1) Shops +0.4 (+0.4) Hlth +1.5 (+1.1) Utils -1.2 (-0.9) Other -2.3 (-3.0) | |t| &gt; 2: 3
+HiTec, last ten years (201611-202610), FF5+Mom: alpha 4.74% a year (t 2.39), R2 0.92, Mkt-RF 1.15, SMB -0.26, HML -0.24, RMW -0.13, CMA -0.25, Mom 0.02</pre>
+
+  <p>Technology runs the other way. Its CAPM alpha is 0.32% a year, but its loadings on value (−0.36), profitability (−0.32) and investment (−0.43) are all negative under the five-factor model: technology companies trade at high prices relative to book, have had lower measured profitability (heavy spending on research is expensed, which depresses operating profit), and invest aggressively. Those factors have positive premia, so the model expects technology to earn less than the market alone suggests, and its alpha rises to 5.33% with t = 4.51. That is not evidence of skill: these are industry portfolios, not managers. It shows where the five-factor model fails to price a group of stocks. Across all ten industries, three have |t| above 2 under the five-factor model with momentum, against one under the CAPM.</p>
+
+  <div class="demo"><div class="demo-head"><span>🔬</span><h4>Factor Regression</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-regress"></div></div>
+
+  <details class="deep"><summary>Standard errors that respect the data: heteroskedasticity, autocorrelation and overlap</summary><div class="deep-body">
+    <p>The standard errors in this chapter are ordinary least squares standard errors, which assume the residuals are independent and have the same variance every month. Financial returns violate both: volatility clusters, so some months are far noisier than others, and residuals can be correlated over time. The usual remedy is a <b>heteroskedasticity- and autocorrelation-consistent</b> estimator, such as Newey and West's, which widens the standard errors when the assumptions fail. With monthly factor regressions the correction is usually modest. It becomes essential when returns overlap, for example annual returns measured every month, where each observation shares eleven months with the next and naive t-statistics can be several times too large. A result that is significant only with naive standard errors is not significant.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM2.3</span>
+    <ol>
+      <li>A portfolio has loadings of 1.1 on the market, 0.3 on SMB and −0.2 on HML, and earned an average excess return of 9.0% a year. Using premia of 7.17% (market), 1.73% (SMB) and 3.58% (HML), find its three-factor alpha.</li>
+      <li>In the Factor Regression lab, choose Energy and compare CAPM with FF3 over 1964–2026. What happens to the alpha, and which loading explains it?</li>
+      <li>Why can adding a factor raise a portfolio's alpha rather than lower it?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Explained \(1.1(7.17) + 0.3(1.73) - 0.2(3.58) = 7.887 + 0.519 - 0.716 = 7.69\%\). Alpha \(9.0 - 7.69 = 1.31\%\).</p>
+      <p><b>2.</b> The CAPM alpha of about 2.5% a year falls to about zero, because energy loads about 0.54 on HML: it behaves like a value portfolio, and value's premium accounts for its extra return.</p>
+      <p><b>3.</b> If the portfolio loads negatively on a factor with a positive premium, the factor lowers the return the model expects, so more of the actual return is left as alpha. Technology's loadings on HML, RMW and CMA do exactly this.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Factor regressions">
+    <div class="q" data-answer="2">
+      <div class="q-text">A fund loads 0.6 on HML. That means it…</div>
+      <div class="q-opts"><button class="q-opt">Holds 60% value stocks</button><button class="q-opt">Earned 60% of the value premium as alpha</button><button class="q-opt">Moves as if 0.6 units of the value-minus-growth portfolio were added to it</button><button class="q-opt">Has a beta of 0.6</button></div>
+      <div class="q-explain">A loading is an exposure to the long-short factor, not a holding percentage.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Consumer staples' alpha went from +2.26% (CAPM) to −1.42% (five factors) mainly because of their loadings on…</div>
+      <div class="q-opts"><button class="q-opt">Profitability and investment</button><button class="q-opt">Size</button><button class="q-opt">Momentum</button><button class="q-opt">The market</button></div>
+      <div class="q-explain">RMW 0.56 and CMA 0.41 contributed 2.89% a year.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">An alpha is defined…</div>
+      <div class="q-opts"><button class="q-opt">Independently of any model</button><button class="q-opt">As the average return</button><button class="q-opt">As return above the risk-free rate</button><button class="q-opt">Relative to a chosen model and its factors</button></div>
+      <div class="q-explain">Change the factors and the alpha changes.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Naive t-statistics are most misleading when…</div>
+      <div class="q-opts"><button class="q-opt">Data are monthly and non-overlapping</button><button class="q-opt">Returns overlap, such as annual returns sampled monthly</button><button class="q-opt">The sample is very long</button><button class="q-opt">R² is high</button></div>
+      <div class="q-explain">Overlapping observations are not independent, so the effective sample is far smaller.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="premia-real">
+  <div class="section-head">
+    <span class="section-num">PM2.4</span>
+    <div><h2>Are the Premia Real?</h2><p>Data mining, multiple testing, and what happened after the factors were published.</p></div>
+  </div>
+
+  <p class="lead-p">Academic finance has published hundreds of variables that seem to predict stock returns, a collection sometimes called the <b>factor zoo</b>. Most cannot all be real. Researchers try many ideas, journals favour significant results, and with enough tries some variable will look significant by chance. Three tests separate the durable from the accidental: a higher bar for significance, evidence from data the discoverers did not use, and what happened after the result was published and money followed it.</p>
+
+  <div class="defn"><span class="defn-term">Multiple testing</span><p>Testing many hypotheses on the same data. With 5% significance each, about one test in twenty passes by chance even if nothing is real.</p></div>
+  <div class="defn"><span class="defn-term">Out-of-sample evidence</span><p>Performance in data not used to find the result: earlier or later periods, other countries, other asset classes.</p></div>
+
+  <div class="eq"><span class="eq-label">The chance of a false discovery</span>
+    $$P(\text{at least one } |t| > c) = 1 - (1 - p_c)^N$$
+    <dl class="eq-legend"><dt>\(N\)</dt><dd>number of independent strategies tested, none with a real premium</dd><dt>\(p_c\)</dt><dd>probability that one of them passes threshold \(c\) by chance: 5% for \(|t| > 2\), 0.27% for \(|t| > 3\)</dd></dl>
+    <p class="eq-plain">Test twenty worthless ideas at the usual 5% level and the chance that at least one looks significant is 64%. Raising the bar to t = 3 cuts it to about 5%. This is why Harvey, Liu and Zhu argued in 2016 that a new factor should clear t = 3.</p>
+  </div>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>% a year (t)</th><th>1926–1963</th><th>1963–1990</th><th>1991–2026</th></tr></thead>
+    <tbody>
+      <tr><td>Market</td><td>10.27 (2.78)</td><td>4.16 (1.37)</td><td>9.47 (3.77)</td></tr>
+      <tr><td>SMB</td><td>2.37 (1.23)</td><td>2.78 (1.46)</td><td>0.92 (0.51)</td></tr>
+      <tr><td>HML</td><td>5.40 (2.17)</td><td>5.09 (3.01)</td><td>2.41 (1.28)</td></tr>
+      <tr><td>Momentum</td><td>7.69 (2.46)</td><td>10.11 (4.43)</td><td>4.80 (1.76)</td></tr>
+      <tr><td>RMW</td><td></td><td>2.24 (2.17)</td><td>3.45 (2.17)</td></tr>
+      <tr><td>CMA</td><td></td><td>4.06 (3.18)</td><td>2.23 (1.76)</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="worked"><div class="w-head">Before, during and after the discovery of value (real data)</div><div class="w-body">
+    <p>Fama and French's 1992 paper used U.S. data from July 1963 to December 1990, the middle column.</p>
+    <ol class="w-steps">
+      <li><b>In sample.</b> HML 5.09% a year, t = 3.01; momentum, documented in 1993 on a similar period, 10.11% with t = 4.43.</li>
+      <li><b>Before.</b> Data from 1926 to 1963, assembled later, show HML at 5.40% (t = 2.17) and momentum at 7.69% (t = 2.46): the premia existed before anyone looked for them, which is evidence against pure data mining.</li>
+      <li><b>After.</b> Since 1991: HML 2.41% (t = 1.28), momentum 4.80% (t = 1.76), SMB 0.92% (t = 0.51). Each premium is roughly half its in-sample size or less.</li>
+      <li><b>Profitability.</b> RMW was found later, and has earned more after 1991 (3.45%) than in the earlier sample (2.24%).</li>
+    </ol>
+    <div class="answer">The pattern matches the wider evidence. McLean and Pontiff studied 97 published predictors and found their returns were on average about a quarter lower in the years between the end of the study's sample and publication, and more than half lower after publication. Some of that decline is statistical (published results are the lucky draws), and some is investors trading the premium away. A premium that survives in earlier data, in other countries and after publication, even at a smaller size, deserves more trust than one that only exists in its discovery sample.</div>
+  </div></div>
+
+  <p>The size premium is the cautionary case. It was among the first anomalies documented, in 1981, and was a founding factor of the three-factor model. Since 1991 it has earned less than 1% a year and is statistically indistinguishable from zero in this data. Researchers still debate whether it survives once very small, illiquid stocks are excluded or once it is combined with quality. Its history is a reason to treat any factor's long-run average as an upper estimate of its future premium, particularly after costs.</p>
+
+  <details class="deep"><summary>Crowding: when everyone owns the same factor</summary><div class="deep-body">
+    <p>As factor investing grew, more capital held the same long and short positions. In August 2007, many quantitative equity funds lost heavily within days, though markets were calm, as some funds sold to raise cash and their selling hurt others holding the same positions: the "quant quake" studied by Khandani and Lo. Crowding can be measured by how expensive the long side is relative to the short side (the "value spread" of a factor), by short interest, or by how similar funds' holdings have become. Value's long drawdown to 2020 ended with the value spread at historically wide levels, which a few practitioners pointed to as a sign of future returns; the 61.6% rebound that followed is consistent with that view but one episode is not proof. Factor timing, adjusting exposures by such signals, is difficult: the evidence for it is much weaker than the evidence for the premia themselves.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM2.4</span>
+    <ol>
+      <li>A researcher tests 50 independent strategies, none with a real premium. What is the chance that at least one shows |t| above 2? How many are expected to?</li>
+      <li>Using the table, by what percentage did each of HML, momentum and SMB fall from 1963–1990 to 1991–2026?</li>
+      <li>Give two reasons why a premium might be smaller after publication, one statistical and one economic.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(1 - 0.95^{50} = 92.3\%\); \(50 \times 0.05 = 2.5\) expected.</p>
+      <p><b>2.</b> HML \(1 - 2.41/5.09 = 53\%\); momentum \(1 - 4.80/10.11 = 53\%\); SMB \(1 - 0.92/2.78 = 67\%\).</p>
+      <p><b>3.</b> Statistical: the published estimate is selected for being large, so it overstates the true premium (the winner's curse), and the future reverts towards the truth. Economic: investors learn of it and trade on it, raising the prices of the long side and lowering the premium.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Are the premia real?">
+    <div class="q" data-answer="1">
+      <div class="q-text">With 20 independent worthless strategies tested at the 5% level, the chance of at least one false positive is about…</div>
+      <div class="q-opts"><button class="q-opt">5%</button><button class="q-opt">64%</button><button class="q-opt">20%</button><button class="q-opt">100%</button></div>
+      <div class="q-explain">\(1 - 0.95^{20} = 64\%\).</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">That the value premium appears in 1926–1963 data is evidence…</div>
+      <div class="q-opts"><button class="q-opt">That it was data-mined</button><button class="q-opt">That it will last for ever</button><button class="q-opt">That it is a risk premium</button><button class="q-opt">Against it being only an accident of the discovery sample</button></div>
+      <div class="q-explain">Out-of-sample support, though it cannot say why the premium exists.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Harvey, Liu and Zhu suggested new factors should clear a t-statistic of about…</div>
+      <div class="q-opts"><button class="q-opt">3.0</button><button class="q-opt">1.0</button><button class="q-opt">2.0</button><button class="q-opt">10.0</button></div>
+      <div class="q-explain">A higher hurdle to allow for the many factors tested.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">After publication, predictors' returns on average…</div>
+      <div class="q-opts"><button class="q-opt">Rose</button><button class="q-opt">Disappeared completely</button><button class="q-opt">Fell by more than half, but did not vanish on average</button><button class="q-opt">Were unchanged</button></div>
+      <div class="q-explain">McLean and Pontiff's finding: lower, but on average still positive.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="practice">
+  <div class="section-head">
+    <span class="section-num">PM2.5</span>
+    <div><h2>Factors in Practice</h2><p>Judging managers, building products, and testing the code that does both.</p></div>
+  </div>
+
+  <p class="lead-p">On the buy side, factor models are used every day in three ways. They describe a portfolio's exposures, so that a team knows whether its stock picks are really one large bet on value or on the market. They judge managers: how much of a fund's return could have been bought cheaply as factor exposure, and whether what is left is large and reliable enough to pay a fee for. And they underlie products, from "smart beta" index funds that tilt towards a factor to the risk models of PM4.</p>
+
+  <div class="defn"><span class="defn-term">Style analysis</span><p>Explaining a fund's returns with factor or index returns to infer what it holds and how it is managed, without seeing its holdings.</p></div>
+  <div class="defn"><span class="defn-term">Smart beta</span><p>A rules-based, usually long-only portfolio that tilts towards one or more factors, such as a value or quality index fund. It captures part of a paper factor's premium, at low cost.</p></div>
+
+  <div class="eq"><span class="eq-label">How much of a fund is active</span>
+    $$\text{TE}_{\text{resid}} = \sigma_p \sqrt{1 - R^2}, \qquad \text{IR} = \frac{\alpha}{\text{TE}_{\text{resid}}}$$
+    <dl class="eq-legend"><dt>\(\sigma_p\)</dt><dd>the fund's volatility</dd><dt>\(R^2\)</dt><dd>from the factor regression</dd><dt>\(\text{TE}_{\text{resid}}\)</dt><dd>volatility of the part the factors do not explain</dd><dt>\(\text{IR}\)</dt><dd>information ratio of the alpha</dd></dl>
+    <p class="eq-plain">The residual is the only part of the fund the factors cannot replicate. Its size says how active the fund really is, and the alpha per unit of it says how good that activity has been.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A fund review (illustrative fund, real factor premia)</div><div class="w-body">
+    <p>Ten years of monthly net returns for a fund charging 1.2% a year give: market loading 1.05, SMB 0.35, HML 0.40, momentum −0.10, alpha 1.8% a year with t = 1.1, R² 0.93. The fund's volatility is 18%.</p>
+    <ol class="w-steps">
+      <li><b>Exposure.</b> Long-run premia (July 1963 to October 2026): market 7.17%, SMB 1.73%, HML 3.58%, momentum 7.11%. The exposures would have earned \(1.05(7.17) + 0.35(1.73) + 0.40(3.58) - 0.10(7.11) = 7.53 + 0.61 + 1.43 - 0.71 = 8.86\%\) a year over that history.</li>
+      <li><b>Active part.</b> \(18\% \times \sqrt{1 - 0.93} = 4.76\%\) a year of residual volatility.</li>
+      <li><b>Information ratio.</b> \(1.8/4.76 = 0.38\). The t-statistic of 1.1 is consistent with \(0.38 \times \sqrt{10} = 1.2\).</li>
+      <li><b>Before fees.</b> The alpha before the 1.2% fee was about 3.0% a year.</li>
+    </ol>
+    <div class="answer">Most of the fund's risk, 93% of its variance, is factor exposure that a set of index and factor funds could replicate for a fraction of the fee. The active part has added value so far, but ten years with t = 1.1 cannot separate skill from luck. A reasonable review would keep watching, compare the fee for the 4.76% of active risk with alternatives, and ask the manager what the small-cap and value tilts are for, since the factor premia earned from them do not need a stock picker.</div>
+  </div></div>
+
+  <p>Paper factors are not investable as printed. They are long-short, they are rebalanced without trading costs, their short sides include small, illiquid stocks that are expensive or impossible to borrow, and the smallest stocks carry much of some premia. Smart-beta funds hold only the long side, at sensible sizes, and capture a part of the premium. Any factor's historical premium in this chapter should be treated as an upper bound for what a real portfolio can keep after costs.</p>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant, and three lessons came out of it: a real bug in the first draft, a real surprise in the data, and a deliberately planted error to show what the tests catch.</p>
+  <p><b>The real bug: a perfect fit.</b> The first version of the regression function computed each t-statistic as the coefficient divided by its standard error. On real data that always works. The first test fed it noiseless data, where the regression fits exactly and every standard error is zero, and the function crashed:</p>
+  <pre data-lang="text" data-title="Output: python test_pm2.py pm.json, with the first version of regress.py (folders removed from the paths)">Traceback (most recent call last):
+  File &quot;test_pm2.py&quot;, line 30, in &lt;module&gt;
+    r = ols(y, X)
+  File &quot;regress_v1.py&quot;, line 27, in ols
+    return dict(b=b, se=se, t=[bi / si for bi, si in zip(b, se)], r2=r2, resid=e, T=T)
+  File &quot;regress_v1.py&quot;, line 27, in &lt;listcomp&gt;
+    return dict(b=b, se=se, t=[bi / si for bi, si in zip(b, se)], r2=r2, resid=e, T=T)
+ZeroDivisionError: float division by zero</pre>
+  <p>The fix gives a perfect fit an infinite t-statistic with the coefficient's sign, which is the correct limit:</p>
+  <pre data-lang="diff" data-title="The fix to the first regression function">--- regress_v1.py	2026-12-22 09:52:09.205571000 +0530
++++ regress.py	2026-12-22 09:52:09.159769300 +0530
+@@ -1,5 +1,4 @@
+-&quot;&quot;&quot;The first version of regress.py, kept to show the error the tests catch: on a perfect fit the standard errors are zero.
+-Ordinary least squares with standard errors, and factor series aligned by month.
++&quot;&quot;&quot;Ordinary least squares with standard errors, and factor series aligned by month.
+ Series are dicts keyed &#x27;YYYYMM&#x27; with returns in percent, as published in Kenneth French&#x27;s files.&quot;&quot;&quot;
+ import math
+ from frontier import solve
+@@ -24,7 +23,8 @@
+     se = [math.sqrt(s2 * inv[i][i]) for i in range(k)]
+     ybar = sum(y) / T
+     r2 = 1 - sum(x * x for x in e) / sum((v - ybar) ** 2 for v in y)
+-    return dict(b=b, se=se, t=[bi / si for bi, si in zip(b, se)], r2=r2, resid=e, T=T)
++    t = [bi / si if si &gt; 0 else math.copysign(math.inf, bi) for bi, si in zip(b, se)]   # a perfect fit has no error
++    return dict(b=b, se=se, t=t, r2=r2, resid=e, T=T)
+ 
+ def window(months, start, end):
+     return [i for i, m in enumerate(months) if start &lt;= m &lt;= end]</pre>
+  <p>Nobody would run a real factor regression with a perfect fit, so this would never have appeared in practice. But a degenerate case is where code written quickly tends to break, and the same fault would crash a screen that regresses one series on itself or on a copy, a common accident when columns are mislabelled. The test that exercised the extreme case found it on the first run.</p>
+  <p><b>The real surprise: two files, two markets.</b> French's three-factor and five-factor files both contain the market's excess return and the T-bill rate. The data check compared them month by month. The T-bill rates agree in all 760 overlapping months. The market returns differ in 168 months, by up to 0.07 percentage points, presumably because the files are built or updated separately; the library's notes do not explain the difference. The difference is tiny, but code that takes the market from one file and the other factors from the second mixes two constructions. Here each model uses the factors from its own file, the test allows the known difference of up to 0.1 point and would fail on anything larger, and the discrepancy is reported rather than hidden.</p>
+  <p><b>The planted error: lining up by position.</b> To show what the round-trip test detects, we wrote a deliberately broken version of the model runner, <code>models_v1.py</code>. It was not a mistake in a real first draft. It lines the series up by position, cutting each to the length of the shortest, instead of matching months. That is an easy shortcut when every series looks like a list of numbers:</p>
+  <pre data-lang="python" data-title="models_v1.py: the deliberately broken runner, kept to show what the tests catch">&quot;&quot;&quot;A shortcut version of models.py, kept to show what the tests catch: series are lined up by position, each
+cut to the length of the shortest, instead of by month.&quot;&quot;&quot;
+from models import MODELS, factor_set
+from regress import ols
+
+def run(D, target, model, start=&quot;000000&quot;, end=&quot;999999&quot;):
+    f, rf = factor_set(D, model)
+    names = list(f)
+    ex = [v - r for v, r in zip(target.values(), rf.values())]
+    cols = [ex] + [list(f[k].values()) for k in names]
+    n = min(len(c) for c in cols)
+    cols = [c[:n] for c in cols]
+    months = sorted(target)[:n]
+    keep = [i for i, m in enumerate(months) if start &lt;= m &lt;= end]
+    r = ols([cols[0][i] for i in keep], [[c[i] for i in keep] for c in cols[1:]])
+    r.update(names=names, start=months[keep[0]], end=months[keep[-1]])
+    return r</pre>
+  <p>The series start at different dates: the industries and the three factors in July 1926, momentum in January 1927, the five-factor file in July 1963. Lined up by position, each industry month is paired with a factor month from six months or 37 years away. For technology with the five-factor model, the broken version reports an alpha of 7.99% with an R² of 0.02, ending in October 1989: obviously wrong. With three factors and momentum it is wrong more quietly: an alpha of 2.59% (t = 2.14) instead of 3.44%, a momentum loading of 0.01 instead of −0.07, and a sample that ends in April 2026 instead of October. Those numbers look plausible. The test that caught both builds a portfolio from known loadings on the real factors and checks that every model recovers them exactly:</p>
+  <pre data-lang="python" data-title="test_pm2.py: data cross-checks and properties of the regression code">&quot;&quot;&quot;Checks on the French data and properties of the regression code on random cases.
+Run: python test_pm2.py &lt;pm.json&gt; [models module, default models]&quot;&quot;&quot;
+import importlib, json, random, sys
+from regress import ols, align
+from factors import stats
+MO = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;models&quot;)
+D = json.load(open(sys.argv[1]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data: the two French files agree where they overlap; no missing values; months consecutive in every series
+mk3 = dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;Mkt-RF&quot;])); rf3 = dict(zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;RF&quot;]))
+for m, v in D[&quot;ff5&quot;][&quot;Mkt-RF&quot;].items():
+    check(&quot;T-bill identical in the 3- and 5-factor files&quot;, D[&quot;ff5&quot;][&quot;RF&quot;][m] == rf3[m])
+    check(&quot;market within 0.1 percentage point in the two files (they differ slightly)&quot;, abs(v - mk3[m]) &lt; 0.1)
+nxt = lambda m: f&quot;{int(m[:4]) + (m[4:] == &#x27;12&#x27;)}{int(m[4:]) % 12 + 1:02d}&quot;
+for s in [D[&quot;mom&quot;], D[&quot;ff5&quot;][&quot;CMA&quot;]] + [D[&quot;ind&quot;][c] for c in D[&quot;ind_cols&quot;]]:
+    ks = sorted(s)
+    check(&quot;every series has consecutive months and no missing values&quot;, all(nxt(a) == b for a, b in zip(ks, ks[1:])) and None not in s.values())
+
+rng = random.Random(58)
+for _ in range(200):
+    # 2. OLS: exact on noiseless data; residuals orthogonal to regressors; R2 in [0, 1] and never falls when a regressor is added
+    T, k = rng.randint(30, 300), rng.randint(1, 5)
+    X = [[rng.gauss(0, 4) for _ in range(T)] for _ in range(k)]
+    b = [rng.uniform(-2, 2) for _ in range(k + 1)]
+    y = [b[0] + sum(b[j + 1] * X[j][t] for j in range(k)) for t in range(T)]
+    r = ols(y, X)
+    check(&quot;noiseless data: coefficients recovered exactly&quot;, all(abs(p - q) &lt; 1e-8 for p, q in zip(r[&quot;b&quot;], b)))
+    yn = [v + rng.gauss(0, 3) for v in y]
+    r = ols(yn, X)
+    check(&quot;residuals sum to zero and are orthogonal to every regressor&quot;, abs(sum(r[&quot;resid&quot;])) &lt; 1e-7 and all(abs(sum(e * x for e, x in zip(r[&quot;resid&quot;], c))) &lt; 1e-6 for c in X))
+    r2 = ols(yn, X + [[rng.gauss(0, 1) for _ in range(T)]])[&quot;r2&quot;]
+    check(&quot;R-squared between 0 and 1, and never lower with an extra regressor&quot;, 0 &lt;= r[&quot;r2&quot;] &lt;= 1 and r2 &gt;= r[&quot;r2&quot;] - 1e-12)
+    if k == 1:
+        mx, my = sum(X[0]) / T, sum(yn) / T
+        cv = sum((a - mx) * (c - my) for a, c in zip(X[0], yn)); vr = sum((a - mx) ** 2 for a in X[0])
+        check(&quot;one regressor: slope = covariance / variance&quot;, abs(r[&quot;b&quot;][1] - cv / vr) &lt; 1e-9)
+    # 3. Round trip on the real factors: a portfolio built from known loadings, months aligned by date, is recovered exactly
+    model = rng.choice(list(MO.MODELS))
+    f, rf = MO.factor_set(D, model)
+    load = {n: rng.uniform(-1, 1.5) for n in f}; a = rng.uniform(-0.3, 0.3)
+    months = sorted(set.intersection(*(set(f[n]) for n in f)))
+    target = {m: rf[m] + a + sum(load[n] * f[n][m] for n in f) for m in sorted(D[&quot;ind&quot;][&quot;NoDur&quot;]) if m in months}
+    full = {m: D[&quot;ind&quot;][&quot;NoDur&quot;][m] for m in D[&quot;ind&quot;][&quot;NoDur&quot;]}
+    full.update(target)                              # the target exists for every month; the factors start later
+    start = rng.choice([&quot;000000&quot;, &quot;197001&quot;, &quot;199501&quot;])
+    try:
+        res = MO.run(D, full, model, start)
+        ok = abs(res[&quot;b&quot;][0] - a) &lt; 1e-8 and all(abs(res[&quot;b&quot;][j + 1] - load[n]) &lt; 1e-8 for j, n in enumerate(res[&quot;names&quot;]))
+    except Exception:
+        ok = False                                   # a crash counts as a failure
+    check(&quot;known loadings on the real factors are recovered (months matched by date)&quot;, ok)
+    # 4. Annualisation: Sharpe ratio x sqrt(years) = t-statistic
+    x = [rng.gauss(0.5, 4) for _ in range(rng.randint(24, 600))]
+    s = stats(x)
+    check(&quot;annualised Sharpe x sqrt(years) equals the t-statistic&quot;, abs(s[&quot;sharpe&quot;] * (len(x) / 12) ** 0.5 - s[&quot;t&quot;]) &lt; 1e-9)
+
+print(f&quot;module {MO.__name__}: data checks plus 200 random cases&quot;)
+for k, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {k}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_pm2.py pm.json">module models: data checks plus 200 random cases
+  PASS  T-bill identical in the 3- and 5-factor files
+  PASS  market within 0.1 percentage point in the two files (they differ slightly)
+  PASS  every series has consecutive months and no missing values
+  PASS  noiseless data: coefficients recovered exactly
+  PASS  residuals sum to zero and are orthogonal to every regressor
+  PASS  R-squared between 0 and 1, and never lower with an extra regressor
+  PASS  known loadings on the real factors are recovered (months matched by date)
+  PASS  annualised Sharpe x sqrt(years) equals the t-statistic
+  PASS  one regressor: slope = covariance / variance</pre>
+  <pre data-lang="text" data-title="Output: python test_pm2.py pm.json models_v1">module models_v1: data checks plus 200 random cases
+  PASS  T-bill identical in the 3- and 5-factor files
+  PASS  market within 0.1 percentage point in the two files (they differ slightly)
+  PASS  every series has consecutive months and no missing values
+  PASS  noiseless data: coefficients recovered exactly
+  PASS  residuals sum to zero and are orthogonal to every regressor
+  PASS  R-squared between 0 and 1, and never lower with an extra regressor
+  FAIL  known loadings on the real factors are recovered (months matched by date)  (126 failures)
+  PASS  annualised Sharpe x sqrt(years) equals the t-statistic
+  PASS  one regressor: slope = covariance / variance</pre>
+  <p>Every property of least squares passes on the broken version, because its regression is correct; only its data are wrong. Only the round trip through real, misaligned data finds it. Common errors to look for in factor code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Series lined up by position, not date</td><td>Plausible but wrong loadings</td></tr>
+      <tr><td>Raw returns instead of excess returns</td><td>Alpha absorbs the T-bill rate</td></tr>
+      <tr><td>Percent and decimal mixed</td><td>Loadings off by 100 times</td></tr>
+      <tr><td>Monthly alpha reported as annual</td><td>Alpha twelve times too small</td></tr>
+      <tr><td>Volatility annualised by 12, not √12</td><td>Sharpe ratios far too low</td></tr>
+      <tr><td>Factors taken from two different files</td><td>Constructions silently mixed</td></tr>
+      <tr><td>Annual rows of the file read as months</td><td>Huge outliers in the data</td></tr>
+      <tr><td>No guard for short windows or perfect fits</td><td>Crashes or meaningless output</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, factor regression code:</p>
+  <pre data-lang="text" data-title="A prompt for testing factor regression code">Below is Python code that reads monthly factor and portfolio returns from
+several files and runs factor regressions (CAPM, three-factor, five-factor,
+with and without momentum), reporting coefficients, standard errors,
+t-statistics and R-squared.
+
+Do not rewrite it. Instead:
+
+1. List every assumption it makes about the data: units (percent or
+   decimal), the date format, which series start and end when, how
+   missing values are marked, and how series from different files are
+   matched to each other.
+2. List the cases where the regression code could fail or mislead: a
+   perfect fit, a singular matrix, too few months for the number of
+   factors, and series of different lengths.
+3. Write a round-trip test on the real factor data: build a portfolio from
+   known loadings and a known alpha, months matched by date, run every
+   model on it, and check that the loadings come back exactly. Include
+   start dates before some factors begin.
+4. Write tests, on at least 200 random cases, for properties of least
+   squares that do not depend on the code&#x27;s own formulas: exact recovery
+   on noiseless data, residuals orthogonal to every regressor, and
+   R-squared never falling when a regressor is added. A crash counts as a
+   failure; print each failure with its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise PM2.5</span>
+    <ol>
+      <li>A fund with 15% volatility has an R² of 0.96 against a four-factor model and an alpha of 1.0% a year. Find its residual volatility and information ratio.</li>
+      <li>How many years would the fund in question 1 need for its alpha to reach t = 2, if the alpha and residual stay the same?</li>
+      <li>In the lab, run Technology with FF5 from 1964 and then FF3+Mom. Explain the change in alpha using the loadings.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(15 \times \sqrt{0.04} = 3.0\%\); IR \(1.0/3.0 = 0.33\).</p>
+      <p><b>2.</b> \(t = \text{IR} \sqrt{\text{years}}\), so \((2/0.33)^2 = 36\) years.</p>
+      <p><b>3.</b> Under FF5 technology loads negatively on RMW and CMA, both with positive premia, so the model expects less and the alpha is larger (4.75% a year over 1964–2026). FF3+Mom has no profitability or investment factors, so those negative exposures are not counted and the alpha is smaller (3.34%).</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Factors in practice">
+    <div class="q" data-answer="0">
+      <div class="q-text">A fund's factor regression has R² = 0.95. Its returns are…</div>
+      <div class="q-opts"><button class="q-opt">Mostly replicable with factor exposures</button><button class="q-opt">Mostly alpha</button><button class="q-opt">Unrelated to the factors</button><button class="q-opt">Free of market risk</button></div>
+      <div class="q-explain">95% of the variance is explained by the factors.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Why are paper factor premia an upper bound for investors?</div>
+      <div class="q-opts"><button class="q-opt">They include dividends</button><button class="q-opt">They are value-weighted</button><button class="q-opt">They ignore trading costs and shorting constraints, and rely partly on small, illiquid stocks</button><button class="q-opt">They use monthly data</button></div>
+      <div class="q-explain">Real portfolios pay costs and often cannot hold the short side.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The planted position-aligned bug was caught by…</div>
+      <div class="q-opts"><button class="q-opt">The noiseless regression test</button><button class="q-opt">The R² test</button><button class="q-opt">The residual orthogonality test</button><button class="q-opt">A round trip with known loadings on the real, differently dated factors</button></div>
+      <div class="q-explain">The regression itself was correct; only the matching of months was wrong.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">An alpha of 2% with residual volatility of 5% has an information ratio of…</div>
+      <div class="q-opts"><button class="q-opt">2.5</button><button class="q-opt">0.4</button><button class="q-opt">0.1</button><button class="q-opt">10</button></div>
+      <div class="q-explain">\(2/5 = 0.4\).</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">PM2.6</span>
+    <div><h2>Problems and Further Reading</h2><p>Practice on the whole chapter, and where to go deeper.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A stock has a raw beta of 1.5, and another 0.4. Find their Blume-adjusted betas and their CAPM expected returns with a risk-free rate of 4.31% and a market premium of 4.87%, using the adjusted betas.</li>
+      <li><span class="lvl e">warm-up</span>A factor earns 3% a year with 10% volatility. What is its t-statistic after 30 years? How many years are needed for t = 2?</li>
+      <li><span class="lvl m">core</span>A fund earned an average excess return of 9% a year with loadings of 1.0 on the market, 0.4 on SMB, 0.3 on HML and 0.2 on momentum. With premia of 7%, 2%, 4% and 7%, what is its alpha? Which exposure contributed most beyond the market?</li>
+      <li><span class="lvl m">core</span>In the five-factor regression for consumer staples, the RMW loading is 0.56 with t = 15.7. What is its standard error? If RMW's premium had been zero, what would staples' alpha have been, all else equal?</li>
+      <li><span class="lvl h">challenge</span>A manager's monthly residual volatility is 6% and the market's monthly volatility is 4.5%. With 60 months, what is the standard error of beta, and of the annual alpha? How many years would a true alpha of 2% a year need to reach t = 2?</li>
+      <li><span class="lvl h">challenge</span>A firm backtests 20 independent strategies with no real premium. What is the chance that at least one shows |t| above 2? Above 3? Explain what this means for a firm that markets only its best backtest.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(0.67 \times 1.5 + 0.33 = 1.335\) and \(0.67 \times 0.4 + 0.33 = 0.598\). Expected returns \(4.31 + 1.335 \times 4.87 = 10.81\%\) and \(4.31 + 0.598 \times 4.87 = 7.22\%\).</p>
+      <p><b>2.</b> Sharpe 0.3; \(t = 0.3\sqrt{30} = 1.64\). Needed: \((2/0.3)^2 = 44.4\) years.</p>
+      <p><b>3.</b> Explained \(7 + 0.4(2) + 0.3(4) + 0.2(7) = 7 + 0.8 + 1.2 + 1.4 = 10.4\%\). Alpha \(9 - 10.4 = -1.4\%\). Momentum contributed most beyond the market (1.4%), then value (1.2%).</p>
+      <p><b>4.</b> \(0.56/15.7 = 0.036\). RMW contributed \(0.561 \times 2.92 = 1.64\%\) a year; with a zero premium the model would have expected 1.64% less, so the alpha would have been \(-1.42 + 1.64 = +0.22\%\).</p>
+      <p><b>5.</b> \(\text{SE}(\beta) \approx 6/(4.5\sqrt{60}) = 0.17\), a two-standard-error range of about ±0.34. The monthly alpha's standard error is \(6/\sqrt{60} = 0.775\%\), or 9.3% a year. For \(t = 2\) with a monthly alpha of \(2/12 = 0.167\%\) the standard error must be 0.083%, so \(\sqrt{T} = 6/0.083 = 72\): 5,184 months, or 432 years.</p>
+      <p><b>6.</b> \(1 - 0.95^{20} = 64\%\); for \(|t| > 3\) (\(p = 0.0027\)) \(1 - 0.9973^{20} = 5.3\%\). The best of 20 backtests is likely to look significant even if none has a real premium, so its reported t-statistic should be judged against the number of strategies tried, which outsiders are rarely told.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">E. Fama and K. French, "Common Risk Factors in the Returns on Stocks and Bonds"</span><span class="rl-meta">Journal of Financial Economics, 1993</span><span class="rl-why">The three-factor model and how the factors are built.</span></li>
+    <li><span class="rl-title">E. Fama and K. French, "A Five-Factor Asset Pricing Model"</span><span class="rl-meta">Journal of Financial Economics, 2015</span><span class="rl-why">Profitability and investment, and why HML becomes partly redundant.</span></li>
+    <li><span class="rl-title">M. Carhart, "On Persistence in Mutual Fund Performance"</span><span class="rl-meta">Journal of Finance, 1997</span><span class="rl-why">Adds momentum and shows how much of fund performance it explains.</span></li>
+    <li><span class="rl-title">K. Daniel and T. Moskowitz, "Momentum Crashes"</span><span class="rl-meta">Journal of Financial Economics, 2016</span><span class="rl-why">Why momentum crashes after market collapses, as in 1932 and 2009.</span></li>
+    <li><span class="rl-title">C. Harvey, Y. Liu and H. Zhu, "… and the Cross-Section of Expected Returns"</span><span class="rl-meta">Review of Financial Studies, 2016</span><span class="rl-why">The multiple-testing case for a hurdle of t = 3.</span></li>
+    <li><span class="rl-title">R. D. McLean and J. Pontiff, "Does Academic Research Destroy Stock Return Predictability?"</span><span class="rl-meta">Journal of Finance, 2016</span><span class="rl-why">What happens to 97 predictors after publication.</span></li>
+    <li><span class="rl-title">A. Frazzini and L. Pedersen, "Betting Against Beta"</span><span class="rl-meta">Journal of Financial Economics, 2014</span><span class="rl-why">The flat security market line, and a leverage-constraint explanation.</span></li>
+    <li><span class="rl-title">K. French, Data Library</span><span class="rl-meta">mba.tuck.dartmouth.edu/pages/faculty/ken.french</span><span class="rl-why">The data behind this chapter, with the construction of every factor described.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Beta, the factors, regressions, evidence and practice.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="CAPM">E(R) = r_f + β(E(R_m) − r_f). Only market exposure is paid.</div>
+    <div class="flash" data-front="Beta">cov(R_i, R_m)/var(R_m). SE ≈ σ_ε/(σ_m√T). Technology 1.26 ± 0.16 (two SE).</div>
+    <div class="flash" data-front="Blume">0.67β + 0.33: estimates move back towards 1.</div>
+    <div class="flash" data-front="Alpha is noisy">Energy: 17.69% a year with t = 1.50 over five years. Betas are measurable; alphas rarely are.</div>
+    <div class="flash" data-front="SML in data">4.10% + 4.96% × β across industries, against the CAPM's 0% + 8.31% × β: too flat.</div>
+    <div class="flash" data-front="The factors">SMB size, HML value, Mom momentum, RMW profitability, CMA investment: long-short portfolios.</div>
+    <div class="flash" data-front="t of a premium">t = Sharpe × √years. HML: 0.35 × √100.3 = 3.46.</div>
+    <div class="flash" data-front="Value's two halves">$1 → $48.49 (1926–2006); $1 → $0.71 (2007–2026). Then +61.6% to Dec 2022.</div>
+    <div class="flash" data-front="Momentum crashes">−74.2% Jul–Aug 1932; −49.4% Mar–May 2009: rebounds after collapses.</div>
+    <div class="flash" data-front="Decomposition">Mean excess = α + Σ β_k × premium_k. Staples: CAPM α +2.26%, FF5 α −1.42%.</div>
+    <div class="flash" data-front="Alpha depends on the model">Technology: CAPM 0.32%, FF5+Mom 5.33%, because of negative value, profitability and investment loadings.</div>
+    <div class="flash" data-front="Multiple testing">20 worthless tests: 64% chance of |t| > 2 somewhere; 5% for |t| > 3.</div>
+    <div class="flash" data-front="After publication">HML 5.09% → 2.41%; momentum 10.11% → 4.80%; SMB 2.78% → 0.92%.</div>
+    <div class="flash" data-front="Active risk">σ_p√(1 − R²); IR = α / that. R² 0.93, σ 18%: 4.76%.</div>
+    <div class="flash" data-front="Align by date">Series starting at different dates must be matched by month, or loadings come out plausible and wrong.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a factor analysis with t-statistics</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 2 of 5</span>
+    <p><b>What to build.</b> The second folder of your portfolio-management toolkit:</p>
+    <ol>
+      <li><b>A factor data reader</b> for Kenneth French's files: read only the monthly block of each file, mark missing values explicitly, match series by date, check the files against each other where they overlap, and keep the raw files with their download date.</li>
+      <li><b>A beta estimator</b>: beta with its standard error, Blume adjustment and rolling windows for at least five portfolios, with a chart of how each beta has moved.</li>
+      <li><b>A factor history report</b>: mean, volatility, t-statistic, Sharpe ratio and drawdowns for every factor, by sub-period, with a one-page note on the worst episodes.</li>
+      <li><b>A factor analysis</b> of three to five real, publicly reported portfolios (industry or style portfolios from the library, or index funds whose returns are published): regressions under CAPM, three-factor, five-factor and with momentum; loadings and alphas with t-statistics; a return decomposition; and a two-page note judging, for each, what is exposure and what, if anything, might be skill.</li>
+      <li><b>Tests</b>: noiseless recovery, orthogonal residuals, R² monotone, Sharpe × √years = t, and a round trip with known loadings on the real data, including start dates before some factors begin.</li>
+    </ol>
+    <p><b>Quality bar.</b> Every t-statistic is reported with the sample dates and the number of months. Every alpha is stated with its model. At least one test fails on a deliberately broken version kept in the repository. The note says plainly which results would not survive a t = 3 hurdle or a later sub-period. No conclusion is drawn from an alpha with |t| below 2.</p>
+    <p><b>How to publish.</b> Add <code>02-factors/</code> to your <code>portfolio-management-toolkit/</code> repository. The French library's data are free to use for research with acknowledgement; check its terms before republishing the raw files, and consider publishing only the download script and your derived tables. Do not present any analysis as a recommendation to buy or sell a fund or security.</p>
+    <p><b>How to use it in an interview.</b> Expect to be handed a fund's returns or a regression output and asked what the fund really is: its loadings, how much is replicable, whether the alpha is significant and over what period, and whether the fee is justified. Prepare a five-minute walk through one of your analyses, and be ready to explain why the CAPM alpha and the five-factor alpha differ, what happened to value from 2007 to 2020, and why a backtest's t-statistic needs a higher hurdle.</p>
+    <p><b>Time.</b> About 12 to 16 hours. <b>Feeds:</b> PM3 uses factor exposures as constraints and risk budgets, PM4 builds a factor risk model from the same regressions, and PM5 attributes performance to factors.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Beta Estimator, find the industry whose 60-month beta has moved most over the century. What happened to that industry at its extremes?</li>
+      <li>In Factor History, compare profitability (RMW) and value (HML) from 1991 to 2026. Which had the better Sharpe ratio, and the smaller drawdown?</li>
+      <li>In the Factor Regression lab, find an industry whose alpha changes sign between CAPM and FF5. Which loadings explain the change?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-pm-02.js"></script>
+</body>
+</html>

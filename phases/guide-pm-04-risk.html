@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Portfolio Management 4 · Portfolio Risk — The One Guide</title>
+<meta name="description" content="Measuring and controlling portfolio risk on a century of daily U.S. market data: fat tails and volatility clustering; EWMA forecasts; value at risk and expected shortfall with backtests, Kupiec's test and the Basel traffic light; factor risk models and tracking error; stress tests and crisis correlations; volatility targeting, drawdown rules and risk limits; and testing risk code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="60" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Portfolio Management · Chapter 4 · The One Guide Library</span>
+      <h1>Portfolio <span class="accent">Risk</span></h1>
+      <p class="lede">PM1 to PM3 measured risk with one number, volatility, estimated from years of monthly data. Day to day, a buy-side risk team needs more: how volatile the portfolio is now, not on average; how much it could lose on a bad day and on a terrible one; where that risk comes from; what would happen in a repeat of 1987 or 2008; and what to do when the numbers say the portfolio has more risk than it should. This chapter builds those tools on a century of daily market returns, and tests each forecast against what actually happened.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>PM2, PM3</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M110 58 L150 74 L150 112 C150 138 132 154 110 164 C88 154 70 138 70 112 L70 74 Z" fill="rgba(var(--phase-rgb),.25)" stroke="rgba(var(--phase-rgb),.95)" stroke-width="4" stroke-linejoin="round"/><path d="M84 118 L98 104 L110 112 L124 92 L136 100" fill="none" stroke="rgba(var(--phase-rgb),.95)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="num">PM4</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Describe the fat tails and volatility clustering of daily returns, and forecast volatility with rolling and EWMA estimators, judged against what followed</li>
+      <li>Compute value at risk and expected shortfall by historical simulation and the normal model, and backtest them with exception counts, Kupiec's test and the Basel traffic light</li>
+      <li>Build a factor risk model, decompose total and tracking-error risk into factor and specific parts, and check its forecasts out of sample</li>
+      <li>Run historical stress tests on a portfolio, and explain why correlations rise when markets are volatile</li>
+      <li>Design volatility-targeting and drawdown rules and risk limits, and test risk code so that look-ahead in a forecast is caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The data is <b>real</b>: daily returns of the Fama–French market factor and the T-bill rate, and of ten value-weighted U.S. industry portfolios, from Kenneth R. French's Data Library at Dartmouth, 1 July 1926 to 30 October 2026 (built from CRSP data), with the monthly factor and industry files used in PM2 and PM3. The market's daily total return is the market factor plus the T-bill rate. Portfolios in the examples are built from these industries with weights stated in the text; any fund, desk or limit is <b>illustrative</b>, labelled as such. Industry results describe portfolios of many stocks, not any company. Nothing here is a recommendation to buy or sell any security or fund.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The fourth part of your <b>portfolio-management toolkit</b>: a volatility forecaster scored against realised volatility, a VaR and ES engine with a full backtest, a factor risk model with tracking-error decomposition, a stress-test library of historical episodes, and a <b>risk report</b> for a real multi-asset or industry portfolio that a portfolio manager could act on. The full brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="volatility">
+  <div class="section-head">
+    <span class="section-num">PM4.1</span>
+    <div><h2>Volatility: Fat Tails and Clusters</h2><p>What daily returns really look like, and how to forecast how volatile tomorrow will be.</p></div>
+  </div>
+
+  <p class="lead-p">Two facts about daily returns shape every risk model. First, they have <b>fat tails</b>: extreme days happen far more often than a normal distribution allows. Second, <b>volatility clusters</b>: calm days follow calm days and turbulent days follow turbulent ones, so the volatility that matters for tomorrow is the recent one, not the long-run average. Returns themselves are almost unpredictable from one day to the next; the size of returns is quite predictable. That is why risk can be forecast even though prices cannot.</p>
+
+  <div class="defn"><span class="defn-term">Kurtosis</span><p>The average fourth power of standardised returns: 3 for a normal distribution. Higher values mean more of the variance comes from rare, large moves.</p></div>
+  <div class="defn"><span class="defn-term">EWMA volatility</span><p>An exponentially weighted moving average of squared returns, in which yesterday's squared return has weight \(1 - \lambda\) and older ones fade by a factor \(\lambda\) each day. RiskMetrics popularised \(\lambda = 0.94\) for daily data in 1994.</p></div>
+
+  <div class="eq"><span class="eq-label">Rolling and EWMA variance forecasts</span>
+    $$\begin{aligned} \hat\sigma^2_{t,\text{roll}} &amp;= \frac{1}{n}\sum_{k=1}^{n} r_{t-k}^2 \\ \hat\sigma^2_{t} &amp;= \lambda\,\hat\sigma^2_{t-1} + (1-\lambda)\,r_{t-1}^2 \\ &amp;= (1-\lambda)\sum_{k\ge1}\lambda^{k-1} r_{t-k}^2 \end{aligned}$$
+    <dl class="eq-legend"><dt>\(r_t\)</dt><dd>the return on day \(t\)</dd><dt>\(n\)</dt><dd>days in the rolling window</dd><dt>\(\lambda\)</dt><dd>decay factor, between 0 and 1</dd></dl>
+    <p class="eq-plain">Both forecasts for day \(t\) use only returns up to day \(t-1\). The rolling window weights its \(n\) days equally and then drops them suddenly; EWMA weights recent days most and forgets gradually. With \(\lambda = 0.94\) the weights halve every 11 days. The mean daily return is so small that it is usually set to zero.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A century of daily market returns (real data, July 1926 to October 2026)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Scale.</b> 26,360 trading days. Mean 0.043% a day; volatility 1.077% a day, or \(1.077 \times \sqrt{252} = 17.1\%\) a year.</li>
+      <li><b>Tails.</b> Kurtosis 19.1, against 3 for a normal distribution. Days more than 3 standard deviations from the mean: 450, where a normal distribution expects 71. Beyond 4: 194 against 1.7. Beyond 5: 101 against 0.015.</li>
+      <li><b>The worst day.</b> 19 October 1987, −17.41%: 16.2 standard deviations. Then 16 March 2020 (−11.99%), 29 October 1929 (−11.53%), 28 October 1929 (−11.23%) and 6 November 1929 (−9.64%). The best was 15 March 1933, +15.67%; the second best, 13 October 2008, +11.36%, came in the middle of a crash.</li>
+      <li><b>Clustering.</b> The autocorrelation of returns is 0.046 at one day and close to zero after that. The autocorrelation of squared returns is 0.259 at one day, 0.231 at five days and still 0.095 at 21 days.</li>
+      <li><b>Regimes.</b> 21-day volatility peaked at 98% a year in November 1929, 94% in April 2020, and 82% in both November 1987 and October 2008. The EWMA forecast reached its lowest since 1930, 3.5%, on 24 April 1964; on 30 October 2026 it was 10.7%.</li>
+    </ol>
+    <div class="answer">A normal distribution with the right average volatility is badly wrong twice over: in the tails, which are what risk management is for, and in time, because volatility in 1964 and volatility in 2008 differ by a factor of more than twenty. A useful risk number has to be conditional on recent volatility and has to allow for fat tails.</div>
+  </div></div>
+
+  <p>Which forecast works best? Each day from May 1927, each method forecast the volatility of the next 21 days, and the forecast was compared with what was realised. Mean absolute errors, annualised: EWMA with \(\lambda = 0.94\) 4.29 points; EWMA 0.97, 4.36; a 21-day rolling window, 4.50; a 252-day window, 5.10. The ranking is the same measured in log volatility (0.278 to 0.328). The one-year window is the worst because it is still remembering last year's calm, or last year's crisis, long after it has ended. The differences between the short forecasts are small; what matters most is not using a long, equally weighted window.</p>
+
+  <pre data-lang="python" data-title="vol.py: fat tails, clustering, and rolling and EWMA forecasts scored against what followed">&quot;&quot;&quot;Volatility of the U.S. stock market, daily, July 1926 to October 2026 (Kenneth French&#x27;s market factor plus the
+T-bill rate, i.e. the total return of the value-weighted market): fat tails, clustering, and forecasts.
+Run: python vol.py &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+def ewma_var(r, lam=0.94, seed=None):
+    &quot;&quot;&quot;One-day-ahead variance forecasts: v[t] uses returns before day t only. Seeded with the variance of the first
+    20 days (so forecasts start on day 20).&quot;&quot;&quot;
+    v = [None] * len(r)
+    cur = seed if seed is not None else sum(x * x for x in r[:20]) / 20
+    for t in range(20, len(r)):
+        v[t] = cur
+        cur = lam * cur + (1 - lam) * r[t] * r[t]
+    return v
+
+def rolling_var(r, n):
+    &quot;&quot;&quot;Forecast for day t: mean squared return of the n days before t.&quot;&quot;&quot;
+    v = [None] * len(r); s = sum(x * x for x in r[:n])
+    for t in range(n, len(r)):
+        v[t] = s / n
+        s += r[t] * r[t] - r[t - n] * r[t - n]
+    return v
+
+def autocorr(x, lag):
+    m = sum(x) / len(x)
+    num = sum((x[t] - m) * (x[t - lag] - m) for t in range(lag, len(x)))
+    return num / sum((v - m) ** 2 for v in x)
+
+def ncdf(z):
+    return 0.5 * math.erfc(-z / math.sqrt(2))
+
+if __name__ == &quot;__main__&quot;:
+    E = json.load(open(sys.argv[1]))
+    days, r = E[&quot;days&quot;], [x / 100 for x in E[&quot;mkt&quot;]]
+    T = len(r); m = sum(r) / T; sd = math.sqrt(sum((x - m) ** 2 for x in r) / (T - 1))
+    k = sum(((x - m) / sd) ** 4 for x in r) / T
+    print(f&quot;{T} days {days[0]}-{days[-1]}: mean {m:.4%}, volatility {sd:.3%} a day ({sd * math.sqrt(252):.1%} a year), kurtosis {k:.1f} (normal 3)&quot;)
+    order = sorted(range(T), key=lambda t: r[t])
+    print(&quot;  worst days: &quot; + &quot;, &quot;.join(f&quot;{days[t]} {r[t]:+.2%}&quot; for t in order[:5]))
+    print(&quot;  best days:  &quot; + &quot;, &quot;.join(f&quot;{days[t]} {r[t]:+.2%}&quot; for t in order[-5:][::-1]))
+    for z in (3, 4, 5):
+        n = sum(abs(x - m) &gt; z * sd for x in r)
+        print(f&quot;  days beyond {z} standard deviations: {n}; a normal distribution expects {2 * (1 - ncdf(z)) * T:.2g}&quot;)
+    print(f&quot;  19 Oct 1987 was {abs(r[days.index(&#x27;19871019&#x27;)] - m) / sd:.1f} standard deviations from the mean&quot;)
+    # Clustering: returns barely autocorrelated, squared returns strongly
+    print(&quot;  autocorrelation    lag 1   lag 5  lag 21&quot;)
+    print(&quot;  returns          &quot; + &quot; &quot;.join(f&quot;{autocorr(r, L):7.3f}&quot; for L in (1, 5, 21)))
+    sq = [x * x for x in r]
+    print(&quot;  squared returns  &quot; + &quot; &quot;.join(f&quot;{autocorr(sq, L):7.3f}&quot; for L in (1, 5, 21)))
+    # Forecasts against the volatility actually realised over the next 21 days
+    fc = {&quot;EWMA 0.94&quot;: ewma_var(r), &quot;EWMA 0.97&quot;: ewma_var(r, 0.97), &quot;rolling 21 days&quot;: rolling_var(r, 21),
+          &quot;rolling 252 days&quot;: rolling_var(r, 252)}
+    start = 252; real = []
+    for t in range(start, T - 21):
+        real.append(math.sqrt(sum(x * x for x in r[t:t + 21]) / 21))
+    print(f&quot;  forecasting the next 21 days&#x27; volatility, {days[start]}-{days[T - 22]} ({len(real)} forecasts):&quot;)
+    print(f&quot;  {&#x27;&#x27;:18s} {&#x27;mean abs error&#x27;:&gt;15s} {&#x27;error in log vol&#x27;:&gt;17s}&quot;)
+    for name, v in fc.items():
+        f = [math.sqrt(v[t]) for t in range(start, T - 21)]
+        mae = sum(abs(a - b) for a, b in zip(f, real)) / len(f)
+        lg = sum(abs(math.log(a / b)) for a, b in zip(f, real) if b &gt; 0) / len(f)
+        print(f&quot;  {name:18s} {mae * math.sqrt(252):14.2%} {lg:17.3f}&quot;)
+    # The most volatile months
+    ew = fc[&quot;EWMA 0.94&quot;]
+    peaks = []
+    for t in range(21, T):
+        vol21 = math.sqrt(sum(x * x for x in r[t - 20:t + 1]) / 21 * 252)
+        peaks.append((vol21, days[t]))
+    peaks.sort(reverse=True); seen = []
+    for v, d in peaks:
+        if all(abs(int(d[:4]) * 12 + int(d[4:6]) - int(s[:4]) * 12 - int(s[4:6])) &gt; 6 for _, s in seen):
+            seen.append((v, d))
+        if len(seen) == 6:
+            break
+    print(&quot;  highest 21-day volatility, a year: &quot; + &quot;, &quot;.join(f&quot;{d} {v:.0%}&quot; for v, d in seen))
+    lo = min(range(days.index(&quot;19300102&quot;), T), key=lambda t: ew[t])
+    print(f&quot;  lowest EWMA volatility since 1930: {math.sqrt(ew[lo] * 252):.1%} on {days[lo]}; on {days[-1]}: {math.sqrt(ew[-1] * 252):.1%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python vol.py pm34.json">26360 days 19260701-20261030: mean 0.0430%, volatility 1.077% a day (17.1% a year), kurtosis 19.1 (normal 3)
+  worst days: 19871019 -17.41%, 20200316 -11.99%, 19291029 -11.53%, 19291028 -11.23%, 19291106 -9.64%
+  best days:  19330315 +15.67%, 20081013 +11.36%, 19291030 +11.22%, 19311006 +11.15%, 19320921 +10.94%
+  days beyond 3 standard deviations: 450; a normal distribution expects 71
+  days beyond 4 standard deviations: 194; a normal distribution expects 1.7
+  days beyond 5 standard deviations: 101; a normal distribution expects 0.015
+  19 Oct 1987 was 16.2 standard deviations from the mean
+  autocorrelation    lag 1   lag 5  lag 21
+  returns            0.046   0.006  -0.007
+  squared returns    0.259   0.231   0.095
+  forecasting the next 21 days&#x27; volatility, 19270505-20261001 (26087 forecasts):
+                      mean abs error  error in log vol
+  EWMA 0.94                   4.29%             0.278
+  EWMA 0.97                   4.36%             0.281
+  rolling 21 days             4.50%             0.294
+  rolling 252 days            5.10%             0.328
+  highest 21-day volatility, a year: 19291115 98%, 20200406 94%, 19871110 82%, 20081028 82%, 19311013 71%, 19321014 68%
+  lowest EWMA volatility since 1930: 3.5% on 19640424; on 20261030: 10.7%</pre>
+
+  <div class="demo"><div class="demo-head"><span>🌊</span><h4>Volatility Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-vol"></div></div>
+
+  <details class="deep"><summary>GARCH, and why the square root of time is only an approximation</summary><div class="deep-body">
+    <p>EWMA is a special case of the GARCH(1,1) model, \(\sigma^2_t = \omega + \alpha r_{t-1}^2 + \beta\sigma^2_{t-1}\), with \(\omega = 0\) and \(\alpha + \beta = 1\). With \(\omega &gt; 0\) and \(\alpha + \beta &lt; 1\), GARCH forecasts revert towards a long-run variance \(\omega/(1 - \alpha - \beta)\), which makes its forecasts for weeks and months ahead more sensible than EWMA's, which assume today's volatility persists for ever. Extensions let negative returns raise volatility more than positive ones (the leverage effect, visible in this data as volatility spiking in sell-offs). The usual rule for scaling a one-day risk number to \(h\) days, multiplying by \(\sqrt{h}\), assumes independent returns with constant volatility. Over the full sample the 99% one-day loss was 3.07%; times \(\sqrt{10}\) that is 9.71%, while the actual 99% loss over non-overlapping 10-day periods was 10.07%: close, but slightly too low, because bad days cluster.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM4.1</span>
+    <ol>
+      <li>Yesterday's EWMA variance forecast implied 1.2% daily volatility, and yesterday's return was −3%. With \(\lambda = 0.94\), what is today's forecast, daily and annualised?</li>
+      <li>In the Volatility Lab, compare 1 year from 2017 and 1 year from 2020. How do volatility, kurtosis and the number of days beyond 3 standard deviations compare?</li>
+      <li>Why can a calm year have a higher kurtosis than a crisis year?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(0.94 \times 0.012^2 + 0.06 \times 0.03^2 = 0.00013536 + 0.000054 = 0.00018936\); \(\sqrt{\ } = 1.376\%\) a day, \(\times\sqrt{252} = 21.8\%\) a year.</p>
+      <p><b>2.</b> 2017: volatility 7.2%, kurtosis 5.6, 5 days beyond 3 s.d. (of 251). 2020: volatility 34.5%, kurtosis 10.7, 6 days (of 253). 2020 was almost five times as volatile, but both years had fat tails relative to their own volatility.</p>
+      <p><b>3.</b> Kurtosis is measured relative to the period's own volatility. In a calm year a single ordinary-sized shock is many of that year's standard deviations; in a crisis year big moves are common, so they are less extreme relative to the year's volatility. 1987 had kurtosis 41.8 because one day dominated it.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Volatility">
+    <div class="q" data-answer="1">
+      <div class="q-text">Daily market returns since 1926 have kurtosis of about…</div>
+      <div class="q-opts"><button class="q-opt">3</button><button class="q-opt">19</button><button class="q-opt">0</button><button class="q-opt">1</button></div>
+      <div class="q-explain">19.1, against 3 for a normal distribution.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Volatility clustering shows up in the data as…</div>
+      <div class="q-opts"><button class="q-opt">Strong autocorrelation of returns</button><button class="q-opt">A negative mean</button><button class="q-opt">Kurtosis below 3</button><button class="q-opt">Strong autocorrelation of squared returns</button></div>
+      <div class="q-explain">0.259 at one day for squared returns, against 0.046 for returns.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">With \(\lambda = 0.94\), the weight on a squared return halves roughly every…</div>
+      <div class="q-opts"><button class="q-opt">11 days</button><button class="q-opt">94 days</button><button class="q-opt">2 days</button><button class="q-opt">252 days</button></div>
+      <div class="q-explain">\(0.94^{11} \approx 0.51\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The 252-day rolling window forecast the next month's volatility worst because…</div>
+      <div class="q-opts"><button class="q-opt">It uses too little data</button><button class="q-opt">It ignores the mean</button><button class="q-opt">It keeps remembering old regimes long after they end</button><button class="q-opt">It uses future data</button></div>
+      <div class="q-explain">An equally weighted long window reacts slowly to change.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="var">
+  <div class="section-head">
+    <span class="section-num">PM4.2</span>
+    <div><h2>Value at Risk and Expected Shortfall</h2><p>How much a bad day can cost, and how to check whether the number is honest.</p></div>
+  </div>
+
+  <p class="lead-p">Value at risk answers a narrow question: what loss will be exceeded on only 1 day in 100 (or 1 in 40)? It became the standard risk number in banks in the 1990s because it is one figure in money, comparable across desks. Its weakness is that it says nothing about how bad the bad days are. <b>Expected shortfall</b> answers that: the average loss on the days beyond VaR. Basel's market-risk rules now set capital with 97.5% ES, while VaR remains the number most often reported and backtested. Either number is only as good as its backtest, and backtesting a century of forecasts is the core of this section.</p>
+
+  <div class="defn"><span class="defn-term">Value at risk (VaR)</span><p>At level \(\alpha\) (such as 99%) and horizon one day: the loss that is exceeded with probability \(1 - \alpha\). A 99% one-day VaR of $2 million means losses above $2 million are expected on about 1 day in 100.</p></div>
+  <div class="defn"><span class="defn-term">Exception</span><p>A day on which the actual loss exceeded the VaR forecast for that day. A good 99% model has exceptions on about 1% of days, scattered rather than bunched.</p></div>
+
+  <div class="eq"><span class="eq-label">VaR, ES and two ways to compute them</span>
+    $$\begin{aligned} P(L &gt; \text{VaR}_\alpha) &amp;= 1 - \alpha \\ \text{ES}_\alpha &amp;= E\big[L \mid L \ge \text{VaR}_\alpha\big] \\ \text{normal: } \text{VaR}_\alpha &amp;= z_\alpha\,\hat\sigma_t \\ \text{ES}_\alpha &amp;= \hat\sigma_t\,\frac{\phi(z_\alpha)}{1-\alpha} \\ \text{historical: } \text{VaR}_\alpha &amp;= -r_{(k)}, \quad k = \lceil n(1-\alpha) \rceil \end{aligned}$$
+    <dl class="eq-legend"><dt>\(L\)</dt><dd>the loss, minus the return</dd><dt>\(z_\alpha, \phi\)</dt><dd>the normal quantile (2.326 at 99%) and density</dd><dt>\(\hat\sigma_t\)</dt><dd>the volatility forecast for day \(t\)</dd><dt>\(r_{(k)}\)</dt><dd>the \(k\)-th worst return in the last \(n\) days</dd></dl>
+    <p class="eq-plain">The normal method needs only a volatility forecast but assumes thin tails. Historical simulation assumes the next day is drawn from the last \(n\) days, which captures fat tails but reacts slowly. At 99% on 250 days, VaR is the third-worst return and ES the average of the three worst. For a normal distribution 97.5% ES (2.338σ) is close to 99% VaR (2.326σ), which is why regulators could swap one for the other without raising capital much for thin-tailed portfolios.</p>
+  </div>
+
+  <div class="eq"><span class="eq-label">Backtesting: Kupiec's test and the traffic light</span>
+    $$\begin{aligned} \text{LR} &amp;= -2\ln\frac{(1-p)^{T-x}\,p^{x}}{(1-\hat p)^{T-x}\,\hat p^{x}}, \quad \hat p = \frac{x}{T} \\ \text{LR} &amp;\sim \chi^2_1 \text{ if the model is right} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(x, T\)</dt><dd>exceptions and days</dd><dt>\(p\)</dt><dd>the exception rate the model promises, \(1 - \alpha\)</dd></dl>
+    <p class="eq-plain">The test asks whether the number of exceptions is consistent with the promised rate. The Basel traffic light applies the same idea to 250 days at 99%: 0 to 4 exceptions is green, 5 to 9 yellow (capital multiplier raised), 10 or more red. Kupiec's test ignores timing; Christoffersen's adds a test that an exception is no more likely the day after an exception.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A century of VaR backtests on the U.S. market, 1930–2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Setup.</b> 25,323 days from January 1930. At 99%, a correct model has about 253 exceptions.</li>
+      <li><b>Historical, 250 days:</b> 359 exceptions (1.42%). Historical, 1,000 days: 311 (1.23%). Normal with EWMA: 537 (2.12%). Kupiec's test rejects all three (p below 0.001).</li>
+      <li><b>Clustering.</b> After an exception, the next day was an exception 8.7% of the time for historical 250-day VaR, 9.0% for 1,000 days and 5.6% for EWMA, against about 1% otherwise. Christoffersen's test rejects independence for all three.</li>
+      <li><b>Tails beyond VaR.</b> On exception days the average loss exceeded the ES forecast by 0.33 points (historical 250), 0.13 (1,000) and 0.38 (EWMA): every method's ES was too low on the days it mattered.</li>
+      <li><b>Years.</b> In 2008 historical 250-day VaR had 14 exceptions (red), 1,000-day 25 (red), EWMA 7 (yellow). In 2022: 10 (red), 4 (green), 2 (green). Over 97 years the 250-day method was green in 60, yellow in 32, red in 5; EWMA green in only 38, yellow 48, red 11.</li>
+      <li><b>At 97.5%.</b> Expected 633; historical 250 days 761, 1,000 days 709, EWMA 914.</li>
+    </ol>
+    <div class="answer">No simple method passes a century-long backtest. Historical VaR is too slow, so its exceptions bunch in the early weeks of each crisis; normal VaR reacts quickly but underestimates the tails. The long window looked best in 2022, a slow grinding year, and worst in 2008, a sudden one. In practice, banks combine the two ideas (filtered historical simulation scales past returns by today's volatility), add stressed periods, and treat a backtest as a monitor that triggers review, not as a pass mark.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="var.py: historical and normal VaR and ES, backtested with Kupiec, Christoffersen and the traffic light">&quot;&quot;&quot;Value at risk and expected shortfall for one day, and backtests, on the daily U.S. market return 1926-2026.
+VaR at level a is the loss exceeded on a fraction 1 - a of days; ES is the average loss on those days.
+Every forecast for day t uses only returns before day t.
+Run: python var.py &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from vol import ewma_var
+
+def norm_inv(p):
+    &quot;&quot;&quot;Inverse standard normal (Acklam&#x27;s rational approximation, relative error below 1.2e-9).&quot;&quot;&quot;
+    a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
+    b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01]
+    c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]
+    d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00]
+    if p &lt; 0.02425:
+        q = math.sqrt(-2 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    if p &gt; 1 - 0.02425:
+        return -norm_inv(1 - p)
+    q = p - 0.5; s = q * q
+    return (((((a[0] * s + a[1]) * s + a[2]) * s + a[3]) * s + a[4]) * s + a[5]) * q / (((((b[0] * s + b[1]) * s + b[2]) * s + b[3]) * s + b[4]) * s + 1)
+
+def hs(window, a):
+    &quot;&quot;&quot;Historical simulation: the k-th worst return in the window, k = ceil(n (1 - a)); ES averages the k worst.&quot;&quot;&quot;
+    s = sorted(window); k = max(1, math.ceil(len(s) * (1 - a) - 1e-9))
+    return -s[k - 1], -sum(s[:k]) / k
+
+def normal(var, a):
+    z = norm_inv(a); sd = math.sqrt(var)
+    return z * sd, sd * math.exp(-z * z / 2) / math.sqrt(2 * math.pi) / (1 - a)
+
+def forecasts(r, method, a, window=250, lam=0.94):
+    &quot;&quot;&quot;VaR and ES forecasts for every day (None where there is not enough history).&quot;&quot;&quot;
+    n = len(r); out = [None] * n
+    if method == &quot;hs&quot;:
+        for t in range(window, n):
+            out[t] = hs(r[t - window:t], a)
+    elif method == &quot;ewma&quot;:
+        v = ewma_var(r, lam)
+        for t in range(n):
+            if v[t] is not None and t &gt;= window:
+                out[t] = normal(v[t], a)
+    else:
+        raise ValueError(method)
+    return out
+
+def kupiec(x, T, p):
+    &quot;&quot;&quot;Likelihood-ratio test that the exception rate is p. Returns (LR, p-value, chi-square with 1 degree of freedom).&quot;&quot;&quot;
+    ph = x / T
+    ll0 = (T - x) * math.log(1 - p) + x * math.log(p)
+    ll1 = (T - x) * math.log(1 - ph) + (x * math.log(ph) if x else 0.0) if 0 &lt; ph &lt; 1 else 0.0
+    lr = -2 * (ll0 - ll1)
+    return lr, math.erfc(math.sqrt(max(lr, 0) / 2))
+
+def christoffersen(hits):
+    &quot;&quot;&quot;Independence test: is an exception more likely the day after an exception?&quot;&quot;&quot;
+    n = [[0, 0], [0, 0]]
+    for a, b in zip(hits, hits[1:]):
+        n[a][b] += 1
+    p01 = n[0][1] / max(1, n[0][0] + n[0][1]); p11 = n[1][1] / max(1, n[1][0] + n[1][1])
+    p = (n[0][1] + n[1][1]) / max(1, sum(map(sum, n)))
+    def ll(q, k0, k1):
+        return (k0 * math.log(1 - q) if k0 else 0.0) + (k1 * math.log(q) if k1 else 0.0) if 0 &lt; q &lt; 1 else 0.0
+    lr = -2 * (ll(p, n[0][0] + n[1][0], n[0][1] + n[1][1]) - ll(p01, n[0][0], n[0][1]) - ll(p11, n[1][0], n[1][1]))
+    return lr, math.erfc(math.sqrt(max(lr, 0) / 2)), p01, p11
+
+def zone(x):
+    &quot;&quot;&quot;Basel traffic light for 250 days at 99%: green 0-4 exceptions, yellow 5-9, red 10 or more.&quot;&quot;&quot;
+    return &quot;green&quot; if x &lt;= 4 else &quot;yellow&quot; if x &lt;= 9 else &quot;red&quot;
+
+METHODS = [(&quot;hs&quot;, 250), (&quot;hs&quot;, 1000), (&quot;ewma&quot;, 250)]
+LABEL = {(&quot;hs&quot;, 250): &quot;historical, 250 days&quot;, (&quot;hs&quot;, 1000): &quot;historical, 1000 days&quot;, (&quot;ewma&quot;, 250): &quot;normal, EWMA 0.94&quot;}
+
+if __name__ == &quot;__main__&quot;:
+    E = json.load(open(sys.argv[1]))
+    days, r = E[&quot;days&quot;], [x / 100 for x in E[&quot;mkt&quot;]]
+    t0 = days.index(&quot;19300102&quot;)
+    print(f&quot;one-day VaR and ES, backtested {days[t0]}-{days[-1]} ({len(r) - t0} days)&quot;)
+    for a in (0.99, 0.975):
+        print(f&quot;  level {a:.1%}: expected exceptions {len(r[t0:]) * (1 - a):.0f}&quot;)
+        for key in METHODS:
+            f = forecasts(r, key[0], a, key[1])
+            hits = [int(r[t] &lt; -f[t][0]) for t in range(t0, len(r))]
+            x = sum(hits); T = len(hits)
+            lr, pv = kupiec(x, T, 1 - a)
+            lri, pvi, p01, p11 = christoffersen(hits)
+            es_gap = sum(-r[t] - f[t][1] for t in range(t0, len(r)) if hits[t - t0]) / max(1, x)
+            print(f&quot;    {LABEL[key]:22s} exceptions {x:5d} ({x / T:.2%}); Kupiec p {pv:.3f}; after an exception {p11:.1%}, &quot;
+                  f&quot;otherwise {p01:.1%} (p {pvi:.3f}); loss beyond ES on exception days {es_gap:+.2%}&quot;)
+    # Calendar years at 99%: Basel zones
+    print(&quot;  99% exceptions by year (Basel zone), selected years:&quot;)
+    yrs = sorted({d[:4] for d in days[t0:]})
+    res = {}
+    for key in METHODS:
+        f = forecasts(r, key[0], 0.99, key[1])
+        res[key] = {y: sum(1 for t in range(t0, len(r)) if days[t][:4] == y and r[t] &lt; -f[t][0]) for y in yrs}
+    for y in (&quot;1987&quot;, &quot;2000&quot;, &quot;2008&quot;, &quot;2017&quot;, &quot;2020&quot;, &quot;2022&quot;, &quot;2025&quot;):
+        print(f&quot;    {y}: &quot; + &quot;; &quot;.join(f&quot;{LABEL[k]} {res[k][y]} ({zone(res[k][y])})&quot; for k in METHODS))
+    for k in METHODS:
+        z = [zone(v) for v in res[k].values()]
+        print(f&quot;    {LABEL[k]:22s} years green {z.count(&#x27;green&#x27;)}, yellow {z.count(&#x27;yellow&#x27;)}, red {z.count(&#x27;red&#x27;)} of {len(z)}&quot;)
+    # Square-root-of-time scaling against actual 10-day returns
+    r10 = []
+    for t in range(0, len(r) - 10, 10):
+        g = 1.0
+        for x in r[t:t + 10]:
+            g *= 1 + x
+        r10.append(g - 1)
+    v1 = hs(r, 0.99)[0]; v10 = hs(r10, 0.99)[0]
+    print(f&quot;  full sample, 99%: 1-day VaR {v1:.2%}; x sqrt(10) = {v1 * math.sqrt(10):.2%}; actual 10-day VaR {v10:.2%} &quot;
+          f&quot;(non-overlapping 10-day returns, {len(r10)})&quot;)
+    f = forecasts(r, &quot;ewma&quot;, 0.99)
+    print(f&quot;  on {days[-1]}: 99% VaR, normal EWMA {f[-1][0]:.2%}, ES {f[-1][1]:.2%}; historical 250 days {hs(r[-251:-1], 0.99)[0]:.2%}, ES {hs(r[-251:-1], 0.99)[1]:.2%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python var.py pm34.json">one-day VaR and ES, backtested 19300102-20261030 (25323 days)
+  level 99.0%: expected exceptions 253
+    historical, 250 days   exceptions   359 (1.42%); Kupiec p 0.000; after an exception 8.7%, otherwise 1.3% (p 0.000); loss beyond ES on exception days +0.33%
+    historical, 1000 days  exceptions   311 (1.23%); Kupiec p 0.000; after an exception 9.0%, otherwise 1.1% (p 0.000); loss beyond ES on exception days +0.13%
+    normal, EWMA 0.94      exceptions   537 (2.12%); Kupiec p 0.000; after an exception 5.6%, otherwise 2.0% (p 0.000); loss beyond ES on exception days +0.38%
+  level 97.5%: expected exceptions 633
+    historical, 250 days   exceptions   761 (3.01%); Kupiec p 0.000; after an exception 12.1%, otherwise 2.7% (p 0.000); loss beyond ES on exception days +0.17%
+    historical, 1000 days  exceptions   709 (2.80%); Kupiec p 0.003; after an exception 12.9%, otherwise 2.5% (p 0.000); loss beyond ES on exception days +0.06%
+    normal, EWMA 0.94      exceptions   914 (3.61%); Kupiec p 0.000; after an exception 8.4%, otherwise 3.4% (p 0.000); loss beyond ES on exception days +0.30%
+  99% exceptions by year (Basel zone), selected years:
+    1987: historical, 250 days 7 (yellow); historical, 1000 days 15 (red); normal, EWMA 0.94 6 (yellow)
+    2000: historical, 250 days 6 (yellow); historical, 1000 days 6 (yellow); normal, EWMA 0.94 3 (green)
+    2008: historical, 250 days 14 (red); historical, 1000 days 25 (red); normal, EWMA 0.94 7 (yellow)
+    2017: historical, 250 days 1 (green); historical, 1000 days 0 (green); normal, EWMA 0.94 4 (green)
+    2020: historical, 250 days 8 (yellow); historical, 1000 days 12 (red); normal, EWMA 0.94 12 (red)
+    2022: historical, 250 days 10 (red); historical, 1000 days 4 (green); normal, EWMA 0.94 2 (green)
+    2025: historical, 250 days 4 (green); historical, 1000 days 3 (green); normal, EWMA 0.94 6 (yellow)
+    historical, 250 days   years green 60, yellow 32, red 5 of 97
+    historical, 1000 days  years green 73, yellow 15, red 9 of 97
+    normal, EWMA 0.94      years green 38, yellow 48, red 11 of 97
+  full sample, 99%: 1-day VaR 3.07%; x sqrt(10) = 9.71%; actual 10-day VaR 10.07% (non-overlapping 10-day returns, 2635)
+  on 20261030: 99% VaR, normal EWMA 1.57%, ES 1.80%; historical 250 days 1.80%, ES 2.20%</pre>
+
+  <p>On 30 October 2026 the methods disagreed: normal EWMA put 99% one-day VaR at 1.57% with ES 1.80%; historical simulation on the last 250 days put VaR at 1.80% with ES 2.20%. A disagreement like that is normal and informative. The EWMA number says recent days have been fairly calm; the historical number remembers the larger moves of the past year.</p>
+
+  <div class="demo"><div class="demo-head"><span>🎯</span><h4>VaR Backtester</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-var"></div></div>
+
+  <details class="deep"><summary>Why ES replaced VaR for capital, and why it is harder to backtest</summary><div class="deep-body">
+    <p>VaR has two well-known flaws. It says nothing about losses beyond it: two portfolios with the same VaR can have very different tails, and a trader can sell deep out-of-the-money options to earn premium without raising VaR at all. And it is not always subadditive: the VaR of a combined portfolio can exceed the sum of the parts, which penalises diversification. ES fixes both: it averages the tail, and it is a coherent risk measure in the sense of Artzner and others (1999). Its cost is that it cannot be checked by counting exceptions alone; backtests compare the size of losses on exception days with the ES forecast, as the "loss beyond ES" figures above do, which needs more data to reach a verdict. Under Basel's Fundamental Review of the Trading Book, capital is based on 97.5% ES over liquidity horizons of 10 days or more, calibrated to a period of stress, while desks are still backtested with one-day VaR at 99% and 97.5%.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM4.2</span>
+    <ol>
+      <li>A portfolio of $50 million has a daily volatility forecast of 1.4%. Find the normal 99% one-day VaR and 97.5% ES, with zero mean.</li>
+      <li>A desk had 8 exceptions in 250 days at 99%. What is its Basel zone? Compute Kupiec's LR and say whether it rejects at 5% (the critical value is 3.84).</li>
+      <li>In the VaR Backtester, choose historical 250 days at 99% and switch "window has today" on. What happens to the 1930–2026 exception rate and the Kupiec p-value? Why is the result misleading?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> VaR \(2.326 \times 1.4\% \times 50\text{m} = \$1.63\) million. ES \(2.338 \times 1.4\% \times 50\text{m} = \$1.64\) million.</p>
+      <p><b>2.</b> Yellow. \(\hat p = 0.032\). \(\ln L_0 = 242\ln 0.99 + 8\ln 0.01 = -2.432 - 36.841 = -39.273\); \(\ln L_1 = 242\ln 0.968 + 8\ln 0.032 = -7.871 - 27.536 = -35.407\). \(\text{LR} = 2 \times 3.866 = 7.73 &gt; 3.84\): rejected.</p>
+      <p><b>3.</b> The rate falls from 1.42% to 0.95% and the p-value rises from below 0.001 to 0.436: the model now passes. It passes because each forecast includes the return it is forecasting, so a large loss raises its own VaR. That information is not available at the time of the forecast, so the result is a look-ahead artefact. A backtest that looks too good deserves the same scrutiny as one that looks too bad.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · VaR and ES">
+    <div class="q" data-answer="2">
+      <div class="q-text">At 99% on a 250-day window, historical VaR is…</div>
+      <div class="q-opts"><button class="q-opt">The worst loss</button><button class="q-opt">The average loss</button><button class="q-opt">The third-worst loss</button><button class="q-opt">2.33 times the average loss</button></div>
+      <div class="q-explain">\(k = \lceil 250 \times 0.01 \rceil = 3\).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Ten exceptions in 250 days at 99% puts a bank's model in the…</div>
+      <div class="q-opts"><button class="q-opt">Red zone</button><button class="q-opt">Yellow zone</button><button class="q-opt">Green zone</button><button class="q-opt">No zone: the test needs 1,000 days</button></div>
+      <div class="q-explain">10 or more is red.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Exceptions that bunch together suggest that the model…</div>
+      <div class="q-opts"><button class="q-opt">Is too conservative</button><button class="q-opt">Has the right level</button><button class="q-opt">Uses too much data</button><button class="q-opt">Reacts too slowly to changes in volatility</button></div>
+      <div class="q-explain">After an exception, the next day was an exception 8.7% of the time with historical 250-day VaR.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Expected shortfall improves on VaR because it…</div>
+      <div class="q-opts"><button class="q-opt">Is easier to backtest</button><button class="q-opt">Measures how large losses are beyond the VaR, and rewards diversification</button><button class="q-opt">Ignores the tail</button><button class="q-opt">Is always smaller than VaR</button></div>
+      <div class="q-explain">ES is the average tail loss and is subadditive.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="risk-model">
+  <div class="section-head">
+    <span class="section-num">PM4.3</span>
+    <div><h2>Factor Risk Models and Tracking Error</h2><p>Where a portfolio's risk comes from, and how much of it is a deliberate bet.</p></div>
+  </div>
+
+  <p class="lead-p">A portfolio of 500 stocks has 125,250 variances and covariances. Estimating them all from a few years of data is hopeless, as PM3.2 showed. A <b>factor risk model</b> assumes stocks co-move only through a handful of factors (the market, size, value, industries and so on) and that what is left over is specific to each stock. That cuts the problem to a few thousand numbers, and it does something more useful still: it says <i>which</i> factor each piece of risk comes from. Commercial risk models used by most asset managers are built this way, with dozens of factors. This section builds a small one from PM2's five factors and the ten industries.</p>
+
+  <div class="defn"><span class="defn-term">Specific (idiosyncratic) risk</span><p>The part of an asset's variance not explained by the factors: the variance of its regression residual. In a well-diversified portfolio it largely cancels out; in a concentrated one it does not.</p></div>
+  <div class="defn"><span class="defn-term">Tracking error</span><p>The volatility of the difference between a portfolio's return and its benchmark's: the risk of the active bets. A long-only equity fund typically runs 2% to 6% a year.</p></div>
+
+  <div class="eq"><span class="eq-label">The factor model of covariance and tracking error</span>
+    $$\begin{aligned} r &amp;= B f + \varepsilon \\ \Sigma &amp;= B F B^\top + D \\ a &amp;= w_p - w_b, \qquad x = B^\top a \\ \text{TE}^2 &amp;= a^\top\Sigma a = \underbrace{x^\top F x}_{\text{factor}} + \underbrace{\textstyle\sum_i a_i^2 D_{ii}}_{\text{specific}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(B\)</dt><dd>loadings, one row per asset</dd><dt>\(F\)</dt><dd>covariance of the factors</dd><dt>\(D\)</dt><dd>diagonal matrix of specific variances</dd><dt>\(a\)</dt><dd>active weights against the benchmark</dd><dt>\(x\)</dt><dd>the portfolio's active factor exposures</dd></dl>
+    <p class="eq-plain">The tracking-error variance splits exactly into a factor part and a specific part, and the factor part splits further: factor \(k\) contributes \(x_k (F x)_k\). That tells a manager whether the active risk is the stock picks they intend, or an unintended tilt to a factor.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A five-factor model of the industries, 120 months to October 2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Loadings.</b> Technology: market 1.15, SMB −0.27, HML −0.24, RMW −0.14, CMA −0.25, R² 0.92. Consumer staples: market 0.66, RMW 0.45, CMA 0.49, R² 0.66. Utilities: market 0.56, R² 0.39. Energy: HML 0.86, the strongest value loading.</li>
+      <li><b>Factor share of risk.</b> From 38% (utilities) and 43% (telecoms) to 91% (technology and "other"). Specific volatility from 5.6% a year (other) to 28.6% (durables).</li>
+      <li><b>Fit.</b> The model's correlations differ from the sample's by 0.043 on average.</li>
+      <li><b>Size of the problem.</b> With 10 assets the model needs 75 numbers against the sample's 55; with 500 assets, 3,015 against 125,250; with 3,000 assets, 18,015 against 4.5 million.</li>
+      <li><b>An active portfolio.</b> Equal weights against market weights (end-September 2026). Predicted tracking error 5.52% a year (5.80% with the sample covariance). Factor risk is 54% of it and specific risk 46%. Active exposures: market −0.09, SMB +0.17, HML +0.09, RMW +0.10, CMA +0.20. CMA contributes 19% of the tracking-error variance, HML 13%, SMB 11%, the market 7%, RMW 4%.</li>
+    </ol>
+    <div class="answer">Equal-weighting the industries is not a neutral choice: against the market it is a bet against technology that shows up as tilts to small, value, profitable and conservatively investing companies, and half its active risk comes from those tilts. A manager who meant to make industry bets would want to know that half the tracking error is factor exposure that could be hedged or sized deliberately.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="riskmodel.py: a five-factor risk model, tracking-error decomposition and an out-of-sample check">&quot;&quot;&quot;A factor risk model for the ten industries: regress each industry&#x27;s excess return on the five Fama-French
+factors, then build the covariance as B F B&#x27; + D (loadings, factor covariance, specific variances).
+1. The model on the 120 months to October 2026: loadings, R-squared, and how much of each industry&#x27;s risk is
+   factor risk.
+2. An active portfolio: equal weights against the market-cap benchmark. Tracking error, split into factor and
+   specific parts, and each factor&#x27;s share.
+3. Out of sample: each January 1975-2026, fit on the previous 60 months, predict the tracking error of equal
+   weights against market weights, and compare with the tracking error realised over the next 12 months.
+Run: python riskmodel.py &lt;pm.json&gt; &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from regress import ols
+from shrink import sample_cov
+from frontier import pvar
+
+FACT = [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RMW&quot;, &quot;CMA&quot;]
+
+def fit(D, months):
+    &quot;&quot;&quot;Loadings B (n x k), factor covariance F (k x k), specific variances d (n), R-squared, all monthly in decimals.&quot;&quot;&quot;
+    cols = D[&quot;ind_cols&quot;]
+    X = [[D[&quot;ff5&quot;][f][m] / 100 for f in FACT] for m in months]
+    rf = [D[&quot;ff5&quot;][&quot;RF&quot;][m] / 100 for m in months]
+    B, d, r2 = [], [], []
+    for c in cols:
+        y = [D[&quot;ind&quot;][c][m] / 100 - r for m, r in zip(months, rf)]
+        o = ols(y, [[x[k] for x in X] for k in range(len(FACT))])
+        B.append(o[&quot;b&quot;][1:]); r2.append(o[&quot;r2&quot;])
+        d.append(sum(e * e for e in o[&quot;resid&quot;]) / (len(y) - len(FACT) - 1))
+    F = sample_cov([[x[k] for x in X] for k in range(len(FACT))])
+    return B, F, d, r2
+
+def model_cov(B, F, d):
+    n, k = len(B), len(F)
+    return [[sum(B[i][a] * F[a][b] * B[j][b] for a in range(k) for b in range(k)) + (d[i] if i == j else 0) for j in range(n)] for i in range(n)]
+
+def te_split(a, B, F, d):
+    &quot;&quot;&quot;Tracking-error variance of active weights a: factor part, specific part, and each factor&#x27;s contribution.&quot;&quot;&quot;
+    x = [sum(a[i] * B[i][f] for i in range(len(a))) for f in range(len(F))]      # active factor exposures
+    Fx = [sum(F[f][g] * x[g] for g in range(len(F))) for f in range(len(F))]
+    fac = sum(x[f] * Fx[f] for f in range(len(F)))
+    spec = sum(a[i] ** 2 * d[i] for i in range(len(a)))
+    return fac, spec, [x[f] * Fx[f] for f in range(len(F))], x
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    last = ms.index(&quot;202610&quot;); win = ms[last - 119:last + 1]
+    B, F, d, r2 = fit(D, win)
+    print(f&quot;1. five-factor model, {win[0]}-{win[-1]}&quot;)
+    print(&quot;   industry   &quot; + &quot; &quot;.join(f&quot;{f:&gt;7s}&quot; for f in FACT) + &quot;      R2  factor share of risk  specific vol&quot;)
+    for i, c in enumerate(cols):
+        tot = sum(B[i][a] * F[a][b] * B[i][b] for a in range(5) for b in range(5)) + d[i]
+        print(f&quot;   {c:9s} &quot; + &quot; &quot;.join(f&quot;{b:7.2f}&quot; for b in B[i]) + f&quot;  {r2[i]:6.2f}  {1 - d[i] / tot:19.0%}  {math.sqrt(d[i] * 12):11.1%}&quot;)
+    print(&quot;   factor vols, a year: &quot; + &quot;, &quot;.join(f&quot;{f} {math.sqrt(F[k][k] * 12):.1%}&quot; for k, f in enumerate(FACT)))
+    S = sample_cov([[D[&quot;ind&quot;][c][m] / 100 for m in win] for c in cols])
+    M = model_cov(B, F, d)
+    cs = [S[i][j] / math.sqrt(S[i][i] * S[j][j]) for i in range(10) for j in range(10) if i &lt; j]
+    cm = [M[i][j] / math.sqrt(M[i][i] * M[j][j]) for i in range(10) for j in range(10) if i &lt; j]
+    print(f&quot;   correlations: sample vs model, mean absolute gap {sum(abs(a - b) for a, b in zip(cs, cm)) / len(cs):.3f}&quot;)
+    for n in (10, 500, 3000):
+        print(f&quot;   numbers to estimate with {n} assets: sample covariance {n * (n + 1) // 2:,}; five-factor model {n * 5 + 15 + n:,}&quot;)
+    # 2. Active portfolio
+    capi = E[&quot;mcap_months&quot;].index(&quot;202610&quot;)
+    tot = sum(E[&quot;mcap&quot;][c][capi] for c in cols)
+    wb = [E[&quot;mcap&quot;][c][capi] / tot for c in cols]
+    wp = [0.1] * 10
+    a = [p - b for p, b in zip(wp, wb)]
+    fac, spec, contrib, x = te_split(a, B, F, d)
+    te_model = math.sqrt((fac + spec) * 12); te_sample = math.sqrt(pvar(a, S) * 12)
+    print(f&quot;2. equal weights against market weights (weights end-Sep 2026): predicted tracking error {te_model:.2%} &quot;
+          f&quot;(sample covariance {te_sample:.2%})&quot;)
+    print(f&quot;   factor {fac / (fac + spec):.0%}, specific {spec / (fac + spec):.0%}&quot;)
+    print(&quot;   active exposures: &quot; + &quot;, &quot;.join(f&quot;{f} {v:+.2f}&quot; for f, v in zip(FACT, x)))
+    print(&quot;   share of tracking-error variance: &quot; + &quot;, &quot;.join(f&quot;{f} {v / (fac + spec):+.0%}&quot; for f, v in zip(FACT, contrib)))
+    # 3. Out of sample
+    print(&quot;3. predicted vs realised tracking error, equal weights against market weights, January each year&quot;)
+    rows = []
+    for y in range(1975, 2026):
+        j = ms.index(f&quot;{y}01&quot;)
+        B, F, d, _ = fit(D, ms[j - 60:j])
+        tot = sum(E[&quot;mcap&quot;][c][j] for c in cols)
+        wb = [E[&quot;mcap&quot;][c][j] / tot for c in cols]
+        a = [0.1 - b for b in wb]
+        fac, spec, _, _ = te_split(a, B, F, d)
+        pred = math.sqrt((fac + spec) * 12)
+        act = [sum(a[i] * D[&quot;ind&quot;][c][m] / 100 for i, c in enumerate(cols)) for m in ms[j:j + 12]]
+        mu = sum(act) / 12
+        real = math.sqrt(sum((v - mu) ** 2 for v in act) / 11 * 12)
+        rows.append((y, pred, real))
+    for y, p, r in rows:
+        if y in (1975, 1987, 1999, 2000, 2008, 2020, 2022, 2025):
+            print(f&quot;   {y}: predicted {p:.2%}, realised {r:.2%}&quot;)
+    z = [r / p for _, p, r in rows]
+    print(f&quot;   {len(rows)} years: realised / predicted median {sorted(z)[len(z) // 2]:.2f}; years realised above 1.5x prediction: &quot;
+          f&quot;{sum(v &gt; 1.5 for v in z)}; below 0.67x: {sum(v &lt; 0.67 for v in z)}; correlation of predicted and realised &quot;
+          f&quot;{sum((p - sum(q for _, q, _ in rows) / len(rows)) * (r - sum(s for _, _, s in rows) / len(rows)) for _, p, r in rows) / math.sqrt(sum((p - sum(q for _, q, _ in rows) / len(rows)) ** 2 for _, p, _ in rows) * sum((r - sum(s for _, _, s in rows) / len(rows)) ** 2 for _, _, r in rows)):.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python riskmodel.py pm.json pm34.json">1. five-factor model, 201611-202610
+   industry    Mkt-RF     SMB     HML     RMW     CMA      R2  factor share of risk  specific vol
+   NoDur        0.66    0.05    0.02    0.45    0.49    0.66                  65%         8.4%
+   Durbl        1.51    0.85   -0.48   -0.21   -0.44    0.53                  52%        28.6%
+   Manuf        1.03    0.15    0.14   -0.02    0.25    0.78                  77%         9.0%
+   Enrgy        1.00    0.46    0.86    0.34    0.52    0.59                  58%        20.2%
+   HiTec        1.15   -0.27   -0.24   -0.14   -0.25    0.92                  91%         6.0%
+   Telcm        0.83   -0.11    0.18   -0.15    0.26    0.44                  43%        14.8%
+   Shops        0.95    0.13   -0.24    0.40   -0.04    0.82                  81%         7.6%
+   Hlth         0.69    0.15   -0.30    0.05    0.57    0.52                  51%        10.6%
+   Utils        0.56   -0.06    0.09    0.30    0.31    0.39                  38%        12.1%
+   Other        0.97    0.24    0.42    0.16   -0.15    0.91                  91%         5.6%
+   factor vols, a year: Mkt-RF 15.9%, SMB 10.4%, HML 13.4%, RMW 9.4%, CMA 8.9%
+   correlations: sample vs model, mean absolute gap 0.043
+   numbers to estimate with 10 assets: sample covariance 55; five-factor model 75
+   numbers to estimate with 500 assets: sample covariance 125,250; five-factor model 3,015
+   numbers to estimate with 3000 assets: sample covariance 4,501,500; five-factor model 18,015
+2. equal weights against market weights (weights end-Sep 2026): predicted tracking error 5.52% (sample covariance 5.80%)
+   factor 54%, specific 46%
+   active exposures: Mkt-RF -0.09, SMB +0.17, HML +0.09, RMW +0.10, CMA +0.20
+   share of tracking-error variance: Mkt-RF +7%, SMB +11%, HML +13%, RMW +4%, CMA +19%
+3. predicted vs realised tracking error, equal weights against market weights, January each year
+   1975: predicted 1.37%, realised 2.16%
+   1987: predicted 1.35%, realised 1.45%
+   1999: predicted 2.53%, realised 3.67%
+   2000: predicted 5.15%, realised 10.20%
+   2008: predicted 1.58%, realised 2.49%
+   2020: predicted 2.67%, realised 3.64%
+   2022: predicted 3.68%, realised 4.23%
+   2025: predicted 4.96%, realised 5.26%
+   51 years: realised / predicted median 0.88; years realised above 1.5x prediction: 10; below 0.67x: 8; correlation of predicted and realised 0.77</pre>
+
+  <p>A risk model is a forecast, so it should be backtested like one. Each January from 1975 to 2025 the model was fitted on the previous 60 months and used to predict the next year's tracking error of equal weights against market weights. The predictions and outcomes are correlated (0.77), and the median ratio of realised to predicted is 0.88. But in 10 of 51 years the realised tracking error was more than 1.5 times the prediction, and in 8 less than two thirds of it. The worst miss was 2000: predicted 5.15%, realised 10.20%, as the technology bubble burst and the active bet against technology swung wildly. Risk models are least reliable exactly when the market's structure changes, which is when they are needed most.</p>
+
+  <details class="deep"><summary>Fundamental, statistical and macroeconomic risk models</summary><div class="deep-body">
+    <p>The model here is a <b>time-series</b> model: factor returns are known (French's portfolios) and each asset's loadings are estimated by regression. Most commercial equity models are <b>fundamental</b> (cross-sectional): an asset's loadings are its observable characteristics, such as industry membership, size, book-to-price and momentum, and each period's factor returns are estimated by regressing all stocks' returns on those characteristics. That adapts immediately when a company changes and needs no long return history. <b>Statistical</b> models extract factors from the covariance matrix itself by principal components; they fit well but the factors have no names. <b>Macroeconomic</b> models use surprises in growth, inflation and rates. Multi-asset models combine equity, rates, credit, currency and commodity factors, with the yield-curve factors of the fixed-income guide.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM4.3</span>
+    <ol>
+      <li>A portfolio has active exposure 0.3 to a factor with volatility 12% and −0.2 to a factor with volatility 8%; the factors are uncorrelated. Specific variance of the active positions sums to 0.0004. Find the tracking error and the factor share of it.</li>
+      <li>Two stocks each have market beta 1 and specific volatility 30%; the market's volatility is 16%. Find each stock's volatility and the correlation between them under a one-factor model.</li>
+      <li>Why does the factor share of risk rise as a portfolio holds more stocks?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Factor variance \(0.3^2 \times 0.0144 + 0.2^2 \times 0.0064 = 0.001296 + 0.000256 = 0.001552\). Total \(0.001952\), TE \(4.42\%\). Factor share \(0.001552/0.001952 = 80\%\).</p>
+      <p><b>2.</b> Variance \(0.0256 + 0.09 = 0.1156\), volatility 34%. Covariance \(1 \times 1 \times 0.0256\); correlation \(0.0256/0.1156 = 0.22\).</p>
+      <p><b>3.</b> Specific risks are independent, so their contribution to portfolio variance falls roughly with the number of stocks (\(\sum a_i^2 D_{ii}\) shrinks as weights get smaller), while factor exposures do not diversify away.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Factor risk models">
+    <div class="q" data-answer="1">
+      <div class="q-text">With 500 assets and five factors, the model needs about…</div>
+      <div class="q-opts"><button class="q-opt">125,250 numbers</button><button class="q-opt">3,000 numbers</button><button class="q-opt">500 numbers</button><button class="q-opt">25 numbers</button></div>
+      <div class="q-explain">2,500 loadings, 15 factor covariances and 500 specific variances: 3,015.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Equal-weighted industries against the market had tracking error that was…</div>
+      <div class="q-opts"><button class="q-opt">All specific</button><button class="q-opt">All market risk</button><button class="q-opt">Zero</button><button class="q-opt">About half factor and half specific</button></div>
+      <div class="q-explain">54% factor, 46% specific.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A factor's contribution to tracking-error variance is…</div>
+      <div class="q-opts"><button class="q-opt">\(x_k (F x)_k\)</button><button class="q-opt">\(x_k^2\)</button><button class="q-opt">\(B_k\)</button><button class="q-opt">Its volatility</button></div>
+      <div class="q-explain">The contributions add up to the factor variance \(x^\top F x\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The risk model's largest miss, predicting 5.15% and seeing 10.20%, was in…</div>
+      <div class="q-opts"><button class="q-opt">1987</button><button class="q-opt">2008</button><button class="q-opt">2000</button><button class="q-opt">2022</button></div>
+      <div class="q-explain">The end of the technology bubble changed the structure of the market.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="stress">
+  <div class="section-head">
+    <span class="section-num">PM4.4</span>
+    <div><h2>Stress Tests and Crisis Correlations</h2><p>What a repeat of history would do to today's portfolio, and why diversification thins out in a crisis.</p></div>
+  </div>
+
+  <p class="lead-p">VaR and risk models are statistical: they describe ordinary bad days. A <b>stress test</b> asks a different, concrete question: if a known crisis happened again, what would this portfolio lose? Historical scenarios replay actual episodes on today's holdings; hypothetical scenarios specify shocks that have not happened (rates up 300 basis points, an industry down 40%). Stress tests are easy to explain to an investment committee and they do not depend on a distribution, which is their strength. Their weakness is that the next crisis is never quite the last one.</p>
+
+  <div class="defn"><span class="defn-term">Historical stress test</span><p>Apply the returns each asset earned over a past episode to today's weights. It assumes the positions are held through the episode, with no rebalancing.</p></div>
+  <div class="defn"><span class="defn-term">Correlation breakdown</span><p>The tendency of correlations between risky assets to rise in volatile markets, so that diversification provides least protection when it is most needed.</p></div>
+
+  <div class="eq"><span class="eq-label">Replaying an episode, and diversification when correlations rise</span>
+    $$\begin{aligned} R_p^{\text{episode}} &amp;= \sum_i w_i \Big[\prod_{t \in \text{episode}} (1 + r_{i,t}) - 1\Big] \\ \sigma_p^2 &amp;= \sum_i\sum_j w_i w_j \rho_{ij}\sigma_i\sigma_j \end{aligned}$$
+    <dl class="eq-legend"><dt>\(w_i\)</dt><dd>today's weight in asset \(i\)</dd><dt>\(r_{i,t}\)</dt><dd>its return on each day of the episode</dd><dt>\(\rho_{ij}\)</dt><dd>correlation between assets</dd></dl>
+    <p class="eq-plain">Each asset's return is compounded over the whole episode, so the weights are those at the start. With every correlation equal to 1, portfolio volatility is just the weighted average of the assets' volatilities: no diversification at all.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Six episodes replayed on the industries (real data; weights at end-September 2026)</div><div class="w-body">
+    <div class="table-wrap"><table>
+      <thead><tr><th>Episode</th><th>Days</th><th>Market then</th><th>Today's weights</th><th>Equal</th><th>Worst industry</th></tr></thead>
+      <tbody>
+        <tr><td>Crash of 1929</td><td>15</td><td>−37.0%</td><td>−41.4%</td><td>−36.7%</td><td>Tech −50.0%</td></tr>
+        <tr><td>1929–1932</td><td>804</td><td>−83.9%</td><td>−86.5%</td><td>−80.7%</td><td>Tech −90.8%</td></tr>
+        <tr><td>19 Oct 1987</td><td>1</td><td>−17.4%</td><td>−18.3%</td><td>−17.4%</td><td>Manuf. −20.1%</td></tr>
+        <tr><td>Autumn 2008</td><td>58</td><td>−41.9%</td><td>−43.2%</td><td>−40.8%</td><td>Durables −59.4%</td></tr>
+        <tr><td>Covid crash 2020</td><td>23</td><td>−34.2%</td><td>−33.7%</td><td>−36.3%</td><td>Energy −55.7%</td></tr>
+        <tr><td>2022 bear market</td><td>196</td><td>−24.9%</td><td>−25.2%</td><td>−14.9%</td><td>Durables −37.2%</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><b>Today's weights.</b> Technology is 45.2% of the market, so episodes where technology fell hardest (as in 1929, when the industry was a much smaller group of companies) are worse on today's weights than they were for the market at the time.</li>
+      <li><b>Equal weights</b> did much better in 2022 (−14.9% against −25.2%) because energy rose 53.4% while technology fell 34.5%. In the Covid crash they did worse (−36.3%), because energy fell 55.7%.</li>
+      <li><b>No hiding place.</b> In autumn 2008 the best industry, consumer staples, still fell 28.9%; in 2020 the best, retail, fell 24.8%.</li>
+    </ol>
+    <div class="answer">Within equities, stress tests show the limits of diversification: in sudden crashes every industry falls and the difference between weighting schemes is a few points. Differences matter more in slower episodes driven by one sector, like 2022. A real stress-testing process adds other asset classes, hypothetical scenarios built from today's specific risks, and reverse stress tests that ask what scenario would cause an unacceptable loss.</div>
+  </div></div>
+
+  <p>The correlation numbers in the output come with a lesson about measurement. The obvious way to test whether correlations rise in crises is to compute them on the market's worst days. Doing that on daily data since July 1963 gives 0.59 on the worst 5% of days and 0.58 on the rest, both below the 0.66 on all days together. That looks like evidence against correlation breakdown, but it is an artefact: selecting days by the market's own return truncates the sample, and correlations measured on a truncated sample are biased towards zero (Boyer, Gibson and Loretan, 1997; Forbes and Rigobon, 2002). Grouping by volatility regime instead gives a clean answer. In 63-day blocks, the calmest fifth (market volatility 7% a year) had an average correlation between industries of 0.53; the most volatile fifth (26%) had 0.70. By calendar year, correlation was 0.90 in 1987, 0.84 in 2008 and 0.79 in 2020, against 0.36 in 2017 and 0.35 in 2000. For an equal-weighted portfolio of the industries, moving every correlation from 0.53 to 0.70 raises volatility from 14.1% to 15.8%; at a correlation of 1 it would be 18.6%, the average industry's.</p>
+
+  <pre data-lang="python" data-title="stress.py: historical episodes on today&#x27;s weights, and correlations by regime">&quot;&quot;&quot;Historical stress tests and crisis correlations on the ten industries (daily, value-weighted, 1926-2026).
+1. Replay past episodes on today&#x27;s market weights (end-September 2026) and on equal weights.
+2. Correlations between industries on ordinary days and on the market&#x27;s worst days.
+Run: python stress.py &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+EPISODES = [(&quot;Crash of 1929&quot;, &quot;19291023&quot;, &quot;19291113&quot;), (&quot;1929-1932&quot;, &quot;19290917&quot;, &quot;19320601&quot;),
+            (&quot;19 October 1987&quot;, &quot;19871019&quot;, &quot;19871019&quot;), (&quot;Autumn 2008&quot;, &quot;20080902&quot;, &quot;20081120&quot;),
+            (&quot;Covid crash 2020&quot;, &quot;20200220&quot;, &quot;20200323&quot;), (&quot;2022 bear market&quot;, &quot;20220103&quot;, &quot;20221012&quot;)]
+
+def episode(E, start, end):
+    &quot;&quot;&quot;Compounded return of each industry and of the market from the close before start to the close of end.&quot;&quot;&quot;
+    days = E[&quot;days&quot;]; i, j = days.index(start), days.index(end)
+    out = {}
+    for c, s in list(E[&quot;dind&quot;].items()) + [(&quot;market&quot;, E[&quot;mkt&quot;])]:
+        g = 1.0
+        for x in s[i:j + 1]:
+            g *= 1 + x / 100
+        out[c] = g - 1
+    return out, j - i + 1
+
+def corr_mean(rows):
+    n = len(rows[0]); T = len(rows)
+    m = [sum(r[k] for r in rows) / T for k in range(n)]
+    sd = [math.sqrt(sum((r[k] - m[k]) ** 2 for r in rows) / (T - 1)) for k in range(n)]
+    cs = []
+    for a in range(n):
+        for b in range(a + 1, n):
+            cs.append(sum((r[a] - m[a]) * (r[b] - m[b]) for r in rows) / (T - 1) / (sd[a] * sd[b]))
+    return sum(cs) / len(cs)
+
+if __name__ == &quot;__main__&quot;:
+    E = json.load(open(sys.argv[1]))
+    cols = list(E[&quot;dind&quot;]); k = E[&quot;mcap_months&quot;].index(&quot;202610&quot;)
+    tot = sum(E[&quot;mcap&quot;][c][k] for c in cols)
+    wm = {c: E[&quot;mcap&quot;][c][k] / tot for c in cols}
+    print(&quot;1. episodes replayed (buy and hold through the episode, weights fixed at the start)&quot;)
+    print(f&quot;   {&#x27;episode&#x27;:18s} {&#x27;days&#x27;:&gt;5s} {&#x27;market then&#x27;:&gt;12s} {&#x27;today weights&#x27;:&gt;14s} {&#x27;equal&#x27;:&gt;7s}  worst / best industry&quot;)
+    for name, a, b in EPISODES:
+        r, n = episode(E, a, b)
+        pm = sum(wm[c] * r[c] for c in cols); pe = sum(r[c] for c in cols) / 10
+        lo = min(cols, key=lambda c: r[c]); hi = max(cols, key=lambda c: r[c])
+        print(f&quot;   {name:18s} {n:5d} {r[&#x27;market&#x27;]:12.1%} {pm:14.1%} {pe:7.1%}  {lo} {r[lo]:.1%} / {hi} {r[hi]:.1%}&quot;)
+    r, _ = episode(E, &quot;20220103&quot;, &quot;20221012&quot;)
+    print(&quot;   2022 by industry: &quot; + &quot;, &quot;.join(f&quot;{c} {r[c]:+.1%}&quot; for c in cols))
+    r, _ = episode(E, &quot;20200220&quot;, &quot;20200323&quot;)
+    print(&quot;   2020 by industry: &quot; + &quot;, &quot;.join(f&quot;{c} {r[c]:+.1%}&quot; for c in cols))
+    # 2. Correlations
+    days = E[&quot;days&quot;]; i0 = days.index(&quot;19630701&quot;)
+    rows = [[E[&quot;dind&quot;][c][t] for c in cols] for t in range(i0, len(days))]
+    mk = E[&quot;mkt&quot;][i0:]
+    cut = sorted(mk)[len(mk) // 20]
+    worst = [r for r, m in zip(rows, mk) if m &lt;= cut]; rest = [r for r, m in zip(rows, mk) if m &gt; cut]
+    print(f&quot;2. average correlation between industries, daily, {days[i0]}-{days[-1]}: all days {corr_mean(rows):.2f}; &quot;
+          f&quot;market&#x27;s worst 5% of days {corr_mean(worst):.2f}; the other 95% {corr_mean(rest):.2f}&quot;)
+    print(&quot;   by calendar year, selected: &quot; + &quot;, &quot;.join(
+        f&quot;{y} {corr_mean([r for r, d in zip(rows, days[i0:]) if d[:4] == y]):.2f}&quot;
+        for y in (&quot;1972&quot;, &quot;1987&quot;, &quot;1995&quot;, &quot;2000&quot;, &quot;2005&quot;, &quot;2008&quot;, &quot;2017&quot;, &quot;2020&quot;, &quot;2022&quot;, &quot;2025&quot;)))
+    # Correlation by regime: non-overlapping 63-day blocks, sorted by the market&#x27;s volatility in the block
+    blocks = []
+    for s0 in range(0, len(rows) - 62, 63):
+        mb = mk[s0:s0 + 63]; mm = sum(mb) / 63
+        blocks.append((math.sqrt(sum((x - mm) ** 2 for x in mb) / 62 * 252) / 100, corr_mean(rows[s0:s0 + 63])))
+    blocks.sort()
+    q = len(blocks) // 5
+    lo = blocks[:q]; hi = blocks[-q:]
+    print(f&quot;   63-day blocks ({len(blocks)}): calmest fifth (market vol {sum(v for v, _ in lo) / q:.0%}) average correlation &quot;
+          f&quot;{sum(c for _, c in lo) / q:.2f}; most volatile fifth (market vol {sum(v for v, _ in hi) / q:.0%}) {sum(c for _, c in hi) / q:.2f}&quot;)
+    # A diversification check: volatility of equal weights if correlations were their calm level vs crisis level
+    sd = [math.sqrt(sum((r[k] - sum(x[k] for x in rows) / len(rows)) ** 2 for r in rows) / (len(rows) - 1)) for k in range(10)]
+    for rho in (sum(c for _, c in lo) / q, sum(c for _, c in hi) / q, 1.0):
+        v = sum(sd[a] * sd[b] * (1 if a == b else rho) for a in range(10) for b in range(10)) / 100
+        print(f&quot;   equal weights, yearly volatility with every correlation at {rho:.2f}: {math.sqrt(v * 252) / 100:.1%} &quot;
+              f&quot;(average industry {sum(sd) / 10 * math.sqrt(252) / 100:.1%})&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python stress.py pm34.json">1. episodes replayed (buy and hold through the episode, weights fixed at the start)
+   episode             days  market then  today weights   equal  worst / best industry
+   Crash of 1929         15       -37.0%         -41.4%  -36.7%  HiTec -50.0% / Enrgy -27.4%
+   1929-1932            804       -83.9%         -86.5%  -80.7%  HiTec -90.8% / Telcm -64.6%
+   19 October 1987        1       -17.4%         -18.3%  -17.4%  Manuf -20.1% / Utils -12.9%
+   Autumn 2008           58       -41.9%         -43.2%  -40.8%  Durbl -59.4% / NoDur -28.9%
+   Covid crash 2020      23       -34.2%         -33.7%  -36.3%  Enrgy -55.7% / Shops -24.8%
+   2022 bear market     196       -24.9%         -25.2%  -14.9%  Durbl -37.2% / Enrgy 53.4%
+   2022 by industry: NoDur -7.4%, Durbl -37.2%, Manuf -24.6%, Enrgy +53.4%, HiTec -34.5%, Telcm -28.4%, Shops -23.2%, Hlth -15.6%, Utils -9.1%, Other -22.5%
+   2020 by industry: NoDur -31.6%, Durbl -46.4%, Manuf -39.0%, Enrgy -55.7%, HiTec -30.8%, Telcm -29.3%, Shops -24.8%, Hlth -26.6%, Utils -37.7%, Other -41.4%
+2. average correlation between industries, daily, 19630701-20261030: all days 0.66; market&#x27;s worst 5% of days 0.59; the other 95% 0.58
+   by calendar year, selected: 1972 0.58, 1987 0.90, 1995 0.39, 2000 0.35, 2005 0.64, 2008 0.84, 2017 0.36, 2020 0.79, 2022 0.65, 2025 0.52
+   63-day blocks (253): calmest fifth (market vol 7%) average correlation 0.53; most volatile fifth (market vol 26%) 0.70
+   equal weights, yearly volatility with every correlation at 0.53: 14.1% (average industry 18.6%)
+   equal weights, yearly volatility with every correlation at 0.70: 15.8% (average industry 18.6%)
+   equal weights, yearly volatility with every correlation at 1.00: 18.6% (average industry 18.6%)</pre>
+
+  <details class="deep"><summary>Hypothetical and reverse stress tests</summary><div class="deep-body">
+    <p>A <b>hypothetical</b> scenario specifies shocks to risk factors (equities −30%, credit spreads +250 basis points, the dollar +10%, rates −100 basis points) and revalues every position, using factor loadings for portfolios too large to revalue line by line. The art is consistency: shocks must be ones that could happen together, which usually means building them from a historical episode and adjusting for today's positions and vulnerabilities. A <b>reverse</b> stress test starts from an outcome, such as a loss that would breach a fund's drawdown limit or force the sale of illiquid assets, and searches for the most plausible scenario that produces it. Regulators require both from banks and insurers; for an asset manager they are the most direct way to find the risks that a VaR model averages away, such as liquidity, crowding and leverage.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM4.4</span>
+    <ol>
+      <li>A portfolio holds 40% technology, 30% staples and 30% energy. Using the 2022 returns (technology −34.5%, staples −7.4%, energy +53.4%), what was its stress loss? And in the 2020 crash (technology −30.8%, staples −31.6%, energy −55.7%)?</li>
+      <li>Ten assets each have volatility 20%. What is the volatility of an equal-weighted portfolio if every correlation is 0.5? If it is 0.8?</li>
+      <li>Why do correlations computed only on the market's worst days come out lower than the full-sample correlation?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 2022: \(0.4(-34.5) + 0.3(-7.4) + 0.3(53.4) = -13.80 - 2.22 + 16.02 = 0.0\%\), flat. 2020: \(0.4(-30.8) + 0.3(-31.6) + 0.3(-55.7) = -12.32 - 9.48 - 16.71 = -38.5\%\). The same portfolio is fully hedged in one crisis and worse than the market in another.</p>
+      <p><b>2.</b> \(\sigma_p^2 = \sigma^2[1/N + (1 - 1/N)\rho]\). At 0.5: \(0.04(0.1 + 0.45) = 0.022\), 14.8%. At 0.8: \(0.04(0.1 + 0.72) = 0.0328\), 18.1%.</p>
+      <p><b>3.</b> Choosing days by the market's return removes most of the market's variation within the sample, and the market is what the industries share. With less common variation in the sample, the measured correlation falls, even if the underlying relationship is unchanged.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Stress tests">
+    <div class="q" data-answer="2">
+      <div class="q-text">A historical stress test applies…</div>
+      <div class="q-opts"><button class="q-opt">The VaR to today's weights</button><button class="q-opt">Today's returns to past weights</button><button class="q-opt">A past episode's returns to today's weights</button><button class="q-opt">Random shocks</button></div>
+      <div class="q-explain">It asks what a repeat of the episode would do to the current portfolio.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Average correlation between industries in 63-day blocks was 0.53 in the calmest fifth and…</div>
+      <div class="q-opts"><button class="q-opt">0.70 in the most volatile fifth</button><button class="q-opt">0.30 in the most volatile fifth</button><button class="q-opt">0.53 in every regime</button><button class="q-opt">1.00 in every crisis</button></div>
+      <div class="q-explain">Correlations rise when volatility does.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">On today's weights the 1929 crash is worse than it was for the market of 1929 because…</div>
+      <div class="q-opts"><button class="q-opt">There were fewer stocks</button><button class="q-opt">Prices were higher</button><button class="q-opt">The data are monthly</button><button class="q-opt">Technology, the worst industry then, is a far larger share of today's market</button></div>
+      <div class="q-explain">45.2% of today's weight is in the industry that fell 50%.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">A reverse stress test…</div>
+      <div class="q-opts"><button class="q-opt">Replays the best historical period</button><button class="q-opt">Searches for the scenario that would cause a given unacceptable loss</button><button class="q-opt">Reverses the signs of past returns</button><button class="q-opt">Is the same as backtesting VaR</button></div>
+      <div class="q-explain">It starts from the outcome and works back to the cause.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="risk-control">
+  <div class="section-head">
+    <span class="section-num">PM4.5</span>
+    <div><h2>Controlling Risk: Targets, Drawdowns and Limits</h2><p>Turning risk measurement into rules that change the portfolio.</p></div>
+  </div>
+
+  <p class="lead-p">Measuring risk is only useful if something happens when it is too high. Portfolios control risk in three ways. <b>Volatility targeting</b> scales exposure so that forecast risk stays roughly constant. <b>Drawdown rules</b> cut exposure after losses, to stop a bad period becoming a ruinous one. And <b>risk limits</b> set hard boundaries on VaR, tracking error, positions, factor exposures and liquidity, with a defined escalation when they are breached. Each has costs, and each can be tested on history the way the forecasts were.</p>
+
+  <div class="defn"><span class="defn-term">Volatility targeting</span><p>Holding exposure \(f_t = \sigma^*/\hat\sigma_t\), capped, so that the portfolio's forecast volatility equals a target \(\sigma^*\). Exposure falls when markets become volatile and rises when they calm.</p></div>
+  <div class="defn"><span class="defn-term">Drawdown</span><p>The fall from the portfolio's highest value to its current value. A drawdown rule reduces risk when the drawdown passes a threshold and restores it after a partial recovery.</p></div>
+
+  <div class="eq"><span class="eq-label">Exposure under a volatility target</span>
+    $$\begin{aligned} f_t &amp;= \min\!\left(c,\ \frac{\sigma^*}{\hat\sigma_t}\right) \\ R_{p,t} &amp;= f_t\,R_{m,t} + (1 - f_t)\,r_{f,t} - k\,\lvert f_t - f_{t-1}\rvert \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\sigma^*\)</dt><dd>target volatility, a year</dd><dt>\(\hat\sigma_t\)</dt><dd>forecast from returns before day \(t\), annualised</dd><dt>\(c\)</dt><dd>maximum exposure (leverage cap)</dd><dt>\(k\)</dt><dd>cost per unit of exposure traded</dd></dl>
+    <p class="eq-plain">The forecast must use only earlier days, or the strategy would be cutting exposure on the day of a crash with knowledge of the crash. The cost term charges every change in exposure, which can be large because volatility forecasts move every day.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Volatility targeting on the U.S. market, 1930–2026 (real data)</div><div class="w-body">
+    <div class="table-wrap"><table>
+      <thead><tr><th>1930–2026</th><th>A year</th><th>Vol</th><th>Sharpe</th><th>Max DD</th><th>Worst month</th></tr></thead>
+      <tbody>
+        <tr><td>Buy and hold</td><td>9.65%</td><td>17.01%</td><td>0.45</td><td>−80.2%</td><td>−29.1%</td></tr>
+        <tr><td>Target 10%, cap 2×</td><td>8.47%</td><td>10.56%</td><td>0.54</td><td>−48.0%</td><td>−13.2%</td></tr>
+        <tr><td>Target 15%, cap 2×</td><td>10.70%</td><td>15.53%</td><td>0.54</td><td>−63.4%</td><td>−19.2%</td></tr>
+        <tr><td>Target 20%, cap 2×</td><td>12.29%</td><td>19.55%</td><td>0.54</td><td>−74.5%</td><td>−23.4%</td></tr>
+        <tr><td>Target 15%, 0.1% cost</td><td>9.77%</td><td>15.53%</td><td>0.48</td><td>−63.9%</td><td>−19.4%</td></tr>
+        <tr><td>Target 15%, no leverage</td><td>9.11%</td><td>12.32%</td><td>0.52</td><td>−62.6%</td><td>−17.3%</td></tr>
+        <tr><td>Drawdown rule</td><td>8.25%</td><td>11.70%</td><td>0.48</td><td>−53.4%</td><td>−24.4%</td></tr>
+      </tbody>
+    </table></div>
+    <ol class="w-steps">
+      <li><b>Steadier risk.</b> Buy and hold's yearly volatility ranged from 8.2% to 25.2% (10th to 90th percentile); the 15% target's from 14.3% to 16.6%.</li>
+      <li><b>Exposure.</b> On 29 October 1929 the 15% target held 0.27 times the market; on 24 April 1964, at the cap of 2; on 19 October 1987, 0.56, because the forecast had not yet seen the crash, and the next day 0.21. In mid-October 2008 and on 16 March 2020, 0.22. On 30 October 2026, 1.40. Average 1.27; at the cap 11% of the time.</li>
+      <li><b>Sharpe ratio.</b> 0.54 for every target, against 0.45 for buy and hold: in this sample, cutting exposure after volatility rose avoided losses more than it missed gains.</li>
+      <li><b>Costs.</b> Exposure changed by 0.034 a day on average, about 8.6 times the portfolio a year. At 0.1% per unit traded that is 0.86% a year, which takes the Sharpe ratio from 0.54 to 0.48 and the return from 10.70% to 9.77%.</li>
+    </ol>
+    <div class="answer">Volatility targeting delivered what it promises, a steady level of risk, and on this history a better Sharpe ratio, by being out of the market in long turbulent periods. It did not avoid sudden crashes, which arrive before the forecast rises, and its benefit is sensitive to trading costs and leverage. The drawdown rule cut the worst drawdown less effectively than the 10% target and gave up more return, because it reacts to losses already taken.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="targeting.py: volatility targeting and a drawdown rule">&quot;&quot;&quot;Volatility targeting and drawdown control on the daily U.S. market, 1930-2026.
+Each day hold f = target / forecast volatility in the market (capped), the rest in T-bills; the forecast is the
+EWMA (0.94) from returns before that day. A drawdown rule: cut to half exposure once the portfolio is 15% below its
+peak, back to full once it recovers to 7.5% below. No costs except where stated.
+Run: python targeting.py &lt;pm34.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from vol import ewma_var
+
+def stats(r, days):
+    T = len(r); g = 1.0; peak = 1.0; mdd = 0.0
+    for x in r:
+        g *= 1 + x; peak = max(peak, g); mdd = min(mdd, g / peak - 1)
+    ann = g ** (252 / T) - 1
+    m = sum(r) / T; sd = math.sqrt(sum((x - m) ** 2 for x in r) / (T - 1)) * math.sqrt(252)
+    months = {}
+    for x, d in zip(r, days):
+        months[d[:6]] = months.get(d[:6], 1.0) * (1 + x)
+    return ann, sd, mdd, min(months.values()) - 1
+
+def vol_target(r, rf, target=0.15, cap=2.0, lam=0.94, cost=0.0):
+    v = ewma_var(r, lam); out = []; f_prev = 1.0; fs = []
+    for t in range(len(r)):
+        f = 1.0 if v[t] is None else min(cap, target / math.sqrt(v[t] * 252))
+        out.append(f * r[t] + (1 - f) * rf[t] - cost * abs(f - f_prev)); fs.append(f); f_prev = f
+    return out, fs
+
+def dd_rule(r, rf, cut=0.15, back=0.075, low=0.5):
+    g = peak = 1.0; f = 1.0; out = []
+    for x, b in zip(r, rf):
+        y = f * x + (1 - f) * b
+        out.append(y); g *= 1 + y; peak = max(peak, g)
+        dd = 1 - g / peak
+        if f == 1.0 and dd &gt; cut: f = low
+        elif f &lt; 1.0 and dd &lt; back: f = 1.0
+    return out
+
+if __name__ == &quot;__main__&quot;:
+    E = json.load(open(sys.argv[1]))
+    days, r, rf = E[&quot;days&quot;], [x / 100 for x in E[&quot;mkt&quot;]], [x / 100 for x in E[&quot;rf_d&quot;]]
+    t0 = days.index(&quot;19300102&quot;)
+    def show(name, x):
+        a, s, m, w = stats(x[t0:], days[t0:])
+        ex = [p - q for p, q in zip(x[t0:], rf[t0:])]
+        sh = sum(ex) / len(ex) * 252 / s
+        print(f&quot;   {name:34s} {a:7.2%} {s:7.2%} {sh:6.2f} {m:8.1%} {w:8.1%}&quot;)
+    print(f&quot;{days[t0]}-{days[-1]}: {&#x27;&#x27;:24s} a year     vol Sharpe  max DD  worst month&quot;)
+    show(&quot;market, buy and hold&quot;, r)
+    for tgt in (0.10, 0.15, 0.20):
+        x, fs = vol_target(r, rf, tgt)
+        show(f&quot;vol target {tgt:.0%}, cap 2x&quot;, x)
+    x, fs = vol_target(r, rf, 0.15, cost=0.001)
+    show(&quot;vol target 15%, 0.1% cost per trade&quot;, x)
+    x, fs = vol_target(r, rf, 0.15, cap=1.0)
+    show(&quot;vol target 15%, no leverage&quot;, x)
+    show(&quot;drawdown rule 15% / 7.5%&quot;, dd_rule(r, rf))
+    x, fs = vol_target(r, rf, 0.15)
+    for d in (&quot;19291029&quot;, &quot;19321001&quot;, &quot;19640424&quot;, &quot;19871019&quot;, &quot;19871020&quot;, &quot;20081015&quot;, &quot;20170601&quot;, &quot;20200316&quot;, &quot;20200401&quot;, &quot;20261030&quot;):
+        if d in days and days.index(d) &gt;= 20:
+            print(f&quot;   exposure at 15% target on {d}: {fs[days.index(d)]:.2f}&quot;)
+    print(f&quot;   average exposure {sum(fs[t0:]) / len(fs[t0:]):.2f}; days at the 2x cap {sum(f &gt;= 2.0 for f in fs[t0:]) / len(fs[t0:]):.0%}; &quot;
+          f&quot;average daily change in exposure {sum(abs(a - b) for a, b in zip(fs[t0 + 1:], fs[t0:])) / (len(fs) - t0 - 1):.3f}&quot;)
+    # Realised volatility of each calendar year: buy and hold vs 15% target
+    yrs = {}
+    for t in range(t0, len(r)):
+        yrs.setdefault(days[t][:4], ([], []))
+        yrs[days[t][:4]][0].append(r[t]); yrs[days[t][:4]][1].append(x[t])
+    def vol(v):
+        m = sum(v) / len(v); return math.sqrt(sum((a - m) ** 2 for a in v) / (len(v) - 1) * 252)
+    vb = sorted(vol(a) for a, _ in yrs.values()); vt = sorted(vol(b) for _, b in yrs.values())
+    q = lambda v, p: v[int(p * (len(v) - 1))]
+    print(f&quot;   yearly realised volatility, 10th / 50th / 90th percentile: buy and hold {q(vb, .1):.1%} / {q(vb, .5):.1%} / {q(vb, .9):.1%}; &quot;
+          f&quot;15% target {q(vt, .1):.1%} / {q(vt, .5):.1%} / {q(vt, .9):.1%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python targeting.py pm34.json">19300102-20261030:                          a year     vol Sharpe  max DD  worst month
+   market, buy and hold                 9.65%  17.01%   0.45   -80.2%   -29.1%
+   vol target 10%, cap 2x               8.47%  10.56%   0.54   -48.0%   -13.2%
+   vol target 15%, cap 2x              10.70%  15.53%   0.54   -63.4%   -19.2%
+   vol target 20%, cap 2x              12.29%  19.55%   0.54   -74.5%   -23.4%
+   vol target 15%, 0.1% cost per trade   9.77%  15.53%   0.48   -63.9%   -19.4%
+   vol target 15%, no leverage          9.11%  12.32%   0.52   -62.6%   -17.3%
+   drawdown rule 15% / 7.5%             8.25%  11.70%   0.48   -53.4%   -24.4%
+   exposure at 15% target on 19291029: 0.27
+   exposure at 15% target on 19321001: 0.27
+   exposure at 15% target on 19640424: 2.00
+   exposure at 15% target on 19871019: 0.56
+   exposure at 15% target on 19871020: 0.21
+   exposure at 15% target on 20081015: 0.22
+   exposure at 15% target on 20170601: 1.81
+   exposure at 15% target on 20200316: 0.22
+   exposure at 15% target on 20200401: 0.19
+   exposure at 15% target on 20261030: 1.40
+   average exposure 1.27; days at the 2x cap 11%; average daily change in exposure 0.034
+   yearly realised volatility, 10th / 50th / 90th percentile: buy and hold 8.2% / 12.9% / 25.2%; 15% target 14.3% / 15.5% / 16.6%</pre>
+
+  <div class="demo"><div class="demo-head"><span>🎚️</span><h4>Volatility Targeting</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-target"></div></div>
+
+  <p>Risk limits turn these measures into governance. A typical (illustrative) set for a long-only equity fund benchmarked to an index:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Limit</th><th>Level</th><th>On breach</th></tr></thead>
+    <tbody>
+      <tr><td>Tracking error, forecast</td><td>3% to 6%</td><td>Explain; reduce within a month</td></tr>
+      <tr><td>Single stock, active</td><td>±3%</td><td>Reduce at the next rebalance</td></tr>
+      <tr><td>Sector, active</td><td>±8%</td><td>Review with risk team</td></tr>
+      <tr><td>Factor exposure</td><td>±0.3 per factor</td><td>Hedge or justify</td></tr>
+      <tr><td>Liquidity</td><td>90% sellable in 5 days</td><td>Stop adding; plan exit</td></tr>
+      <tr><td>Drawdown vs benchmark</td><td>−8%</td><td>Formal review of the strategy</td></tr>
+    </tbody>
+  </table></div>
+  <p>Good limits are few, measurable from data the team already trusts, and tied to the fund's stated objective. The breach procedure matters as much as the level: a "soft" limit triggers an explanation and a review; a "hard" limit forces trading. Limits should be reviewed when the market changes structure, as in 2000, when a tracking-error limit calibrated on the 1990s would have been breached by a portfolio whose holdings had not changed at all.</p>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant. The lessons are a real surprise in the data, two real errors in first drafts, and a deliberately planted look-ahead bug to show what the tests catch.</p>
+  <p><b>The real surprise: Saturdays, and months that do not add up.</b> The daily file was checked against the monthly files in two ways. First, the calendar: 1,158 of the days are Saturdays, the last on 24 May 1952, because the New York Stock Exchange traded on Saturday mornings until then; code that assumes five trading days a week, or that drops weekend dates as errors, would mangle the first quarter-century. Second, compounding each month's daily returns should give that month's published return. For the market the worst gap is 0.40 points (September 1931), and the median 0.04, partly because the daily returns are published to two decimals. For the industries 108 months are off by more than 0.1 point, the worst by 3.15 points (telecoms, December 1973). The files themselves do not explain the gaps; the daily and monthly portfolios are presumably built separately. The test suite checks the market against a stated tolerance and the chapter uses the monthly files for monthly work, rather than mixing the two. The reader and its output are in PM3; the checks are here:</p>
+  <pre data-lang="python" data-title="test_pm4.py: data checks and properties of the risk code">&quot;&quot;&quot;Checks on the daily data and properties of the risk code.
+Run: python test_pm4.py &lt;pm.json&gt; &lt;pm34.json&gt; [replacement for var, e.g. var_v1]&quot;&quot;&quot;
+import importlib, json, math, random, sys
+import vol, riskmodel, targeting
+from frontier import pvar
+from shrink import cholesky
+V = importlib.import_module(sys.argv[3] if len(sys.argv) &gt; 3 else &quot;var&quot;)
+D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data
+days = E[&quot;days&quot;]
+import datetime
+wd = [datetime.date(int(d[:4]), int(d[4:6]), int(d[6:])).weekday() for d in days]      # raises on an invalid date
+check(&quot;daily dates valid and increasing; no Sundays; Saturdays only before June 1952&quot;,
+      all(a &lt; b for a, b in zip(days, days[1:])) and 6 not in wd and max(d for d, w in zip(days, wd) if w == 5) &lt; &quot;19520601&quot;)
+r = [x / 100 for x in E[&quot;mkt&quot;]]
+g = {}
+for d, x in zip(days, r):
+    g[d[:6]] = g.get(d[:6], 1.0) * (1 + x)
+mk = {m: (a + b) / 100 for m, a, b in zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;Mkt-RF&quot;], D[&quot;ff3&quot;][&quot;RF&quot;])}
+gap = sorted(abs(g[m] - 1 - mk[m]) for m in g if m in mk)
+check(&quot;daily market compounds to the monthly file (median gap below 0.05pp, worst below 0.5pp)&quot;, gap[len(gap) // 2] &lt; 0.0005 and gap[-1] &lt; 0.005)
+
+rng = random.Random(60)
+for _ in range(100):
+    T = rng.randint(300, 600)
+    x = [rng.gauss(0, 0.01) * (3 if rng.random() &lt; 0.05 else 1) for _ in range(T)]
+    # 2. No look-ahead: changing returns from day s on must not change any forecast before or on day s
+    s = rng.randint(260, T - 1)
+    y = x[:s] + [-0.2] * (T - s)            # a crash on every day from s on
+    for m in (&quot;hs&quot;, &quot;ewma&quot;):
+        f1 = V.forecasts(x, m, 0.99); f2 = V.forecasts(y, m, 0.99)
+        check(f&quot;no look-ahead: forecast for day t uses only days before t ({m})&quot;, all(f1[t] == f2[t] for t in range(s + 1)))
+    # 3. Historical VaR and ES
+    w = x[:250]; var, es = V.hs(w, 0.99)
+    check(&quot;historical VaR at 99% on 250 days is the 3rd worst loss; ES averages the 3 worst&quot;,
+          abs(var + sorted(w)[2]) &lt; 1e-15 and abs(es + sum(sorted(w)[:3]) / 3) &lt; 1e-15)
+    check(&quot;ES at least as large as VaR&quot;, es &gt;= var and V.normal(0.0001, 0.975)[1] &gt;= V.normal(0.0001, 0.975)[0])
+    # 4. EWMA recursion equals the explicit weighted sum
+    lam = 0.94; ev = vol.ewma_var(x, lam); t = rng.randint(40, T - 1)
+    seed = sum(v * v for v in x[:20]) / 20
+    direct = lam ** (t - 20) * seed + sum((1 - lam) * lam ** (t - 1 - k) * x[k] ** 2 for k in range(20, t))
+    check(&quot;EWMA recursion equals the weighted sum of past squared returns&quot;, abs(ev[t] - direct) &lt; 1e-15)
+check(&quot;normal 99% VaR is 2.326 standard deviations; 97.5% ES is 2.338&quot;, abs(V.normal(1.0, 0.99)[0] - 2.3263) &lt; 1e-4 and abs(V.normal(1.0, 0.975)[1] - 2.3378) &lt; 1e-4)
+lr, p = V.kupiec(10, 1000, 0.01)
+check(&quot;Kupiec: exactly the expected number of exceptions gives LR 0, p 1&quot;, abs(lr) &lt; 1e-12 and abs(p - 1) &lt; 1e-12)
+check(&quot;Kupiec rejects 25 exceptions in 1000 days at 99% (p below 0.001)&quot;, V.kupiec(25, 1000, 0.01)[1] &lt; 0.001)
+check(&quot;Basel zones: 4 green, 5 yellow, 9 yellow, 10 red&quot;, [V.zone(k) for k in (4, 5, 9, 10)] == [&quot;green&quot;, &quot;yellow&quot;, &quot;yellow&quot;, &quot;red&quot;])
+# 5. Risk model
+for _ in range(50):
+    n, k = rng.randint(3, 8), 3
+    B = [[rng.gauss(1 if j == 0 else 0, 0.5) for j in range(k)] for _ in range(n)]
+    A = [[rng.gauss(0, 0.04) for _ in range(k + 2)] for _ in range(k)]
+    F = [[sum(a * b for a, b in zip(A[i], A[j])) for j in range(k)] for i in range(k)]
+    d = [rng.uniform(0.0005, 0.003) for _ in range(n)]
+    M = riskmodel.model_cov(B, F, d)
+    a = [rng.gauss(0, 0.1) for _ in range(n)]
+    fac, spec, contrib, _ = riskmodel.te_split(a, B, F, d)
+    check(&quot;factor model covariance is positive definite&quot;, cholesky(M) is not None)
+    check(&quot;tracking error: factor + specific = a&#x27;Va; factor contributions add up&quot;, abs(fac + spec - pvar(a, M)) &lt; 1e-15 and abs(sum(contrib) - fac) &lt; 1e-15)
+# 6. Vol targeting uses yesterday&#x27;s forecast; at a constant forecast it scales returns exactly
+x = [0.01 * (-1) ** t for t in range(400)]
+out, fs = targeting.vol_target(x, [0.0] * 400, target=0.10, cap=5)
+check(&quot;vol targeting: exposure = target / forecast volatility&quot;, abs(fs[300] - 0.10 / (0.01 * math.sqrt(252))) &lt; 1e-9 and abs(out[300] - fs[300] * x[300]) &lt; 1e-15)
+
+print(f&quot;module {V.__name__}: data checks plus 100 random cases&quot;)
+for k, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {k}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_pm4.py pm.json pm34.json">module var: data checks plus 100 random cases
+  PASS  daily dates valid and increasing; no Sundays; Saturdays only before June 1952
+  PASS  daily market compounds to the monthly file (median gap below 0.05pp, worst below 0.5pp)
+  PASS  no look-ahead: forecast for day t uses only days before t (hs)
+  PASS  no look-ahead: forecast for day t uses only days before t (ewma)
+  PASS  historical VaR at 99% on 250 days is the 3rd worst loss; ES averages the 3 worst
+  PASS  ES at least as large as VaR
+  PASS  EWMA recursion equals the weighted sum of past squared returns
+  PASS  normal 99% VaR is 2.326 standard deviations; 97.5% ES is 2.338
+  PASS  Kupiec: exactly the expected number of exceptions gives LR 0, p 1
+  PASS  Kupiec rejects 25 exceptions in 1000 days at 99% (p below 0.001)
+  PASS  Basel zones: 4 green, 5 yellow, 9 yellow, 10 red
+  PASS  factor model covariance is positive definite
+  PASS  tracking error: factor + specific = a&#x27;Va; factor contributions add up
+  PASS  vol targeting: exposure = target / forecast volatility</pre>
+  <p><b>Two real errors in first drafts.</b> The first draft of the stress-test script printed the volatility of an equal-weighted portfolio as "92.07% a day". The industry returns are stored in percent, and the script treated them as decimals and then formatted them as a percentage again. The number was obviously wrong, but only because it was absurd; the same mistake on a smaller quantity would not have stood out. The second was subtler. To show that correlations rise in crises, the draft compared correlations on the market's worst 5% of days with the rest, and found them <i>lower</i> on the worst days (0.59 against 0.66 overall). The code was correct; the method was not, for the truncation reason explained in PM4.4. Grouping by volatility regime gave the expected and well-documented result. A third error was caught by the check that compares the JavaScript labs with the Python code: the reference cases for the labs had been built from daily returns in percent, while the labs used decimals, and every forecast differed. Each of these was caught because a result was compared with something independent: common sense, the literature, or a second implementation.</p>
+  <p><b>The planted error: today in the window.</b> To show what the look-ahead test detects, we wrote a deliberately broken version of the VaR backtest, <code>var_v1.py</code>. It was not a mistake in a real first draft. One index changes, so that the historical window for day \(t\) ends at day \(t\) instead of \(t-1\):</p>
+  <pre data-lang="python" data-title="var_v1.py: the deliberately broken backtest, kept to show what the tests catch">&quot;&quot;&quot;A version of var.py with one line changed, kept to show what the tests catch: the historical window for day t
+runs up to and including day t, so each forecast has already seen the return it is meant to predict.&quot;&quot;&quot;
+from var import hs, normal, kupiec, christoffersen, zone, norm_inv
+from vol import ewma_var
+
+def forecasts(r, method, a, window=250, lam=0.94):
+    n = len(r); out = [None] * n
+    if method == &quot;hs&quot;:
+        for t in range(window, n):
+            out[t] = hs(r[t - window + 1:t + 1], a)
+    elif method == &quot;ewma&quot;:
+        v = ewma_var(r, lam)
+        for t in range(n):
+            if v[t] is not None and t &gt;= window:
+                out[t] = normal(v[t], a)
+    else:
+        raise ValueError(method)
+    return out</pre>
+  <p>The effect is perverse: the broken model <i>passes</i> its backtest. Historical 250-day VaR has 359 exceptions in 1930–2026 (1.42%, Kupiec p below 0.001); the broken version has 241 (0.95%, p = 0.436), because every large loss is already in the window that is supposed to forecast it. A risk report built on it would look well calibrated. The test that catches it replaces every return from a random day onwards with a crash and checks that no earlier forecast changes:</p>
+  <pre data-lang="text" data-title="Output: python test_pm4.py pm.json pm34.json var_v1">module var_v1: data checks plus 100 random cases
+  PASS  daily dates valid and increasing; no Sundays; Saturdays only before June 1952
+  PASS  daily market compounds to the monthly file (median gap below 0.05pp, worst below 0.5pp)
+  FAIL  no look-ahead: forecast for day t uses only days before t (hs)  (100 failures)
+  PASS  no look-ahead: forecast for day t uses only days before t (ewma)
+  PASS  historical VaR at 99% on 250 days is the 3rd worst loss; ES averages the 3 worst
+  PASS  ES at least as large as VaR
+  PASS  EWMA recursion equals the weighted sum of past squared returns
+  PASS  normal 99% VaR is 2.326 standard deviations; 97.5% ES is 2.338
+  PASS  Kupiec: exactly the expected number of exceptions gives LR 0, p 1
+  PASS  Kupiec rejects 25 exceptions in 1000 days at 99% (p below 0.001)
+  PASS  Basel zones: 4 green, 5 yellow, 9 yellow, 10 red
+  PASS  factor model covariance is positive definite
+  PASS  tracking error: factor + specific = a&#x27;Va; factor contributions add up
+  PASS  vol targeting: exposure = target / forecast volatility</pre>
+  <p>Every other property passes on the broken version: its VaR is still the third-worst loss of its window, its ES is still above its VaR. Only the test of what the forecast is allowed to know finds it. Common errors to look for in risk code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Window includes the forecast day</td><td>Backtest looks too good</td></tr>
+      <tr><td>Volatility of today used for today's exposure</td><td>Strategy dodges crashes it could not see</td></tr>
+      <tr><td>Percent and decimal mixed</td><td>Risk off by 100 times</td></tr>
+      <tr><td>Annualised by 12 or 260 at random</td><td>Inconsistent risk numbers</td></tr>
+      <tr><td>Five-day weeks assumed</td><td>Pre-1952 dates mangled</td></tr>
+      <tr><td>VaR sign convention unclear</td><td>Exceptions counted backwards</td></tr>
+      <tr><td>Correlation on selected days</td><td>Biased crisis correlations</td></tr>
+      <tr><td>√10 scaling taken as exact</td><td>10-day risk understated</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, VaR code:</p>
+  <pre data-lang="text" data-title="A prompt for testing VaR code">Below is Python code that forecasts one-day value at risk and expected
+shortfall for a daily return series, by historical simulation and by a
+normal model with an EWMA volatility, and backtests the forecasts with
+exception counts and Kupiec&#x27;s test.
+
+Do not rewrite it. Instead:
+
+1. For each forecast, state exactly which days&#x27; returns it uses. Point to
+   the line that fixes the end of the window, and say whether the day
+   being forecast can ever be inside it.
+2. Write a test that would catch look-ahead whatever the method: take a
+   random series, replace every return from some day s onwards with a
+   large loss, and check that no forecast for day s or earlier changes.
+3. Check the units and conventions: returns in percent or decimals, VaR
+   reported as a positive loss, the index of the order statistic used
+   for historical VaR, and the quantile and density used for normal ES.
+4. Write tests that do not depend on the code&#x27;s own formulas: at 99% on
+   250 days, historical VaR is the third-worst loss; ES is never below
+   VaR; Kupiec&#x27;s statistic is zero when exceptions equal their expected
+   number; the EWMA recursion equals the explicit weighted sum of past
+   squared returns. A crash counts as a failure; print each failure with
+   its inputs.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise PM4.5</span>
+    <ol>
+      <li>A fund targets 12% volatility with a cap of 1.5. Its forecast is 30%; later it is 6%. What exposures does it hold?</li>
+      <li>Exposure changes by 0.05 a day on average and each unit traded costs 0.05%. What is the annual cost drag?</li>
+      <li>In the Volatility Targeting lab, set the target to 15% and the cap to 1. How do the return and worst drawdown compare with a cap of 2? Why does the cap matter so much for the return?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(12/30 = 0.4\); \(12/6 = 2\), capped at 1.5.</p>
+      <p><b>2.</b> \(0.05 \times 252 \times 0.05\% = 0.63\%\) a year.</p>
+      <p><b>3.</b> With no leverage: 9.11% a year, volatility 12.32%, worst drawdown −62.6%; with a cap of 2: 10.70%, 15.53% and −63.4%. Without leverage the strategy can cut exposure in turbulent periods but cannot raise it in calm ones, so its average exposure is below 1 and it gives up return while keeping most of the drawdown, which comes from periods when it was already fully invested before volatility rose.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Controlling risk">
+    <div class="q" data-answer="3">
+      <div class="q-text">On 19 October 1987 the 15% volatility target held 0.56 times the market because…</div>
+      <div class="q-opts"><button class="q-opt">It had predicted the crash</button><button class="q-opt">Its cap was 0.56</button><button class="q-opt">It was rebalanced monthly</button><button class="q-opt">The forecast, from earlier days only, had risen in the turbulent days before, but not yet seen the crash</button></div>
+      <div class="q-explain">The next day, with the crash in the forecast, exposure fell to 0.21.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The planted look-ahead VaR passed Kupiec's test because…</div>
+      <div class="q-opts"><button class="q-opt">Each large loss was already in the window forecasting it</button><button class="q-opt">It used more data</button><button class="q-opt">It was a better model</button><button class="q-opt">Kupiec's test ignores exceptions</button></div>
+      <div class="q-explain">Information from the future made the backtest look well calibrated.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A hard limit, unlike a soft limit, …</div>
+      <div class="q-opts"><button class="q-opt">Is never breached</button><button class="q-opt">Needs only an explanation</button><button class="q-opt">Forces trading to come back within it</button><button class="q-opt">Applies only to VaR</button></div>
+      <div class="q-explain">Soft limits trigger review; hard limits trigger action.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Before 1952 the daily data include Saturdays because…</div>
+      <div class="q-opts"><button class="q-opt">Of a data error</button><button class="q-opt">The New York Stock Exchange traded on Saturday mornings</button><button class="q-opt">Monthly data were interpolated</button><button class="q-opt">Holidays were moved</button></div>
+      <div class="q-explain">The last Saturday session in the data is 24 May 1952.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">PM4.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A $20 million portfolio has daily volatility of 1.1%. Find its normal 99% one-day VaR, and the 10-day VaR by the square-root rule. Why might the true 10-day figure be higher?</li>
+      <li><span class="lvl e">warm-up</span>The EWMA daily variance forecast is 0.0001 and today's return is +2.5%. What is tomorrow's forecast volatility with \(\lambda = 0.94\)? With \(\lambda = 0.97\)?</li>
+      <li><span class="lvl m">core</span>A model has 4 exceptions in 250 days at 99%. Compute Kupiec's LR and p-value (the χ² critical value at 5% is 3.84). What is its Basel zone? With 7 exceptions?</li>
+      <li><span class="lvl m">core</span>An active portfolio has exposures of +0.2 to value and −0.15 to size. Value's volatility is 10% and size's 9%, with correlation −0.2. Specific variance sums to 0.0009. Find the tracking error and value's share of its variance.</li>
+      <li><span class="lvl h">challenge</span>A volatility-targeted fund aims for 10% with a cap of 2. If the market's Sharpe ratio is constant and volatility forecasts were perfect, what would targeting do to the Sharpe ratio? Explain why, in the data, it rose from 0.45 to 0.54.</li>
+      <li><span class="lvl h">challenge</span>A fund holds 60% equities (beta 1 to the market) and 40% bonds and has a drawdown limit of 20%. In a reverse stress test, bonds rise 5% in a crisis. What market fall breaches the limit? If bonds instead fall 10%, as in 2022, what market fall breaches it?</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(2.326 \times 1.1\% \times 20\text{m} = \$512{,}000\); 10 days \(\times\sqrt{10} = \$1.62\) million. Bad days cluster, so losses over several days are larger than independent draws suggest (on the market since 1926, 10.07% against 9.71%), and the portfolio may not be able to cut risk within ten days.</p>
+      <p><b>2.</b> \(0.94 \times 0.0001 + 0.06 \times 0.000625 = 0.0001315\), volatility 1.147% a day. With 0.97: \(0.000097 + 0.00001875 = 0.00011575\), 1.076%. Volatility rises after a large move, whatever its sign.</p>
+      <p><b>3.</b> \(\hat p = 0.016\). \(\ln L_0 = 246\ln 0.99 + 4\ln 0.01 = -20.893\); \(\ln L_1 = 246\ln 0.984 + 4\ln 0.016 = -20.508\). \(\text{LR} = 0.77\), p = 0.38: not rejected; green. With 7: LR = 5.50, p = 0.019, rejected; yellow.</p>
+      <p><b>4.</b> Factor variance \(0.2^2(0.01) + 0.15^2(0.0081) + 2(0.2)(-0.15)(-0.2)(0.10)(0.09) = 0.0004 + 0.000182 + 0.000108 = 0.000690\). Total \(0.001590\), TE 3.99%. Value's contribution \(x_v(Fx)_v = 0.2 \times [0.2(0.01) + (-0.15)(-0.2)(0.10)(0.09)] = 0.2 \times 0.00227 = 0.000454\), or 28.6% of the variance.</p>
+      <p><b>5.</b> With a constant Sharpe ratio, scaling exposure changes return and risk in proportion, so the Sharpe ratio is unchanged in theory (apart from the cap). It rose in the data because high volatility was not followed by proportionately higher returns: periods of high volatility had a lower return per unit of risk, so holding less in them and more in calm periods improved the ratio. Moreira and Muir (2017) document this across many factors; others find the effect weaker after costs and out of sample.</p>
+      <p><b>6.</b> Loss \(= 0.6x - 0.4 \times 5\% = 20\%\) gives \(x = 22/0.6 = 36.7\%\). If bonds fall 10%: \(0.6x + 4\% = 20\%\), so \(x = 26.7\%\). When the diversifier fails, a much smaller equity fall breaches the limit.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">J.P. Morgan and Reuters, RiskMetrics — Technical Document</span><span class="rl-meta">4th edition, 1996</span><span class="rl-why">The EWMA model with λ = 0.94 and the VaR framework it popularised.</span></li>
+    <li><span class="rl-title">P. Jorion, Value at Risk: The New Benchmark for Managing Financial Risk</span><span class="rl-meta">McGraw-Hill, 3rd edition, 2006</span><span class="rl-why">VaR methods and backtesting in depth.</span></li>
+    <li><span class="rl-title">P. Kupiec, "Techniques for Verifying the Accuracy of Risk Measurement Models"</span><span class="rl-meta">Journal of Derivatives, 1995</span><span class="rl-why">The proportion-of-failures test.</span></li>
+    <li><span class="rl-title">P. Christoffersen, "Evaluating Interval Forecasts"</span><span class="rl-meta">International Economic Review, 1998</span><span class="rl-why">Testing whether exceptions are independent.</span></li>
+    <li><span class="rl-title">P. Artzner, F. Delbaen, J.-M. Eber and D. Heath, "Coherent Measures of Risk"</span><span class="rl-meta">Mathematical Finance, 1999</span><span class="rl-why">Why expected shortfall is a better risk measure than VaR.</span></li>
+    <li><span class="rl-title">K. Forbes and R. Rigobon, "No Contagion, Only Interdependence"</span><span class="rl-meta">Journal of Finance, 2002</span><span class="rl-why">The bias in correlations measured in turbulent periods.</span></li>
+    <li><span class="rl-title">A. Moreira and T. Muir, "Volatility-Managed Portfolios"</span><span class="rl-meta">Journal of Finance, 2017</span><span class="rl-why">Evidence that scaling by inverse variance improves Sharpe ratios, and the debate it started.</span></li>
+    <li><span class="rl-title">Basel Committee on Banking Supervision, Minimum Capital Requirements for Market Risk</span><span class="rl-meta">BIS, 2019</span><span class="rl-why">Expected shortfall, backtesting and the traffic light in the current rules.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Volatility, VaR, risk models, stress tests and risk control.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Fat tails">Kurtosis 19.1. Beyond 4 s.d.: 194 days against 1.7 for a normal. 19 Oct 1987: 16.2 s.d.</div>
+    <div class="flash" data-front="Clustering">Autocorrelation of returns 0.046; of squared returns 0.259 (1 day), 0.095 (21 days).</div>
+    <div class="flash" data-front="EWMA">σ²_t = λσ²_{t−1} + (1 − λ)r²_{t−1}. λ = 0.94: weights halve every 11 days.</div>
+    <div class="flash" data-front="Best forecast">Next-month vol, mean abs error: EWMA 0.94 4.29; 21-day 4.50; 252-day 5.10 points.</div>
+    <div class="flash" data-front="VaR and ES">VaR: loss exceeded with probability 1 − α. ES: average loss beyond it. Normal 99% VaR 2.326σ; 97.5% ES 2.338σ.</div>
+    <div class="flash" data-front="Historical VaR">99%, 250 days: third-worst loss. 1930–2026: 1.42% exceptions; too slow.</div>
+    <div class="flash" data-front="Normal EWMA VaR">2.12% exceptions at 99%: reacts fast, tails too thin.</div>
+    <div class="flash" data-front="Traffic light">250 days at 99%: green 0–4, yellow 5–9, red 10+. 2008: 14 exceptions (historical 250).</div>
+    <div class="flash" data-front="Kupiec">LR on exception count ~ χ²₁; Christoffersen adds independence. All three methods rejected.</div>
+    <div class="flash" data-front="Factor risk model">Σ = BFBᵀ + D. 500 assets: 3,015 numbers, not 125,250.</div>
+    <div class="flash" data-front="Tracking error split">TE² = xᵀFx + Σa²D. Equal vs market weights: 5.52%, 54% factor.</div>
+    <div class="flash" data-front="Stress test">Episode returns × today's weights. 1929 crash: −41.4% on today's weights (tech 45%).</div>
+    <div class="flash" data-front="Crisis correlation">Calm blocks 0.53, volatile blocks 0.70. Don't measure it on selected bad days.</div>
+    <div class="flash" data-front="Vol targeting">f = min(cap, σ*/σ̂). 15% target: Sharpe 0.54 vs 0.45; 0.1% costs take it to 0.48.</div>
+    <div class="flash" data-front="Look-ahead">A window including today passed Kupiec (p 0.436); the correct one fails. Test what a forecast may know.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a risk report a PM could act on</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 4 of 5</span>
+    <p><b>What to build.</b> The fourth folder of your portfolio-management toolkit:</p>
+    <ol>
+      <li><b>A daily data reader</b> that checks the calendar (including pre-1952 Saturdays), missing values and units, and compares compounded daily returns with the monthly files within a stated tolerance.</li>
+      <li><b>A volatility forecaster</b>: rolling, EWMA and one GARCH(1,1), each scored against realised volatility over the following month.</li>
+      <li><b>A VaR and ES engine</b>: historical, normal-EWMA and filtered historical simulation, at 99% and 97.5%, with a full backtest: exception rates, Kupiec and Christoffersen tests, traffic-light zones by year, and the size of losses beyond ES.</li>
+      <li><b>A factor risk model</b> for a real portfolio against a real benchmark (industry or style portfolios, or index funds with published returns), with tracking error split by factor and specific risk, and an out-of-sample check of its forecasts.</li>
+      <li><b>A stress-test library</b> of at least five historical episodes and two hypothetical scenarios, applied to the same portfolio.</li>
+      <li><b>A two-page risk report</b> on that portfolio as of a stated date: current volatility and VaR, where the risk comes from, stress losses, which limits (illustrative) are close to breach, and one recommended action with its cost.</li>
+      <li><b>Tests</b>: no look-ahead in any forecast (the perturbation test), historical VaR equals the right order statistic, ES at least VaR, the EWMA recursion against its explicit sum, tracking-error parts adding up, and the data checks above.</li>
+    </ol>
+    <p><b>Quality bar.</b> Every forecast uses only data available before the day it forecasts, and a test proves it. Every risk number states its method, level, horizon, window and date. Backtest results are reported even when they reject the model. At least one test fails on a deliberately broken version kept in the repository.</p>
+    <p><b>How to publish.</b> Add <code>04-risk/</code> to your <code>portfolio-management-toolkit/</code> repository. Publish code, derived tables and the report; check each data source's terms before republishing raw files. Do not present any analysis as a recommendation to buy or sell a fund or security.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked to compute VaR on the spot, to explain why VaR models failed in 2008, what expected shortfall adds, how a factor risk model works, and what you would do if a portfolio's tracking error doubled overnight. Prepare a five-minute walk through your risk report, and be ready to explain your backtest results honestly, including where your models fail.</p>
+    <p><b>Time.</b> About 14 to 18 hours. <b>Feeds:</b> PM5 uses the factor model for attribution and the risk numbers to judge risk-adjusted performance.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Practice before moving on</span>
+    <ol>
+      <li>In the Volatility Lab, find a year where more than 10% of days fell outside the ±2 s.d. band. What happened that year, and was the forecast too low throughout or only at the start?</li>
+      <li>In the VaR Backtester, find the method and level that had the fewest red years. Does that method also have the most accurate overall exception rate?</li>
+      <li>In the Volatility Targeting lab, start in 1990 and compare targets of 10% and 20%. Is the Sharpe ratio still the same for both? What does the cap do?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-pm-04.js"></script>
+</body>
+</html>
