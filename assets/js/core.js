@@ -135,8 +135,8 @@
       blurb: "Estimation error tested out of sample on a century of industry returns; shrinkage of means and covariances; Black-Litterman views; risk budgeting and risk parity; Kelly sizing, constraints, turnover and costs; testing AI-written construction code." },
     { id: 60, label: "PM4", guide: "pm", chapter: 4, file: "guide-pm-04-risk.html", title: "Portfolio Risk", short: "Portfolio risk", rgb: "99,102,241", icon: "🛡️", ready: true, sections: 5,
       blurb: "Fat tails and volatility clustering in a century of daily returns; VaR and expected shortfall with full backtests; factor risk models and tracking error; stress tests and crisis correlations; volatility targeting, drawdown rules and limits; testing AI-written risk code." },
-    { id: 61, label: "PM5", guide: "pm", chapter: 5, file: "guide-pm-05-attribution.html", title: "Performance and Attribution", short: "Attribution", rgb: "99,102,241", icon: "🔍", ready: false, sections: 5,
-      blurb: "Returns, benchmarks and risk-adjusted measures; Brinson attribution; factor attribution; a capstone review of a portfolio." }
+    { id: 61, label: "PM5", guide: "pm", chapter: 5, file: "guide-pm-05-attribution.html", title: "Performance and Attribution", short: "Attribution", rgb: "99,102,241", icon: "🔍", ready: true, sections: 5,
+      blurb: "Time- and money-weighted returns, fees and GIPS; Sharpe to M-squared on six strategies since 1963; Brinson-Fachler attribution with Carino linking on real industries; factor attribution and skill versus luck; a capstone portfolio review." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],

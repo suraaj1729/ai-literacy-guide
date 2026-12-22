@@ -1,0 +1,1273 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Portfolio Management 5 · Performance and Attribution — The One Guide</title>
+<meta name="description" content="Judging a portfolio's results on a century of real U.S. market data: time- and money-weighted returns, Modified Dietz, fees and GIPS; benchmarks and risk-adjusted measures (Sharpe, Sortino, Treynor, Jensen's alpha, information ratio, M-squared, capture ratios); Brinson-Fachler attribution with Carino linking on real industry portfolios; factor attribution and the statistics of skill and luck; a capstone review that uses the whole portfolio-management toolkit; and testing attribution code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="61" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Portfolio Management · Chapter 5 · The One Guide Library</span>
+      <h1>Performance and <span class="accent">Attribution</span></h1>
+      <p class="lede">The first four chapters built portfolios and controlled their risk. This one asks the questions an investment committee, a client or a fund selector asks afterwards. What did the portfolio actually return, measured fairly? Was the return worth the risk? Where did the difference from the benchmark come from: the choice of sectors, the choice of stocks inside them, or exposure to well-known factors? And is any of it evidence of skill, or could luck explain it? The chapter ends with a capstone review that uses everything in the guide.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>PM1 to PM4</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="62" y="118" width="16" height="34" rx="3" fill="rgba(var(--phase-rgb),.45)"/><rect x="84" y="100" width="16" height="52" rx="3" fill="rgba(var(--phase-rgb),.6)"/><rect x="106" y="84" width="16" height="68" rx="3" fill="rgba(var(--phase-rgb),.8)"/><circle cx="138" cy="86" r="22" fill="none" stroke="rgba(var(--phase-rgb),.95)" stroke-width="5"/><path d="M154 102 L172 120" stroke="rgba(var(--phase-rgb),.95)" stroke-width="7" stroke-linecap="round"/></svg>
+      <span class="num">PM5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Compute time-weighted, money-weighted and Modified Dietz returns, explain when each is the right measure, and quantify the long-run cost of fees</li>
+      <li>Choose a valid benchmark and judge a portfolio with the Sharpe, Sortino, Treynor, Jensen, information-ratio, M-squared, drawdown and capture measures, and say which question each answers</li>
+      <li>Split active return into allocation, selection and interaction with Brinson-Fachler, and link monthly effects over many years with Carino's method</li>
+      <li>Attribute returns to factors, test whether alpha is distinguishable from zero, and explain why many apparently skilled managers are lucky</li>
+      <li>Write a complete, honest review of a portfolio using the whole toolkit, and test attribution code so that broken linking is caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The data is <b>real</b>: monthly returns of the Fama–French market, size, value, profitability, investment and momentum factors and the T-bill rate, and of ten U.S. industry portfolios, both value-weighted and equal-weighted, with each industry's number of firms and average size, from Kenneth R. French's Data Library at Dartmouth, July 1926 to October 2026 (built from CRSP data). The "funds" reviewed are strategies built in PM3 and PM4 from these data: real calculations, not products anyone can buy. Investors, fees and portfolios in the hand-worked examples are <b>illustrative</b> and labelled as such. Industry results describe portfolios of many stocks, not any company. Nothing here is a recommendation to buy or sell any security or fund.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The last part of your <b>portfolio-management toolkit</b>: a return calculator that handles cash flows, a risk-adjusted performance report, a Brinson attribution engine with correct multi-period linking, a factor attribution with honest significance tests, and a <b>capstone review</b> of a real portfolio that uses all five chapters. Because it closes the guide, the brief also covers how to package the whole toolkit for applications and interviews. It is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="returns">
+  <div class="section-head">
+    <span class="section-num">PM5.1</span>
+    <div><h2>Measuring Returns</h2><p>Time-weighted and money-weighted returns, approximations, fees, and the standards that make results comparable.</p></div>
+  </div>
+
+  <p class="lead-p">A portfolio's return sounds like a single fact, but once money moves in and out there are two different questions. How well did the <b>manager</b> invest each dollar they were given? And how well did the <b>investor</b> do with the dollars they actually put in, at the times they put them in? The time-weighted return answers the first by removing the effect of cash flows; the money-weighted return answers the second and is shaped by them. A manager cannot control when clients add or withdraw money, so managers are compared on time-weighted returns. An investor's own experience is the money-weighted one, and the gap between the two measures how much the timing of their flows helped or hurt.</p>
+
+  <div class="defn"><span class="defn-term">Time-weighted return (TWR)</span><p>The growth of one unit of money invested at the start and left alone: the product of the returns of the sub-periods between cash flows. Each sub-period counts equally, however much money was in the portfolio.</p></div>
+  <div class="defn"><span class="defn-term">Money-weighted return (MWR)</span><p>The internal rate of return of the investor's cash flows: the single rate that makes the starting value plus the discounted flows equal the discounted ending value. Periods with more money invested count for more.</p></div>
+
+  <div class="eq"><span class="eq-label">Time-weighted, money-weighted and Modified Dietz returns</span>
+    $$\begin{aligned} 1 + R_{\text{TWR}} &amp;= \prod_{t=1}^{n} \frac{V_t}{V_{t-1} + C_t} \\ V_0 + \sum_{t} \frac{C_t}{(1+i)^{t}} &amp;= \frac{V_n}{(1+i)^{n}} \\ R_{\text{Dietz}} &amp;= \frac{V_n - V_0 - \sum_t C_t}{V_0 + \sum_t w_t C_t} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(V_t\)</dt><dd>portfolio value at the end of period \(t\)</dd><dt>\(C_t\)</dt><dd>cash flow in at the start of period \(t\) (negative if withdrawn)</dd><dt>\(i\)</dt><dd>money-weighted return per period</dd><dt>\(w_t\)</dt><dd>share of the whole period the flow was invested</dd></dl>
+    <p class="eq-plain">The time-weighted return needs a valuation at every cash flow, which is why the standards require portfolios to be valued whenever large flows happen. The money-weighted return needs only the flows and the two end values, but it has to be found by trial (by bisection in this chapter's code). Modified Dietz approximates the money-weighted return for one period without iterating: the gain divided by the average capital invested.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One investor, two years (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The facts.</b> An investor puts $100,000 into a fund. Year 1 returns +20%, so the account is worth $120,000. Encouraged, they add another $100,000. Year 2 returns −10%, leaving \(220{,}000 \times 0.9 = \$198{,}000\).</li>
+      <li><b>Time-weighted.</b> \(\sqrt{1.20 \times 0.90} - 1 = 3.92\%\) a year. One dollar left in the fund grew to $1.08.</li>
+      <li><b>Money-weighted.</b> Solve \(100{,}000 + 100{,}000/(1+i) = 198{,}000/(1+i)^2\): \(i = -0.67\%\) a year. The investor put in $200,000 and has $198,000.</li>
+      <li><b>Modified Dietz for one year.</b> A different illustrative account starts at $1,000,000, receives $200,000 at the end of April (invested for 8 of 12 months) and ends at $1,350,000. Gain \(1{,}350{,}000 - 1{,}000{,}000 - 200{,}000 = 150{,}000\); average capital \(1{,}000{,}000 + 200{,}000 \times 8/12 = 1{,}133{,}333\); return 13.24%.</li>
+    </ol>
+    <div class="answer">The fund did its job: +3.92% a year is the right number for comparing it with other funds. The investor lost money because they doubled their stake just before the bad year. Both numbers are true; they answer different questions. Reporting the time-weighted return to the investor as "your return" would mislead them, and so would judging the manager on the money-weighted one.</div>
+  </div></div>
+
+  <p>How large is the gap in practice? An investor in the U.S. stock market (the market factor plus T-bills, dividends included) starts with $10,000 and follows one of three rules. <b>Steady</b> adds $5,000 a year in monthly instalments. <b>Chase</b> adds $5,000 each January after a year above +15%, and withdraws 30% of the account after a losing year. <b>Contrarian</b> does the opposite. Every decision uses only returns already known. Over 1995–2014 the market's time-weighted return was 10.03% a year. The chaser earned 9.50%, the steady saver 8.83% (more of their money arrived in time for the weak 2000s), and the contrarian 14.88%. Over 2000–2009 the market lost 0.38% a year; the chaser lost 2.43%, while the contrarian made 2.78%.</p>
+  <p>Single periods prove little, so the same rules were run over every 20-year period starting in January from 1927 to 2006: 80 overlapping periods. The chaser's money-weighted return was below the market's time-weighted return in 64 of the 80, by 0.50 points a year on average (median 0.58). The contrarian was ahead in 68 of the 80, by 2.38 points on average. The steady saver was ahead in 44, with an average gap of only +0.39 points: regular saving neither gains nor loses much from timing. The rules are crude and the periods overlap heavily, so this is an illustration rather than a test, but it matches a common finding: investors who add after good years and sell after bad ones earn less than the funds they own.</p>
+
+  <pre data-lang="python" data-title="returns.py: time- and money-weighted returns, Modified Dietz and fees, with investors who time the market">&quot;&quot;&quot;Time-weighted and money-weighted returns, and Modified Dietz, on the U.S. stock market&#x27;s monthly total return
+(Kenneth French&#x27;s market factor plus the T-bill rate). An investor starts with $10,000 and follows a rule for adding
+or withdrawing money; every rule uses only returns already known when the money moves. Flows happen at the start of
+a month, before that month&#x27;s return.
+Run: python returns.py &lt;pm.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+PATTERNS = [&quot;none&quot;, &quot;steady&quot;, &quot;chase&quot;, &quot;contrarian&quot;]
+
+def flows_for(r, pattern, amount):
+    &quot;&quot;&quot;Cash flows into the fund (positive = investor adds money) at the start of each month 1..n-1. The decision in
+    January uses the market&#x27;s return over the previous 12 months; &#x27;chase&#x27; adds after a year above +15% and withdraws
+    30% of the account after a negative year, &#x27;contrarian&#x27; does the opposite.&quot;&quot;&quot;
+    n = len(r); cf = [0.0] * n; v = 10000.0
+    for t in range(n):
+        if t &gt; 0:
+            if pattern == &quot;steady&quot;:
+                cf[t] = amount / 12
+            elif pattern in (&quot;chase&quot;, &quot;contrarian&quot;) and t % 12 == 0:
+                g = 1.0
+                for x in r[t - 12:t]:
+                    g *= 1 + x
+                up, down = g - 1 &gt; 0.15, g - 1 &lt; 0
+                if pattern == &quot;contrarian&quot;:
+                    up, down = down, up
+                if up:
+                    cf[t] = amount
+                elif down:
+                    cf[t] = -0.3 * v
+            v += cf[t]
+        v *= 1 + r[t]
+    return cf, v
+
+def twr(r):
+    g = 1.0
+    for x in r:
+        g *= 1 + x
+    return g ** (12 / len(r)) - 1
+
+def irr(v0, cf, v_end, lo=-0.5, hi=0.5):
+    &quot;&quot;&quot;Monthly rate i with v0 + sum cf_t/(1+i)^t = v_end/(1+i)^n (money in counted at the time it goes in),
+    annualised. Bisection on the net present value between -50% and +50% a month; the bracket must contain a
+    change of sign, or there is no answer to report.&quot;&quot;&quot;
+    n = len(cf)
+    def npv(i):
+        return -v0 - sum(c / (1 + i) ** t for t, c in enumerate(cf)) + v_end / (1 + i) ** n
+    a, b = lo, hi
+    fa = npv(a)
+    if (fa &gt; 0) == (npv(b) &gt; 0):
+        raise ValueError(&quot;no money-weighted return between -50% and +50% a month&quot;)
+    for _ in range(200):
+        m = (a + b) / 2; fm = npv(m)
+        if (fm &gt; 0) == (fa &gt; 0):
+            a, fa = m, fm
+        else:
+            b = m
+    return (1 + (a + b) / 2) ** 12 - 1
+
+def modified_dietz(v0, cf, v_end):
+    &quot;&quot;&quot;Return over the whole period: gain divided by average capital, each flow weighted by the share of the period
+    it was invested.&quot;&quot;&quot;
+    n = len(cf)
+    gain = v_end - v0 - sum(cf)
+    return gain / (v0 + sum(c * (n - t) / n for t, c in enumerate(cf)))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); ms = D[&quot;months&quot;]
+    R = [(a + b) / 100 for a, b in zip(D[&quot;ff3&quot;][&quot;Mkt-RF&quot;], D[&quot;ff3&quot;][&quot;RF&quot;])]
+    print(&quot;1. one investor, three periods, $5,000 rule size (steady: $5,000 a year in monthly instalments)&quot;)
+    for a, b in ((&quot;199501&quot;, &quot;201412&quot;), (&quot;200001&quot;, &quot;200912&quot;), (&quot;198001&quot;, &quot;199912&quot;), (&quot;192901&quot;, &quot;194812&quot;)):
+        i, j = ms.index(a), ms.index(b) + 1; r = R[i:j]
+        print(f&quot;   {a[:4]}-{b[:4]}: time-weighted {twr(r):6.2%} a year&quot;)
+        for p in PATTERNS:
+            cf, v = flows_for(r, p, 5000)
+            inn = sum(c for c in cf if c &gt; 0); out = -sum(c for c in cf if c &lt; 0)
+            print(f&quot;     {p:10s} money-weighted {irr(10000, cf, v):7.2%}  gap {irr(10000, cf, v) - twr(r):+6.2%}  &quot;
+                  f&quot;in ${10000 + inn:&gt;9,.0f} out ${out:&gt;9,.0f} end ${v:&gt;11,.0f}&quot;)
+    print(&quot;2. every 20-year period starting in January, 1927-2006 (80 periods): average money-weighted minus time-weighted&quot;)
+    for p in PATTERNS[1:]:
+        gaps = []
+        for y in range(1927, 2007):
+            i = ms.index(f&quot;{y}01&quot;); r = R[i:i + 240]
+            cf, v = flows_for(r, p, 5000); gaps.append(irr(10000, cf, v) - twr(r))
+        gs = sorted(gaps)
+        print(f&quot;   {p:10s} average {sum(gaps) / len(gaps):+6.2%}; median {gs[40]:+6.2%}; worst {gs[0]:+6.2%}; best {gs[-1]:+6.2%}; &quot;
+              f&quot;negative in {sum(g &lt; 0 for g in gaps)} of 80&quot;)
+    print(&quot;3. Modified Dietz against the exact money-weighted return, one calendar year, steady $5,000 a year&quot;)
+    for y in (1987, 2008, 2020, 2025):
+        i = ms.index(f&quot;{y}01&quot;); r = R[i:i + 12]; cf, v = flows_for(r, &quot;steady&quot;, 5000)
+        md = modified_dietz(10000, cf, v); ex = (1 + irr(10000, cf, v)) - 1
+        print(f&quot;   {y}: time-weighted {twr(r):7.2%}; Modified Dietz {md:7.2%}; exact money-weighted {ex:7.2%}&quot;)
+    print(&quot;4. fees: $100,000 for 30 years at 7.00% a year before fees&quot;)
+    for f in (0.0005, 0.0025, 0.01, 0.02):
+        v = 100000 * (1.07 * (1 - f)) ** 30
+        print(f&quot;   fee {f:.2%}: ${v:,.0f} ({1 - v / (100000 * 1.07 ** 30):.1%} of the no-fee result lost)&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python returns.py pm.json">1. one investor, three periods, $5,000 rule size (steady: $5,000 a year in monthly instalments)
+   1995-2014: time-weighted 10.03% a year
+     none       money-weighted  10.03%  gap -0.00%  in $   10,000 out $        0 end $     67,630
+     steady     money-weighted   8.83%  gap -1.19%  in $  109,583 out $        0 end $    315,074
+     chase      money-weighted   9.50%  gap -0.53%  in $   65,000 out $   47,548 end $     83,352
+     contrarian money-weighted  14.88%  gap +4.85%  in $   30,000 out $   45,845 end $      9,260
+   2000-2009: time-weighted -0.38% a year
+     none       money-weighted  -0.38%  gap -0.00%  in $   10,000 out $        0 end $      9,626
+     steady     money-weighted   1.49%  gap +1.87%  in $   59,583 out $        0 end $     65,019
+     chase      money-weighted  -2.43%  gap -2.05%  in $   20,000 out $    8,363 end $      9,459
+     contrarian money-weighted   2.78%  gap +3.16%  in $   30,000 out $   14,426 end $     20,630
+   1980-1999: time-weighted 17.43% a year
+     none       money-weighted  17.43%  gap -0.00%  in $   10,000 out $        0 end $    248,637
+     steady     money-weighted  17.75%  gap +0.32%  in $  109,583 out $        0 end $  1,030,297
+     chase      money-weighted  16.14%  gap -1.29%  in $   70,000 out $   68,669 end $    311,229
+     contrarian money-weighted  18.35%  gap +0.92%  in $   25,000 out $   54,506 end $     14,093
+   1929-1948: time-weighted  2.71% a year
+     none       money-weighted   2.71%  gap -0.00%  in $   10,000 out $        0 end $     17,085
+     steady     money-weighted   7.06%  gap +4.34%  in $  109,583 out $        0 end $    251,556
+     chase      money-weighted   4.14%  gap +1.42%  in $   50,000 out $   32,443 end $     35,232
+     contrarian money-weighted   5.97%  gap +3.25%  in $   50,000 out $   57,307 end $     18,583
+2. every 20-year period starting in January, 1927-2006 (80 periods): average money-weighted minus time-weighted
+   steady     average +0.39%; median +0.10%; worst -2.35%; best +4.34%; negative in 36 of 80
+   chase      average -0.50%; median -0.58%; worst -2.01%; best +1.58%; negative in 64 of 80
+   contrarian average +2.38%; median +2.12%; worst -1.69%; best +7.94%; negative in 12 of 80
+3. Modified Dietz against the exact money-weighted return, one calendar year, steady $5,000 a year
+   1987: time-weighted   1.64%; Modified Dietz  -3.78%; exact money-weighted  -3.77%
+   2008: time-weighted -36.66%; Modified Dietz -39.08%; exact money-weighted -38.45%
+   2020: time-weighted  24.06%; Modified Dietz  28.91%; exact money-weighted  29.16%
+   2025: time-weighted  17.59%; Modified Dietz  18.51%; exact money-weighted  18.62%
+4. fees: $100,000 for 30 years at 7.00% a year before fees
+   fee 0.05%: $749,890 (1.5% of the no-fee result lost)
+   fee 0.25%: $706,156 (7.2% of the no-fee result lost)
+   fee 1.00%: $563,079 (26.0% of the no-fee result lost)
+   fee 2.00%: $415,237 (45.5% of the no-fee result lost)</pre>
+
+  <p>Two more results from the script. First, Modified Dietz is a good approximation when flows are small relative to the portfolio and returns are moderate. For a steady saver in 2025 it gave 18.51% against an exact money-weighted 18.62%; in 2008 it gave −39.08% against −38.45%, an error of 0.6 points, because the month-by-month path matters more when returns are large. Second, fees compound like returns. $100,000 invested for 30 years at 7% a year grows to about $761,000 with no fee; a 1% annual fee leaves $563,079, 26.0% less, and a 2% fee leaves $415,237, 45.5% less. A 0.05% fee gives up only 1.5%.</p>
+
+  <div class="demo"><div class="demo-head"><span>💵</span><h4>Return Calculator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-twr"></div></div>
+
+  <details class="deep"><summary>GIPS: what the performance standards require</summary><div class="deep-body">
+    <p>The Global Investment Performance Standards exist so that one firm's track record can be compared fairly with another's. Their central ideas are simple. A firm groups every actual, fee-paying, discretionary portfolio managed to a similar strategy into a <b>composite</b>, so it cannot advertise only its best accounts. Composite returns are time-weighted, with portfolios valued at least monthly and on the date of any large cash flow. A presentation shows annual returns for at least five years (building to ten), the benchmark's returns, the number of portfolios and the composite's assets, a measure of dispersion across the portfolios, and the three-year annualised standard deviation of both composite and benchmark. Returns are shown gross and net of fees, with the fee schedule. Money-weighted returns are allowed where the manager controls the timing of flows, as in closed-end private-equity funds that call and return capital. Compliance is claimed by the firm as a whole, and many firms have it independently verified. The standards do not make returns good; they make them hard to cherry-pick.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM5.1</span>
+    <ol>
+      <li>A fund returns +30% in year 1 and −20% in year 2. An investor starts with $50,000 and withdraws $30,000 after year 1. Find the time-weighted return and the ending value, and say without calculating whether the money-weighted return is above or below the time-weighted one.</li>
+      <li>In the Return Calculator, set the first year to 2000, 20 years, $5,000. Compare the chaser, the contrarian and the steady saver with the market. Which rule did best, and how does this differ from 1995–2014?</li>
+      <li>A manager says: "My clients earned 9% a year on my fund." The fund's time-weighted return was 12%. What can you infer about client flows, and is the manager responsible for the gap?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> TWR \(\sqrt{1.3 \times 0.8} - 1 = 1.98\%\) a year. Account after year 1: $65,000; after the withdrawal $35,000; after year 2 $28,000. The investor took money out before the bad year, so less capital suffered the −20%: the money-weighted return is above the time-weighted one.</p>
+      <p><b>2.</b> Market (time-weighted) 6.38% a year. Steady saver 9.32%, chaser 7.93%, contrarian 5.91%. The steady saver did best because more of its money arrived after the crashes of 2000–2002 and 2008, in time for the recoveries. The chaser beat the market this time and the contrarian trailed it, the reverse of 1995–2014: the same rule helps or hurts depending on the order in which returns arrive. That is why one period proves little.</p>
+      <p><b>3.</b> Clients on average added money before weaker periods or withdrew before stronger ones. The manager is responsible for the 12%; the 3-point gap reflects client decisions, although a manager can influence it, for example by how hard the fund is marketed after strong years.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Measuring returns">
+    <div class="q" data-answer="2">
+      <div class="q-text">A manager who cannot control client cash flows should be judged on…</div>
+      <div class="q-opts"><button class="q-opt">The money-weighted return</button><button class="q-opt">The change in assets under management</button><button class="q-opt">The time-weighted return</button><button class="q-opt">The Modified Dietz return over ten years</button></div>
+      <div class="q-explain">The time-weighted return removes the effect of flows the manager did not choose.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">With no cash flows after the start, the money-weighted return…</div>
+      <div class="q-opts"><button class="q-opt">Equals the time-weighted return</button><button class="q-opt">Is always lower</button><button class="q-opt">Is always higher</button><button class="q-opt">Cannot be computed</button></div>
+      <div class="q-explain">Both then measure the growth of the same single investment.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In 80 overlapping 20-year periods since 1927, the return-chasing investor's money-weighted return was below the market's time-weighted return in…</div>
+      <div class="q-opts"><button class="q-opt">12 periods</button><button class="q-opt">36 periods</button><button class="q-opt">80 periods</button><button class="q-opt">64 periods</button></div>
+      <div class="q-explain">64 of 80, by 0.50 points a year on average.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Over 30 years at 7%, a 1% annual fee reduces the final value by about…</div>
+      <div class="q-opts"><button class="q-opt">1%</button><button class="q-opt">26%</button><button class="q-opt">7%</button><button class="q-opt">50%</button></div>
+      <div class="q-explain">$563,079 against about $761,000 with no fee.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="risk-adjusted">
+  <div class="section-head">
+    <span class="section-num">PM5.2</span>
+    <div><h2>Benchmarks and Risk-Adjusted Performance</h2><p>What to compare a portfolio with, and how to tell a good return from a risky one.</p></div>
+  </div>
+
+  <p class="lead-p">A return means nothing on its own. 11% a year is excellent for a bond fund and poor for a leveraged equity fund in a bull market. Performance is judged relative to a <b>benchmark</b>, the portfolio the manager could have held passively, and relative to <b>risk</b>, because more risk should earn more return. Each risk-adjusted measure divides or adjusts by a different kind of risk, so each answers a different question. The right one depends on how the portfolio is used: as an investor's whole wealth, as one part of a diversified portfolio, or as an active bet against an index.</p>
+
+  <div class="defn"><span class="defn-term">Valid benchmark</span><p>A portfolio that is specified before the period starts, could actually be held, has weights and returns that can be measured, and matches the manager's style and universe. A small-company manager benchmarked to a large-company index is not being measured; they are being flattered or punished by the size premium.</p></div>
+  <div class="defn"><span class="defn-term">Active return and tracking error</span><p>The active return is the portfolio's return minus the benchmark's. Tracking error is the standard deviation of active returns, usually annualised. Their ratio is the information ratio.</p></div>
+
+  <div class="eq"><span class="eq-label">The main risk-adjusted measures</span>
+    $$\begin{aligned} \text{Sharpe} &amp;= \frac{\bar r_P - \bar r_f}{\sigma_P} \\ \text{Sortino} &amp;= \frac{\bar r_P - \bar r_f}{\sigma_{\text{down}}} \\ \text{Treynor} &amp;= \frac{\bar r_P - \bar r_f}{\beta_P} \\ \alpha_J &amp;= \bar r_P - \big[\bar r_f + \beta_P(\bar r_M - \bar r_f)\big] \\ \text{IR} &amp;= \frac{\bar r_P - \bar r_B}{\sigma(r_P - r_B)} \\ M^2 &amp;= \bar r_f + \text{Sharpe}_P \times \sigma_M \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\sigma_{\text{down}}\)</dt><dd>root mean square of negative excess returns</dd><dt>\(\beta_P\)</dt><dd>slope of the portfolio's excess return on the market's</dd><dt>\(r_B\)</dt><dd>benchmark return</dd><dt>\(\sigma_M\)</dt><dd>market volatility</dd></dl>
+    <p class="eq-plain">Sharpe charges for total risk and suits a portfolio that is most of an investor's wealth. Sortino charges only for downside. Treynor and Jensen's alpha charge only for market risk and suit a portfolio that is one part of a diversified whole. The information ratio judges an active manager against their benchmark. M-squared restates the Sharpe ratio as a return: what the portfolio would have earned if levered or de-levered to the market's volatility.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">One fund, six measures (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Facts.</b> Fund: mean return 11%, volatility 18%, beta 1.2. Market: 9% and 15%. T-bills 3%. The fund's tracking error against the market is 6%.</li>
+      <li><b>Sharpe.</b> Fund \(8/18 = 0.44\); market \(6/15 = 0.40\). The fund earned more per unit of total risk.</li>
+      <li><b>Treynor.</b> Fund \(8/1.2 = 6.67\%\); market 6%. More per unit of market risk too.</li>
+      <li><b>Jensen's alpha.</b> \(11 - (3 + 1.2 \times 6) = 0.8\%\) a year above what its beta implies.</li>
+      <li><b>Information ratio.</b> \((11 - 9)/6 = 0.33\).</li>
+      <li><b>M-squared.</b> \(3 + 0.444 \times 15 = 9.67\%\), against the market's 9%: scaled to the market's risk, the fund would have beaten it by 0.67 points.</li>
+    </ol>
+    <div class="answer">All six measures agree here, but they need not. A fund with high specific risk can have a positive alpha and a Sharpe ratio below the market's: good as a small part of a diversified portfolio, poor as someone's only holding. Always say which question the measure answers.</div>
+  </div></div>
+
+  <p>Now real data. Six strategies from this guide are treated as funds and judged against the U.S. market from July 1963 (when the five-factor data start) to October 2026, 760 months. Five come from PM3: equal-weighted industries, and the minimum-variance and tangency portfolios, plain and shrunk, re-estimated each January on five years of data, before trading costs. The sixth is PM4's 15% volatility target, compounded to months.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fund</th><th>A year</th><th>Vol</th><th>Sharpe</th><th>Beta</th><th>Alpha</th><th>t</th><th>IR</th><th>Max DD</th></tr></thead>
+    <tbody>
+      <tr><td>Market</td><td>10.83%</td><td>15.39%</td><td>0.46</td><td>1.00</td><td>0.00%</td><td>–</td><td>–</td><td>−50.3%</td></tr>
+      <tr><td>Equal weight</td><td>11.59%</td><td>14.64%</td><td>0.53</td><td>0.93</td><td>1.08%</td><td>2.72</td><td>0.17</td><td>−47.5%</td></tr>
+      <tr><td>Min variance</td><td>10.40%</td><td>12.49%</td><td>0.51</td><td>0.65</td><td>1.69%</td><td>1.79</td><td>−0.09</td><td>−37.9%</td></tr>
+      <tr><td>Min var, shrunk</td><td>10.09%</td><td>12.48%</td><td>0.49</td><td>0.64</td><td>1.51%</td><td>1.54</td><td>−0.11</td><td>−39.5%</td></tr>
+      <tr><td>Tangency</td><td>9.54%</td><td>16.35%</td><td>0.37</td><td>0.90</td><td>−0.31%</td><td>−0.28</td><td>−0.12</td><td>−50.6%</td></tr>
+      <tr><td>Tangency, shrunk</td><td>8.43%</td><td>13.26%</td><td>0.35</td><td>0.72</td><td>−0.54%</td><td>−0.60</td><td>−0.30</td><td>−47.9%</td></tr>
+      <tr><td>Vol target 15%</td><td>10.72%</td><td>16.82%</td><td>0.43</td><td>1.00</td><td>0.12%</td><td>0.14</td><td>0.02</td><td>−47.7%</td></tr>
+    </tbody>
+  </table></div>
+  <p>The measures disagree in instructive ways. Minimum variance returned less than the market (10.40% against 10.83%) and has a negative information ratio, yet its Sharpe ratio is higher (0.51 against 0.46) and its Jensen alpha is 1.69% a year. Both are true: it took much less market risk (beta 0.65), so its return per unit of risk was better, but an investor benchmarked to the market would have trailed. Its down capture was 56% and its up capture 72%: in falling months it fell little more than half as much as the market. Equal weight has the strongest case, with an alpha of 1.08% and a t-statistic of 2.72. The volatility-targeted fund, which raised the Sharpe ratio from 0.45 to 0.54 over 1930–2026 in PM4, did slightly worse than the market from 1963 (0.43 against 0.46): its benefit depends heavily on the period measured. PM5.4 asks whether any of these alphas survive a fuller set of factors.</p>
+
+  <pre data-lang="python" data-title="measures.py: risk-adjusted measures and six-factor attribution for six strategies against the market">&quot;&quot;&quot;Risk-adjusted performance of six &#x27;funds&#x27; against the U.S. market, July 1963 to October 2026 (months the five-factor
+data cover): five construction strategies from PM3 (estimated on 60 months, rebalanced each January, drifting in
+between, before costs) and PM4&#x27;s 15% volatility target (cap 2x), compounded from daily to monthly. The funds are
+real strategies on real data, not real products.
+Run: python measures.py &lt;pm.json&gt; &lt;pm34.json&gt; &lt;pm3-data.json&gt;&quot;&quot;&quot;
+import json, math, sys
+from regress import ols
+import targeting
+
+def stats(f, m, rf):
+    &quot;&quot;&quot;f, m, rf: monthly decimals of equal length. Returns a dict of measures, annualised where natural.&quot;&quot;&quot;
+    T = len(f); ex = [a - c for a, c in zip(f, rf)]; mx = [b - c for b, c in zip(m, rf)]
+    mean = lambda x: sum(x) / len(x)
+    sd = lambda x: math.sqrt(sum((v - mean(x)) ** 2 for v in x) / (len(x) - 1))
+    g = 1.0; peak = 1.0; dd = 0.0
+    for v in f:
+        g *= 1 + v; peak = max(peak, g); dd = min(dd, g / peak - 1)
+    geo = g ** (12 / T) - 1
+    o = ols(ex, [mx]); beta = o[&quot;b&quot;][1]
+    act = [a - b for a, b in zip(f, m)]
+    down = math.sqrt(sum(min(0.0, v) ** 2 for v in ex) / T)
+    up_m = [k for k in range(T) if m[k] &gt; 0]; dn_m = [k for k in range(T) if m[k] &lt;= 0]
+    sharpe = mean(ex) / sd(ex) * math.sqrt(12); msh = mean(mx) / sd(mx) * math.sqrt(12)
+    return dict(geo=geo, vol=sd(f) * math.sqrt(12), sharpe=sharpe, sortino=mean(ex) / down * math.sqrt(12),
+                beta=beta, treynor=12 * mean(ex) / beta, alpha=12 * o[&quot;b&quot;][0], t_alpha=o[&quot;t&quot;][0],
+                te=sd(act) * math.sqrt(12), ir=mean(act) / sd(act) * math.sqrt(12) if sd(act) &gt; 0 else math.nan,   # none against itself
+                m2=12 * mean(rf) + sharpe * sd(mx) * math.sqrt(12), mkt_m2=12 * mean(rf) + msh * sd(mx) * math.sqrt(12),
+                maxdd=dd, calmar=geo / -dd if dd &lt; 0 else math.inf,
+                up=mean([f[k] for k in up_m]) / mean([m[k] for k in up_m]),
+                down=mean([f[k] for k in dn_m]) / mean([m[k] for k in dn_m]))
+
+FUNDS = [&quot;equal weight&quot;, &quot;min variance|60&quot;, &quot;min variance, shrunk|60&quot;, &quot;tangency|60&quot;, &quot;tangency, shrunk|60&quot;, &quot;vol target 15%&quot;]
+FACT = [&quot;Mkt-RF&quot;, &quot;SMB&quot;, &quot;HML&quot;, &quot;RMW&quot;, &quot;CMA&quot;, &quot;Mom&quot;]
+
+def load(D, E, P3):
+    ms = D[&quot;months&quot;]; i0 = ms.index(P3[&quot;oos&quot;][&quot;m0&quot;])
+    series = {k: dict(zip(ms[i0:], [x / 100 for x in P3[&quot;oos&quot;][&quot;ser&quot;][k]])) for k in FUNDS[:-1]}
+    days = E[&quot;days&quot;]; r = [x / 100 for x in E[&quot;mkt&quot;]]; rfd = [x / 100 for x in E[&quot;rf_d&quot;]]
+    out, _ = targeting.vol_target(r, rfd, 0.15, 2.0)
+    vt = {}
+    for d, x in zip(days, out):
+        vt[d[:6]] = vt.get(d[:6], 1.0) * (1 + x)
+    series[&quot;vol target 15%&quot;] = {k: v - 1 for k, v in vt.items()}
+    return series
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2])); P3 = json.load(open(sys.argv[3]))
+    S = load(D, E, P3); ms = [m for m in D[&quot;months&quot;] if &quot;196307&quot; &lt;= m &lt;= &quot;202610&quot;]
+    mk = {m: (a + b) / 100 for m, a, b in zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;Mkt-RF&quot;], D[&quot;ff3&quot;][&quot;RF&quot;])}
+    rf = {m: b / 100 for m, b in zip(D[&quot;months&quot;], D[&quot;ff3&quot;][&quot;RF&quot;])}
+    m = [mk[x] for x in ms]; r = [rf[x] for x in ms]
+    print(f&quot;{ms[0]}-{ms[-1]}, {len(ms)} months; market and T-bills from the Fama-French file&quot;)
+    rows = [(&quot;market&quot;, m)] + [(k, [S[k][x] for x in ms]) for k in FUNDS]
+    print(f&quot;{&#x27;&#x27;:24s} {&#x27;a year&#x27;:&gt;7s} {&#x27;vol&#x27;:&gt;6s} {&#x27;Sharpe&#x27;:&gt;6s} {&#x27;Sortino&#x27;:&gt;7s} {&#x27;beta&#x27;:&gt;5s} {&#x27;Treynor&#x27;:&gt;7s} {&#x27;alpha&#x27;:&gt;6s} {&#x27;t&#x27;:&gt;5s} &quot;
+          f&quot;{&#x27;TE&#x27;:&gt;6s} {&#x27;IR&#x27;:&gt;5s} {&#x27;M2&#x27;:&gt;6s} {&#x27;maxDD&#x27;:&gt;6s} {&#x27;Calmar&#x27;:&gt;6s} {&#x27;up&#x27;:&gt;5s} {&#x27;down&#x27;:&gt;5s}&quot;)
+    for name, f in rows:
+        s = stats(f, m, r)
+        t = &quot;    -&quot; if name == &quot;market&quot; else f&quot;{s[&#x27;t_alpha&#x27;]:5.2f}&quot;          # the market against itself has no t or IR
+        ir = &quot;    -&quot; if name == &quot;market&quot; else f&quot;{s[&#x27;ir&#x27;]:5.2f}&quot;
+        print(f&quot;{name:24s} {s[&#x27;geo&#x27;]:7.2%} {s[&#x27;vol&#x27;]:6.2%} {s[&#x27;sharpe&#x27;]:6.2f} {s[&#x27;sortino&#x27;]:7.2f} {s[&#x27;beta&#x27;]:5.2f} {s[&#x27;treynor&#x27;]:7.2%} &quot;
+              f&quot;{s[&#x27;alpha&#x27;]:6.2%} {t} {s[&#x27;te&#x27;]:6.2%} {ir} {s[&#x27;m2&#x27;]:6.2%} {s[&#x27;maxdd&#x27;]:6.1%} {s[&#x27;calmar&#x27;]:6.2f} &quot;
+              f&quot;{s[&#x27;up&#x27;]:5.2f} {s[&#x27;down&#x27;]:5.2f}&quot;)
+    print(&quot;factor attribution (FF5 + momentum), excess returns, % a year:&quot;)
+    print(f&quot;{&#x27;&#x27;:24s} &quot; + &quot; &quot;.join(f&quot;{c:&gt;6s}&quot; for c in [&quot;alpha&quot;, &quot;t&quot;] + FACT) + &quot;     R2&quot;)
+    X = [[(D[&quot;ff5&quot;][c][x] if c != &quot;Mom&quot; else D[&quot;mom&quot;][x]) / 100 for x in ms] for c in FACT]
+    prem = [12 * sum(col) / len(col) for col in X]
+    for name, f in rows[1:]:
+        y = [a - b for a, b in zip(f, r)]
+        o = ols(y, X)
+        print(f&quot;{name:24s} {12 * o[&#x27;b&#x27;][0]:6.2%} {o[&#x27;t&#x27;][0]:6.2f} &quot; + &quot; &quot;.join(f&quot;{b:6.2f}&quot; for b in o[&quot;b&quot;][1:]) + f&quot; {o[&#x27;r2&#x27;]:6.2f}&quot;)
+        contrib = [b * p for b, p in zip(o[&quot;b&quot;][1:], prem)]
+        print(f&quot;{&#x27;&#x27;:24s} mean excess {12 * sum(y) / len(y):6.2%} = alpha {12 * o[&#x27;b&#x27;][0]:6.2%} + &quot; +
+              &quot; + &quot;.join(f&quot;{c} {v:+.2%}&quot; for c, v in zip(FACT, contrib)))
+    print(&quot;factor premia over the period, % a year: &quot; + &quot;, &quot;.join(f&quot;{c} {p:.2%}&quot; for c, p in zip(FACT, prem)))</pre>
+  <pre data-lang="text" data-title="Output: python measures.py pm.json pm34.json pm3-data.json">196307-202610, 760 months; market and T-bills from the Fama-French file
+                          a year    vol Sharpe Sortino  beta Treynor  alpha     t     TE    IR     M2  maxDD Calmar    up  down
+market                    10.83% 15.39%   0.46    0.68  1.00   7.17%  0.00%     -  0.00%     - 11.52% -50.3%   0.22  1.00  1.00
+equal weight              11.59% 14.64%   0.53    0.79  0.93   8.33%  1.08%  2.72  3.31%  0.17 12.49% -47.5%   0.24  0.96  0.88
+min variance|60           10.40% 12.49%   0.51    0.77  0.65   9.75%  1.69%  1.79  9.15% -0.09 12.21% -37.9%   0.27  0.72  0.56
+min variance, shrunk|60   10.09% 12.48%   0.49    0.74  0.64   9.53%  1.51%  1.54  9.51% -0.11 11.86% -39.5%   0.26  0.70  0.55
+tangency|60                9.54% 16.35%   0.37    0.55  0.90   6.82% -0.31% -0.28  8.92% -0.12 10.12% -50.6%   0.19  0.89  0.88
+tangency, shrunk|60        8.43% 13.26%   0.35    0.51  0.72   6.42% -0.54% -0.60  8.36% -0.30  9.75% -47.9%   0.18  0.74  0.70
+vol target 15%            10.72% 16.82%   0.43    0.65  1.00   7.29%  0.12%  0.14  6.82%  0.02 11.02% -47.7%   0.22  1.11  1.18
+factor attribution (FF5 + momentum), excess returns, % a year:
+                          alpha      t Mkt-RF    SMB    HML    RMW    CMA    Mom     R2
+equal weight             -0.10%  -0.32   0.96   0.04   0.05   0.18   0.13  -0.03   0.97
+                         mean excess  7.74% = alpha -0.10% + Mkt-RF +6.91% + SMB +0.09% + HML +0.18% + RMW +0.51% + CMA +0.39% + Mom -0.23%
+min variance|60          -0.37%  -0.42   0.75  -0.14   0.10   0.15   0.28  -0.00   0.72
+                         mean excess  6.36% = alpha -0.37% + Mkt-RF +5.40% + SMB -0.30% + HML +0.35% + RMW +0.43% + CMA +0.85% + Mom -0.01%
+min variance, shrunk|60  -0.61%  -0.67   0.74  -0.13   0.11   0.17   0.30  -0.02   0.70
+                         mean excess  6.08% = alpha -0.61% + Mkt-RF +5.32% + SMB -0.29% + HML +0.39% + RMW +0.49% + CMA +0.91% + Mom -0.13%
+tangency|60              -1.20%  -1.12   0.94  -0.11  -0.18   0.24   0.02   0.10   0.76
+                         mean excess  6.13% = alpha -1.20% + Mkt-RF +6.72% + SMB -0.24% + HML -0.64% + RMW +0.69% + CMA +0.07% + Mom +0.72%
+tangency, shrunk|60      -1.89%  -2.08   0.79  -0.09   0.03   0.20   0.11   0.01   0.73
+                         mean excess  4.65% = alpha -1.89% + Mkt-RF +5.63% + SMB -0.20% + HML +0.11% + RMW +0.58% + CMA +0.32% + Mom +0.10%
+vol target 15%           -0.99%  -1.12   1.01   0.05  -0.02   0.07   0.02   0.10   0.84
+                         mean excess  7.28% = alpha -0.99% + Mkt-RF +7.27% + SMB +0.10% + HML -0.06% + RMW +0.21% + CMA +0.07% + Mom +0.68%
+factor premia over the period, % a year: Mkt-RF 7.17%, SMB 2.18%, HML 3.58%, RMW 2.92%, CMA 3.02%, Mom 7.11%</pre>
+
+  <div class="demo"><div class="demo-head"><span>📋</span><h4>Fund Review</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-review"></div></div>
+
+  <details class="deep"><summary>Why the information ratio and Jensen's alpha can disagree</summary><div class="deep-body">
+    <p>The information ratio uses the raw difference from the benchmark; Jensen's alpha first adjusts for beta. For equal weight, the mean active return against the market is about 0.58 points a year (arithmetic) with a tracking error of 3.31%: an information ratio of 0.17 and a t-statistic of about 1.4. Jensen's alpha is larger, 1.08%, because the fund's beta is 0.93: in a rising market a beta below one should have trailed, so matching the market is itself outperformance on a beta-adjusted basis. Its residual volatility after removing beta is also smaller than its tracking error, so the alpha's t-statistic is 2.72. Which is right depends on the mandate. A client who asked for "the market" cares about the information ratio; an allocator who can add or remove market exposure separately cares about alpha. A manager can raise their alpha simply by holding low-beta stocks, which is one reason a beta-adjusted benchmark should be agreed in advance rather than chosen afterwards.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM5.2</span>
+    <ol>
+      <li>Fund A: mean 12%, volatility 20%, beta 0.8. Fund B: mean 10%, volatility 12%, beta 1.0. Market 9% with volatility 15%; T-bills 2%. Compute Sharpe, Treynor and Jensen's alpha for both. Which would you add to a diversified portfolio, and which would you hold alone?</li>
+      <li>In the Fund Review, select Min variance for 2000–2026. Compare its return, Sharpe ratio, alpha and down capture with the full period.</li>
+      <li>A small-company fund beats the S&amp;P 500 by 3% a year for five years. Give two reasons this may say nothing about the manager.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> A: Sharpe \(10/20 = 0.50\), Treynor \(10/0.8 = 12.5\%\), alpha \(12 - (2 + 0.8 \times 7) = 4.4\%\). B: Sharpe \(8/12 = 0.67\), Treynor 8%, alpha \(10 - 9 = 1.0\%\). A has the larger alpha and Treynor ratio, so it adds more as one part of a diversified portfolio, where its large specific risk is diversified away. B has the higher Sharpe ratio, so it is the better single holding.</p>
+      <p><b>2.</b> 2000–2026: 8.59% a year against the market's 8.43%; Sharpe 0.57 against 0.47; alpha 2.57% (t = 1.67); down capture 54%; worst drawdown −33.9% against −50.3%. Over this shorter period it even beat the market's return, by losing much less in the two crashes. The alpha's t-statistic is still below 2.</p>
+      <p><b>3.</b> The benchmark is wrong: small companies may simply have beaten large ones over those years, which any small-company index fund would have captured. And five years is far too short: with a plausible tracking error of 8%, an information ratio of 0.375 needs about 28 years to reach a t-statistic of 2.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Risk-adjusted measures">
+    <div class="q" data-answer="1">
+      <div class="q-text">Which measure suits a fund that is one small part of a well-diversified portfolio?</div>
+      <div class="q-opts"><button class="q-opt">Sharpe ratio</button><button class="q-opt">Treynor ratio or Jensen's alpha</button><button class="q-opt">Maximum drawdown</button><button class="q-opt">Total return</button></div>
+      <div class="q-explain">In a diversified portfolio only the fund's market risk matters; its specific risk diversifies away.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Minimum variance trailed the market's return from 1963 but had a higher Sharpe ratio because…</div>
+      <div class="q-opts"><button class="q-opt">Its fees were lower</button><button class="q-opt">It was measured over a different period</button><button class="q-opt">It held more cash</button><button class="q-opt">It took much less risk: beta 0.65, volatility 12.5%</button></div>
+      <div class="q-explain">A lower return with much lower risk can be a better return per unit of risk.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">M-squared expresses…</div>
+      <div class="q-opts"><button class="q-opt">The return the portfolio would have earned at the market's volatility</button><button class="q-opt">The squared market return</button><button class="q-opt">Alpha divided by beta</button><button class="q-opt">The tracking error squared</button></div>
+      <div class="q-explain">It is the Sharpe ratio restated as a percentage return.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A benchmark chosen after the period has ended is a problem because…</div>
+      <div class="q-opts"><button class="q-opt">It cannot be measured</button><button class="q-opt">It has no beta</button><button class="q-opt">It can be picked to make the manager look good</button><button class="q-opt">It is not investable</button></div>
+      <div class="q-explain">A valid benchmark is specified in advance.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="attribution">
+  <div class="section-head">
+    <span class="section-num">PM5.3</span>
+    <div><h2>Brinson Attribution</h2><p>Splitting active return into the choice of sectors and the choice of stocks inside them, and linking the months correctly.</p></div>
+  </div>
+
+  <p class="lead-p">A portfolio beat its benchmark by two points. Was it because the manager held more of the sectors that did well, or because the stocks they chose inside each sector beat that sector? The two are different skills, often held by different people: an asset allocator or strategist decides sector weights, and analysts pick stocks. <b>Brinson attribution</b> answers the question with nothing more than the portfolio's and the benchmark's weights and returns in each sector. It is the most widely used attribution report in equity management, and its multi-period version is where most implementations go wrong.</p>
+
+  <div class="defn"><span class="defn-term">Allocation effect</span><p>The return from holding a sector at a different weight from the benchmark: positive when the portfolio is overweight a sector that beat the benchmark as a whole, or underweight one that lagged.</p></div>
+  <div class="defn"><span class="defn-term">Selection effect</span><p>The return from holding different securities within a sector, measured at the benchmark's weight in that sector: positive when the portfolio's holdings in the sector beat the benchmark's sector return.</p></div>
+
+  <div class="eq"><span class="eq-label">Brinson-Fachler effects for sector i, and Carino linking</span>
+    $$\begin{aligned} A_i &amp;= (w_i^P - w_i^B)\,(r_i^B - R^B) \\ S_i &amp;= w_i^B\,(r_i^P - r_i^B) \\ I_i &amp;= (w_i^P - w_i^B)\,(r_i^P - r_i^B) \\ \textstyle\sum_i (A_i + S_i + I_i) &amp;= R^P - R^B \\ k_t &amp;= \ln\frac{1+R^P_t}{1+R^B_t} \\ &amp;\quad \div\, (R^P_t - R^B_t) \\ \text{effect} &amp;= \textstyle\sum_t \frac{k_t}{K}\,e_t \end{aligned}$$
+    <dl class="eq-legend"><dt>\(w_i^P, w_i^B\)</dt><dd>portfolio and benchmark weights in sector \(i\)</dd><dt>\(r_i^P, r_i^B\)</dt><dd>their returns within sector \(i\)</dd><dt>\(R^P, R^B\)</dt><dd>total portfolio and benchmark returns</dd><dt>\(K\)</dt><dd>the same factor as \(k_t\), computed from cumulative returns</dd><dt>\(e_t\)</dt><dd>an effect in month \(t\)</dd></dl>
+    <p class="eq-plain">Allocation compares each sector with the benchmark's total return, so being overweight a sector that rose, but rose less than the market, counts against you. Interaction is the cross term: being overweight a sector where you also picked well. The three effects add up exactly to the active return in one period. Over many periods returns compound, so monthly effects do not add up to the cumulative difference; Carino's factors rescale each month so that they do.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Two sectors, one period, then two periods (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>One period.</b> Benchmark: Tech 40% returning 10%, Other 60% returning 2%; \(R^B = 4 + 1.2 = 5.2\%\). Portfolio: Tech 50% returning 12%, Other 50% returning 1%; \(R^P = 6 + 0.5 = 6.5\%\). Active return 1.3%.</li>
+      <li><b>Allocation.</b> Tech \((0.1)(10 - 5.2) = 0.48\%\); Other \((-0.1)(2 - 5.2) = 0.32\%\). Total 0.80%: overweighting the winning sector and underweighting the losing one both helped.</li>
+      <li><b>Selection.</b> Tech \(0.4 \times 2 = 0.80\%\); Other \(0.6 \times (-1) = -0.60\%\). Total 0.20%.</li>
+      <li><b>Interaction.</b> Tech \(0.1 \times 2 = 0.20\%\); Other \((-0.1)(-1) = 0.10\%\). Total 0.30%. Check: \(0.80 + 0.20 + 0.30 = 1.30\%\).</li>
+      <li><b>Two periods.</b> Month 1: portfolio +10%, benchmark +5% (active +5). Month 2: portfolio −5%, benchmark 0% (active −5). Cumulative: \(1.10 \times 0.95 - 1 = 4.5\%\) against 5%, active −0.5%. The monthly active returns add up to zero, not −0.5.</li>
+      <li><b>Carino.</b> \(k_1 = (\ln 1.10 - \ln 1.05)/0.05 = 0.9304\); \(k_2 = \ln 0.95/(-0.05) = 1.0259\); \(K = (\ln 1.045 - \ln 1.05)/(-0.005) = 0.9547\). Linked: \(5 \times 0.9304/0.9547 = 4.873\) and \(-5 \times 1.0259/0.9547 = -5.373\). Sum −0.500, as it should be.</li>
+    </ol>
+    <div class="answer">Month 2's loss came on a portfolio that had grown more than the benchmark, so it cost more in money than month 1's gain earned. Carino's factor is larger for months with low returns and smaller for months with high ones, which is exactly the weighting that compounding implies. Any multi-period attribution must reconcile to the cumulative active return; simply adding monthly effects does not.</div>
+  </div></div>
+
+  <p>Now real industries. The benchmark is the U.S. market split into Kenneth French's ten industries, each at its market weight at the start of the month (the number of firms times their average size) and holding the industry's value-weighted portfolio. Two illustrative portfolios make the effects visible. One chooses different <b>industry weights</b> (equal, a defensive tilt to staples, health and utilities, or technology ten points above its market weight) while holding the same stocks as the benchmark inside each industry. The other holds each industry's <b>equal-weighted</b> portfolio, every stock in equal amounts, which tilts towards small companies. The equal-weighted industry returns come from the same file, and they were checked against the value-weighted block already used in this guide:</p>
+
+  <pre data-lang="python" data-title="pm5_data.py: reads the equal-weighted industry block and checks it against the value-weighted one">&quot;&quot;&quot;Equal-weighted monthly returns of the ten industry portfolios (Kenneth French), for the Brinson attribution in
+Portfolio Management chapter 5. Checked against the value-weighted block already in pm.json: same months, and the
+equal-weighted returns differ (they weight small stocks far more).
+Run: python pm5_data.py &lt;10_Industry_Portfolios_CSV.zip&gt; &lt;pm.json&gt; &lt;output json&gt;&quot;&quot;&quot;
+import json, sys, zipfile
+
+def block(path, title):
+    z = zipfile.ZipFile(path)
+    lines = z.read(z.namelist()[0]).decode(&quot;latin-1&quot;).splitlines()
+    start = next(i for i, l in enumerate(lines) if l.strip() == title)
+    head = next(i for i in range(start, len(lines)) if lines[i].startswith(&quot;,&quot;))
+    cols = [c.strip() for c in lines[head].split(&quot;,&quot;)[1:]]
+    out = {}
+    for l in lines[head + 1:]:
+        if not l.strip():
+            break
+        p = [x.strip() for x in l.split(&quot;,&quot;)]
+        if len(p[0]) != 6 or not p[0].isdigit():
+            raise ValueError(&quot;unexpected row &quot; + l[:40])
+        out[p[0]] = [None if float(x) in (-99.99, -999.0) else float(x) for x in p[1:]]
+    return cols, out
+
+if __name__ == &quot;__main__&quot;:
+    cols, ew = block(sys.argv[1], &quot;Average Equal Weighted Returns -- Monthly&quot;)
+    cv, vw = block(sys.argv[1], &quot;Average Value Weighted Returns -- Monthly&quot;)
+    D = json.load(open(sys.argv[2]))
+    assert cols == cv == D[&quot;ind_cols&quot;], cols
+    assert sorted(ew) == D[&quot;months&quot;] == sorted(vw), &quot;months differ&quot;
+    gap = max(abs(vw[m][k] - D[&quot;ind&quot;][c][m]) for m in D[&quot;months&quot;] for k, c in enumerate(cols))
+    miss = sum(v is None for r in ew.values() for v in r)
+    print(f&quot;equal-weighted industries: {len(ew)} months {min(ew)}-{max(ew)}; missing values {miss}; &quot;
+          f&quot;value-weighted block matches pm.json to {gap:.2g}&quot;)
+    for k, c in enumerate(cols):
+        g_e = g_v = 1.0
+        for m in D[&quot;months&quot;]:
+            g_e *= 1 + ew[m][k] / 100; g_v *= 1 + vw[m][k] / 100
+        n = len(D[&quot;months&quot;]) / 12
+        print(f&quot;  {c:6s} equal-weighted {g_e ** (1 / n) - 1:6.2%} a year, value-weighted {g_v ** (1 / n) - 1:6.2%}&quot;)
+    json.dump({&quot;ew&quot;: {c: {m: ew[m][k] for m in D[&quot;months&quot;]} for k, c in enumerate(cols)}}, open(sys.argv[3], &quot;w&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python pm5_data.py 10_Industry_Portfolios_CSV.zip pm.json pm5.json">equal-weighted industries: 1204 months 192607-202610; missing values 0; value-weighted block matches pm.json to 0
+  NoDur  equal-weighted 10.95% a year, value-weighted 10.53%
+  Durbl  equal-weighted  9.26% a year, value-weighted 10.71%
+  Manuf  equal-weighted 12.80% a year, value-weighted 10.48%
+  Enrgy  equal-weighted 11.31% a year, value-weighted 10.68%
+  HiTec  equal-weighted 13.28% a year, value-weighted 11.56%
+  Telcm  equal-weighted 11.98% a year, value-weighted  8.62%
+  Shops  equal-weighted 11.40% a year, value-weighted 10.92%
+  Hlth   equal-weighted 12.62% a year, value-weighted 11.68%
+  Utils  equal-weighted 11.66% a year, value-weighted  9.20%
+  Other  equal-weighted 12.26% a year, value-weighted  9.03%</pre>
+
+  <p>Equal-weighted portfolios beat value-weighted ones in nine of ten industries since 1926; durables is the exception. That gap is what the selection effect will measure, and it is a size tilt, not stock-picking skill: a reminder that "selection" in a Brinson report means only "different from the benchmark inside the sector".</p>
+
+  <div class="worked"><div class="w-head">Equal industry weights and equal-weighted stocks against the market (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>1927–2026.</b> 12.49% a year against 10.41%: active +2.08 points = allocation +0.62 + selection +2.08 + interaction −0.62 (annualised, each effect scaled by the same factor so the parts still add up). Holding the benchmark's industry weights with equal-weighted stocks gives +2.04, all selection; equal industry weights with the benchmark's stocks give +0.59, all allocation.</li>
+      <li><b>2000–2009.</b> The market returned −0.06% a year; the portfolio 8.61%. Active +8.67 = allocation +3.17 + selection +7.48 + interaction −1.98. Underweighting technology after 1999 helped allocation, and equal-weighted stocks beat value-weighted ones by a wide margin.</li>
+      <li><b>2025.</b> The market returned 17.62%; the portfolio 2.90%. Active −14.73 = allocation −2.66 + selection −11.00 + interaction −1.06. Technology alone: allocation −1.91, selection −6.37, interaction +4.82. Technology averaged 39.7% of the market during 2025, and its value-weighted portfolio returned 24.6% while its equal-weighted portfolio returned 7.6%.</li>
+      <li><b>Reading technology in 2025.</b> Selection is weighted by the <i>benchmark's</i> 39.7%: \(0.397 \times (7.6 - 24.6) \approx -6.7\) points, close to the −6.37 that comes out of monthly attribution and linking. The portfolio held only 10% in technology, so it did not suffer most of that shortfall; interaction gives the difference back: \((0.10 - 0.397) \times (7.6 - 24.6) \approx +5.0\).</li>
+    </ol>
+    <div class="answer">The selection effect in Brinson-Fachler charges the stock choice in a sector at the benchmark's weight, and interaction corrects for the portfolio's own weight. When portfolio and benchmark weights differ a lot, as with technology at 10% against 40%, selection and interaction are both large and of opposite sign, and only their sum shows what the stock choice actually cost the portfolio: about −1.5 points here. Many firms fold interaction into selection for this reason.</div>
+  </div></div>
+
+  <pre data-lang="python" data-title="brinson.py: Brinson-Fachler attribution on real industries, linked with Carino&#x27;s method">&quot;&quot;&quot;Brinson-Fachler attribution of a portfolio of the ten industries against the value-weighted U.S. market, monthly,
+linked over many months with Carino&#x27;s method.
+Benchmark: each industry at its market weight (number of firms x average size, measured at the end of the previous
+month) holding the value-weighted industry portfolio. Portfolio: chosen industry weights, rebalanced monthly, holding
+either the same value-weighted industry portfolios (&#x27;vw&#x27;: no selection) or equal-weighted ones (&#x27;ew&#x27;: every stock in
+the industry equally, a tilt to small companies).
+Run: python brinson.py &lt;pm.json&gt; &lt;pm34.json&gt; &lt;pm5.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+SCHEMES = [&quot;equal&quot;, &quot;market&quot;, &quot;defensive&quot;, &quot;tech&quot;]
+
+def target(scheme, wb, cols):
+    if scheme == &quot;market&quot;:
+        return list(wb)
+    if scheme == &quot;equal&quot;:
+        return [1 / len(cols)] * len(cols)
+    if scheme == &quot;defensive&quot;:            # staples, health, utilities 20% each; the other seven share 40%
+        return [0.2 if c in (&quot;NoDur&quot;, &quot;Hlth&quot;, &quot;Utils&quot;) else 0.4 / 7 for c in cols]
+    if scheme == &quot;tech&quot;:                 # technology 10 points above its market weight, the rest scaled down
+        i = cols.index(&quot;HiTec&quot;); w = [x * (1 - wb[i] - 0.1) / (1 - wb[i]) for x in wb]; w[i] = wb[i] + 0.1
+        return w
+    raise ValueError(scheme)
+
+def period(wp, wb, rp, rb):
+    &quot;&quot;&quot;One period: allocation, selection and interaction for each sector; they add up to Rp - Rb.&quot;&quot;&quot;
+    Rb = sum(a * b for a, b in zip(wb, rb)); Rp = sum(a * b for a, b in zip(wp, rp))
+    A = [(p - b) * (x - Rb) for p, b, x in zip(wp, wb, rb)]
+    S = [b * (y - x) for b, x, y in zip(wb, rb, rp)]
+    I = [(p - b) * (y - x) for p, b, x, y in zip(wp, wb, rb, rp)]
+    return Rp, Rb, A, S, I
+
+def carino(rp, rb):
+    &quot;&quot;&quot;Carino&#x27;s factor: ln(1+rp) - ln(1+rb) over rp - rb (or 1/(1+r) if they are equal).&quot;&quot;&quot;
+    if abs(rp - rb) &lt; 1e-15:
+        return 1 / (1 + rp)
+    return (math.log1p(rp) - math.log1p(rb)) / (rp - rb)
+
+def attribute(D, E, P5, scheme, sel, first, last):
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    i0, i1 = ms.index(first), ms.index(last) + 1
+    per = []
+    for i in range(i0, i1):
+        m = ms[i]; tot = sum(E[&quot;mcap&quot;][c][i] for c in cols)
+        wb = [E[&quot;mcap&quot;][c][i] / tot for c in cols]
+        wp = target(scheme, wb, cols)
+        rb = [D[&quot;ind&quot;][c][m] / 100 for c in cols]
+        rp = [(P5[&quot;ew&quot;][c][m] if sel == &quot;ew&quot; else D[&quot;ind&quot;][c][m]) / 100 for c in cols]
+        per.append(period(wp, wb, rp, rb))
+    return link(per)
+
+def link(per):
+    &quot;&quot;&quot;Carino linking: each month&#x27;s effects are scaled by k_t / K, where k_t is that month&#x27;s factor and K the
+    whole period&#x27;s, so the linked effects add up to the cumulative active return.&quot;&quot;&quot;
+    Gp = math.prod(1 + p[0] for p in per) - 1; Gb = math.prod(1 + p[1] for p in per) - 1
+    K = carino(Gp, Gb); n = len(per[0][2])
+    part = lambda idx: [sum(carino(p[0], p[1]) / K * p[idx][k] for p in per) for k in range(n)]
+    return dict(Rp=Gp, Rb=Gb, A=part(2), S=part(3), I=part(4), n=len(per))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2])); P5 = json.load(open(sys.argv[3])); cols = D[&quot;ind_cols&quot;]
+    def show(o, label):
+        &quot;&quot;&quot;Up to 18 months: cumulative. Longer: a year, with each effect scaled by the same factor as the active return
+        (annualised active return over cumulative active return), so the parts still add up.&quot;&quot;&quot;
+        A, S, I = sum(o[&quot;A&quot;]), sum(o[&quot;S&quot;]), sum(o[&quot;I&quot;]); yrs = o[&quot;n&quot;] / 12; act = o[&quot;Rp&quot;] - o[&quot;Rb&quot;]
+        if yrs &gt; 1.5:
+            ap, ab = (1 + o[&quot;Rp&quot;]) ** (1 / yrs) - 1, (1 + o[&quot;Rb&quot;]) ** (1 / yrs) - 1
+            f = (ap - ab) / act if act else 0.0
+            print(f&quot;   {label:38s} a year: portfolio {ap:6.2%} benchmark {ab:6.2%} active {ap - ab:+6.2%} = allocation {A * f:+6.2%} &quot;
+                  f&quot;+ selection {S * f:+6.2%} + interaction {I * f:+6.2%}&quot;)
+        else:
+            print(f&quot;   {label:38s} cumulative: portfolio {o[&#x27;Rp&#x27;]:6.2%} benchmark {o[&#x27;Rb&#x27;]:6.2%} active {act:+6.2%} = allocation {A:+6.2%} &quot;
+                  f&quot;+ selection {S:+6.2%} + interaction {I:+6.2%}&quot;)
+    for first, last in ((&quot;192701&quot;, &quot;202610&quot;), (&quot;196401&quot;, &quot;202610&quot;), (&quot;200001&quot;, &quot;200912&quot;), (&quot;202501&quot;, &quot;202512&quot;)):
+        print(f&quot;{first}-{last}, linked with Carino&#x27;s method:&quot;)
+        for sc, sel in ((&quot;equal&quot;, &quot;vw&quot;), (&quot;equal&quot;, &quot;ew&quot;), (&quot;market&quot;, &quot;ew&quot;), (&quot;defensive&quot;, &quot;vw&quot;), (&quot;tech&quot;, &quot;vw&quot;)):
+            show(attribute(D, E, P5, sc, sel, first, last), f&quot;{sc} weights, {&#x27;equal-weighted&#x27; if sel == &#x27;ew&#x27; else &#x27;value-weighted&#x27;} stocks&quot;)
+    for first, last, sc, sel in ((&quot;202501&quot;, &quot;202512&quot;, &quot;equal&quot;, &quot;ew&quot;), (&quot;200001&quot;, &quot;200212&quot;, &quot;equal&quot;, &quot;vw&quot;)):
+        o = attribute(D, E, P5, sc, sel, first, last)
+        print(f&quot;by industry, {first}-{last}, {sc} weights, {sel}: allocation / selection / interaction&quot;)
+        for k, c in enumerate(cols):
+            print(f&quot;   {c:6s} {o[&#x27;A&#x27;][k]:+7.2%} {o[&#x27;S&#x27;][k]:+7.2%} {o[&#x27;I&#x27;][k]:+7.2%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python brinson.py pm.json pm34.json pm5.json">192701-202610, linked with Carino&#x27;s method:
+   equal weights, value-weighted stocks   a year: portfolio 11.00% benchmark 10.41% active +0.59% = allocation +0.59% + selection +0.00% + interaction +0.00%
+   equal weights, equal-weighted stocks   a year: portfolio 12.49% benchmark 10.41% active +2.08% = allocation +0.62% + selection +2.08% + interaction -0.62%
+   market weights, equal-weighted stocks  a year: portfolio 12.46% benchmark 10.41% active +2.04% = allocation +0.00% + selection +2.04% + interaction +0.00%
+   defensive weights, value-weighted stocks a year: portfolio 10.97% benchmark 10.41% active +0.55% = allocation +0.55% + selection +0.00% + interaction +0.00%
+   tech weights, value-weighted stocks    a year: portfolio 10.62% benchmark 10.41% active +0.20% = allocation +0.20% + selection +0.00% + interaction +0.00%
+196401-202610, linked with Carino&#x27;s method:
+   equal weights, value-weighted stocks   a year: portfolio 11.33% benchmark 10.89% active +0.44% = allocation +0.44% + selection +0.00% + interaction +0.00%
+   equal weights, equal-weighted stocks   a year: portfolio 12.28% benchmark 10.89% active +1.39% = allocation +0.47% + selection +1.57% + interaction -0.65%
+   market weights, equal-weighted stocks  a year: portfolio 12.43% benchmark 10.89% active +1.54% = allocation +0.00% + selection +1.54% + interaction +0.00%
+   defensive weights, value-weighted stocks a year: portfolio 11.40% benchmark 10.89% active +0.51% = allocation +0.51% + selection +0.00% + interaction +0.00%
+   tech weights, value-weighted stocks    a year: portfolio 11.05% benchmark 10.89% active +0.16% = allocation +0.16% + selection +0.00% + interaction +0.00%
+200001-200912, linked with Carino&#x27;s method:
+   equal weights, value-weighted stocks   a year: portfolio  2.93% benchmark -0.06% active +2.98% = allocation +2.98% + selection +0.00% + interaction +0.00%
+   equal weights, equal-weighted stocks   a year: portfolio  8.61% benchmark -0.06% active +8.67% = allocation +3.17% + selection +7.48% + interaction -1.98%
+   market weights, equal-weighted stocks  a year: portfolio  7.22% benchmark -0.06% active +7.28% = allocation +0.00% + selection +7.28% + interaction +0.00%
+   defensive weights, value-weighted stocks a year: portfolio  4.59% benchmark -0.06% active +4.65% = allocation +4.65% + selection +0.00% + interaction +0.00%
+   tech weights, value-weighted stocks    a year: portfolio -0.78% benchmark -0.06% active -0.72% = allocation -0.72% + selection +0.00% + interaction +0.00%
+202501-202512, linked with Carino&#x27;s method:
+   equal weights, value-weighted stocks   cumulative: portfolio 14.70% benchmark 17.62% active -2.93% = allocation -2.93% + selection +0.00% + interaction +0.00%
+   equal weights, equal-weighted stocks   cumulative: portfolio  2.90% benchmark 17.62% active -14.73% = allocation -2.66% + selection -11.00% + interaction -1.06%
+   market weights, equal-weighted stocks  cumulative: portfolio  6.31% benchmark 17.62% active -11.31% = allocation +0.00% + selection -11.31% + interaction +0.00%
+   defensive weights, value-weighted stocks cumulative: portfolio 14.73% benchmark 17.62% active -2.90% = allocation -2.90% + selection +0.00% + interaction +0.00%
+   tech weights, value-weighted stocks    cumulative: portfolio 18.79% benchmark 17.62% active +1.17% = allocation +1.17% + selection +0.00% + interaction +0.00%
+by industry, 202501-202512, equal weights, ew: allocation / selection / interaction
+   NoDur   -0.77%  -0.65%  -1.78%
+   Durbl   +0.44%  -1.10%  -3.80%
+   Manuf   +0.03%  -0.54%  -0.27%
+   Enrgy   -0.53%  -0.32%  -0.84%
+   HiTec   -1.91%  -6.37%  +4.82%
+   Telcm   -0.69%  +0.15%  +0.61%
+   Shops   +0.09%  -1.09%  +0.02%
+   Hlth    +0.27%  -0.70%  -0.10%
+   Utils   -0.15%  +0.02%  +0.06%
+   Other   +0.55%  -0.40%  +0.21%
+by industry, 200001-200212, equal weights, vw: allocation / selection / interaction
+   NoDur   +2.37%  +0.00%  +0.00%
+   Durbl   +1.41%  +0.00%  +0.00%
+   Manuf   +0.57%  +0.00%  +0.00%
+   Enrgy   +2.34%  +0.00%  +0.00%
+   HiTec   +8.14%  +0.00%  +0.00%
+   Telcm   -0.75%  +0.00%  +0.00%
+   Shops   +0.40%  +0.00%  +0.00%
+   Hlth    +0.30%  +0.00%  +0.00%
+   Utils   +3.21%  +0.00%  +0.00%
+   Other   -3.69%  +0.00%  +0.00%</pre>
+
+  <div class="demo"><div class="demo-head"><span>🧮</span><h4>Brinson Attribution</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-brinson"></div></div>
+
+  <details class="deep"><summary>Brinson-Hood-Beebower, other linking methods, and where Brinson stops working</summary><div class="deep-body">
+    <p>The original Brinson, Hood and Beebower (1986) version measures allocation as \((w_i^P - w_i^B)\,r_i^B\), without subtracting the benchmark's total return. The total allocation effect is the same, because the weight differences sum to zero, but the effect by sector is not: under that version an overweight in any sector with a positive return looks good, even if the sector lagged the market. Brinson and Fachler (1985) introduced the comparison with the benchmark total, which is what most systems now use. For linking, Carino's (1999) logarithmic factors are one of several methods; Menchero's (2000) method spreads the residual more evenly across months, and the GRAP method, from a French working group, compounds effects in sequence. All of them reconcile to the cumulative active return; they differ in how they distribute the compounding term. Brinson attribution suits portfolios managed by choosing sectors and then stocks. It is a poor fit for a quantitative portfolio built from factor exposures, where factor attribution (PM5.4) answers the questions that matter, and for bond portfolios, whose returns come mainly from duration, curve and spread positions.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM5.3</span>
+    <ol>
+      <li>Benchmark: Energy 10% returning −8%, Rest 90% returning 6%. Portfolio: Energy 0%, Rest 100% returning 7%. Compute the benchmark and portfolio returns and each effect by sector.</li>
+      <li>In the Brinson Attribution lab, choose equal industry weights with equal-weighted stocks, first year 2000, 10 years. Then switch the stocks inside industries to "Same as benchmark". What happens to the selection and interaction effects, and why?</li>
+      <li>A manager's monthly effects are allocation +0.1, +0.2, −0.1 points over three months, and the report sums them to +0.2. Why might the auditor reject the report, and what would you check?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(R^B = -0.8 + 5.4 = 4.6\%\); \(R^P = 7\%\); active 2.4. Energy: allocation \((0 - 0.1)(-8 - 4.6) = 1.26\); selection 0, because a sector the portfolio does not hold has no return of its own to compare (the usual convention is to set \(r^P_E = r^B_E\)); interaction 0. Rest: allocation \((0.1)(6 - 4.6) = 0.14\); selection \(0.9 \times 1 = 0.90\); interaction \(0.1 \times 1 = 0.10\). Total \(1.26 + 0.14 + 0.90 + 0.10 = 2.40\).</p>
+      <p><b>2.</b> With equal-weighted stocks: 8.61% against −0.06% a year, allocation +3.17, selection +7.48, interaction −1.98. With the benchmark's stocks: 2.93%, active +2.98, all of it allocation; selection and interaction are exactly zero because inside each industry the portfolio's return equals the benchmark's.</p>
+      <p><b>3.</b> Monthly effects do not add up to the cumulative effect when returns compound. Check that the linked allocation, selection and interaction add up to the cumulative portfolio return minus the cumulative benchmark return. If they do not, the report has been summed rather than linked, and over long periods the error can be larger than the effects themselves.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Brinson attribution">
+    <div class="q" data-answer="0">
+      <div class="q-text">In Brinson-Fachler, an overweight in a sector that rose 5% while the benchmark rose 8% gives…</div>
+      <div class="q-opts"><button class="q-opt">A negative allocation effect</button><button class="q-opt">A positive allocation effect</button><button class="q-opt">No allocation effect</button><button class="q-opt">A positive selection effect</button></div>
+      <div class="q-explain">\((w^P - w^B) &gt; 0\) times \((5 - 8) &lt; 0\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Holding each industry's equal-weighted portfolio instead of its value-weighted one shows up mainly as…</div>
+      <div class="q-opts"><button class="q-opt">Allocation</button><button class="q-opt">Interaction only</button><button class="q-opt">Selection: a size tilt, not necessarily skill</button><button class="q-opt">Nothing; the weights are the same</button></div>
+      <div class="q-explain">+2.04 points a year of selection since 1927, from holding smaller companies.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why can't monthly attribution effects simply be added up over a year?</div>
+      <div class="q-opts"><button class="q-opt">Because weights change</button><button class="q-opt">Because returns compound, so the monthly active returns do not add up to the annual one</button><button class="q-opt">Because interaction is not additive</button><button class="q-opt">They can</button></div>
+      <div class="q-explain">+5% then −5% active adds to zero, but the cumulative active return was −0.5%.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">In 2025, technology's selection effect was −6.37 and its interaction +4.82 because…</div>
+      <div class="q-opts"><button class="q-opt">The data are wrong</button><button class="q-opt">Technology was overweight</button><button class="q-opt">Selection and interaction always cancel</button><button class="q-opt">Selection uses the benchmark's 40% weight; the portfolio held only 10%</button></div>
+      <div class="q-explain">Interaction corrects selection for the portfolio's own, much smaller, weight.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="skill">
+  <div class="section-head">
+    <span class="section-num">PM5.4</span>
+    <div><h2>Factor Attribution, Skill and Luck</h2><p>How much of a return known factors explain, and how much evidence a track record really contains.</p></div>
+  </div>
+
+  <p class="lead-p">Brinson attribution explains active return by sectors. Factor attribution explains it by exposures to systematic sources of return: the market, size, value, profitability, investment and momentum from PM2. If a fund's apparent alpha disappears once those exposures are accounted for, the fund delivered factor returns that can be bought cheaply, not skill. And if some alpha remains, a second question follows: given how many managers there are and how noisy returns are, how likely is it that a no-skill manager would have produced a record this good by chance?</p>
+
+  <div class="defn"><span class="defn-term">Returns-based factor attribution</span><p>A regression of the portfolio's excess return on factor returns. Each loading times the factor's average return gives that factor's contribution; the intercept is the alpha left unexplained.</p></div>
+  <div class="defn"><span class="defn-term">False discovery</span><p>A manager who passes a significance test but has no skill. When many managers are tested and few are skilled, a large share of those that pass can be false discoveries, even with a strict test.</p></div>
+
+  <div class="eq"><span class="eq-label">Factor attribution and the evidence in a track record</span>
+    $$\begin{aligned} r_{P,t} - r_{f,t} &amp;= \alpha + \textstyle\sum_j \beta_j f_{j,t} + \varepsilon_t \\ \bar r_P - \bar r_f &amp;= \alpha + \textstyle\sum_j \beta_j \bar f_j \\ t_\alpha &amp;\approx \text{IR} \times \sqrt{T} \\ T_{\text{needed}} &amp;= (t^{*} / \text{IR})^2 \end{aligned}$$
+    <dl class="eq-legend"><dt>\(f_{j,t}\)</dt><dd>return of factor \(j\) in month \(t\)</dd><dt>\(\beta_j\)</dt><dd>the portfolio's loading on factor \(j\)</dd><dt>\(\text{IR}\)</dt><dd>annual information ratio of the residual (alpha over residual volatility)</dd><dt>\(T\)</dt><dd>years of data</dd><dt>\(t^{*}\)</dt><dd>the t-statistic required, usually 2</dd></dl>
+    <p class="eq-plain">The second line is exact in sample: the regression splits the average excess return into alpha plus each factor's contribution. The third says that the evidence of skill grows only with the square root of time: a manager with a genuinely good information ratio of 0.5 needs about 16 years for their alpha to reach a t-statistic of 2.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">The six funds with five factors and momentum, 1963–2026 (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Equal weight.</b> Alpha against the market alone was 1.08% a year (t = 2.72). With six factors it is −0.10% (t = −0.32). Mean excess return 7.74% = market 6.91 + size 0.09 + value 0.18 + profitability 0.51 + investment 0.39 + momentum −0.23 + alpha −0.10. Its loadings on profitability (0.18) and investment (0.13) explain the apparent skill.</li>
+      <li><b>Minimum variance.</b> Market alpha 1.69% becomes −0.37% (t = −0.42). Loadings: market 0.75, investment 0.28, profitability 0.15, value 0.10, size −0.14. Low-volatility industries tend to be profitable, conservative investors, and those exposures earned premiums; R² is 0.72.</li>
+      <li><b>Tangency, shrunk.</b> Alpha −1.89% a year with t = −2.08: the only alpha among the six with |t| above 2, and it is negative, before any trading costs. Estimating expected returns from five years of history added nothing and cost something.</li>
+      <li><b>Volatility target.</b> Alpha −0.99% (t = −1.12), with a momentum loading of 0.10: cutting exposure after turbulent months resembles a trend rule.</li>
+    </ol>
+    <div class="answer">No fund shows skill once standard factors are included. That is not a failure of the strategies: equal weighting and minimum variance delivered real factor premiums at low cost, which is valuable. It is a failure of the label. Calling factor returns "alpha" overstates what a manager adds and what the client should pay for it.</div>
+  </div></div>
+
+  <p>Now the statistics of luck. A simulation creates 1,000 managers with no skill at all: each month's active return is drawn at random with mean zero and a 5% annual tracking error, for ten years. How many look skilled?</p>
+  <ul>
+    <li><b>23</b> of the 1,000 have a t-statistic above 2, and 20 below −2, close to the 2.3% in each tail that chance predicts. The best has t = 3.45 and an information ratio of 1.09; the ten best averaged 4.05% a year of active return. Every one of them is pure luck.</li>
+    <li><b>No persistence.</b> The rank correlation between managers' first five years and their next five is −0.024. The top 100 of years 1–5 averaged +3.82% a year then and −0.35% in years 6–10; the bottom 100, −3.77% then −0.04%.</li>
+    <li><b>Mixed populations.</b> Add 100 genuinely skilled managers (information ratio 0.5) to 900 with none. After ten years 40 of the skilled pass t &gt; 2, and so do 20 of the unskilled: a third of the "significant" managers have no skill.</li>
+    <li><b>Time.</b> With an information ratio of 0.5, the chance of t &gt; 2 is 20% after five years, 35% after ten and 61% after twenty. With 0.25 it is 19% even after twenty years.</li>
+  </ul>
+
+  <pre data-lang="python" data-title="luck.py: managers with and without skill, simulated">&quot;&quot;&quot;Skill or luck. 1,000 simulated managers with NO skill: each month&#x27;s active return is normal with mean 0 and
+standard deviation 5%/sqrt(12) (a 5% tracking error). Then a smaller group with real skill (information ratio 0.5).
+Questions: how many no-skill managers look skilled after 10 years; does a good first five years predict the next
+five; how long does real skill take to show. Run: python luck.py&quot;&quot;&quot;
+import math, random, statistics as st
+
+def tstat(x):
+    m = st.fmean(x); s = st.stdev(x)
+    return m / (s / math.sqrt(len(x)))
+
+def managers(n, years, ir, seed, te=0.05):
+    rng = random.Random(seed); mu = ir * te / 12; sd = te / math.sqrt(12)
+    return [[rng.gauss(mu, sd) for _ in range(12 * years)] for _ in range(n)]
+
+def rank_corr(a, b):
+    ra = {i: r for r, i in enumerate(sorted(range(len(a)), key=a.__getitem__))}
+    rb = {i: r for r, i in enumerate(sorted(range(len(b)), key=b.__getitem__))}
+    x = [ra[i] for i in range(len(a))]; y = [rb[i] for i in range(len(b))]
+    mx, my = st.fmean(x), st.fmean(y)                 # Pearson on the ranks (statistics.correlation needs Python 3.10)
+    sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    return sxy / math.sqrt(sum((a - mx) ** 2 for a in x) * sum((b - my) ** 2 for b in y))
+
+if __name__ == &quot;__main__&quot;:
+    M = managers(1000, 10, 0.0, 7)
+    t = [tstat(m) for m in M]
+    print(&quot;1,000 managers with no skill, 10 years each, tracking error 5%:&quot;)
+    print(f&quot;   t-statistic above 2: {sum(v &gt; 2 for v in t)}; below -2: {sum(v &lt; -2 for v in t)}; best t {max(t):.2f}; &quot;
+          f&quot;best information ratio {max(st.fmean(m) / st.stdev(m) * math.sqrt(12) for m in M):.2f}&quot;)
+    best = sorted(range(1000), key=lambda i: -t[i])[:10]
+    print(&quot;   the ten best: average active return a year &quot; + f&quot;{12 * st.fmean(st.fmean(M[i]) for i in best):.2%}&quot;)
+    first = [st.fmean(m[:60]) for m in M]; second = [st.fmean(m[60:]) for m in M]
+    top = sorted(range(1000), key=lambda i: -first[i])[:100]; bot = sorted(range(1000), key=lambda i: first[i])[:100]
+    print(f&quot;   persistence: rank correlation, years 1-5 against years 6-10: {rank_corr(first, second):+.3f}&quot;)
+    print(f&quot;   top 100 of years 1-5: {12 * st.fmean(first[i] for i in top):+.2%} a year then, {12 * st.fmean(second[i] for i in top):+.2%} in years 6-10; &quot;
+          f&quot;bottom 100: {12 * st.fmean(first[i] for i in bot):+.2%} then {12 * st.fmean(second[i] for i in bot):+.2%}&quot;)
+    print(&quot;a mixed population: 900 with no skill, 100 with information ratio 0.5, 10 years:&quot;)
+    S = managers(100, 10, 0.5, 11)
+    ts = [tstat(m) for m in S]
+    hit = sum(v &gt; 2 for v in ts); false = sum(v &gt; 2 for v in t[:900])
+    print(f&quot;   skilled managers with t above 2: {hit} of 100; unskilled with t above 2: {false} of 900; &quot;
+          f&quot;so {false / (hit + false):.0%} of the &#x27;significant&#x27; managers have no skill&quot;)
+    print(&quot;how long real skill takes to show: chance that t &gt; 2, from 2,000 simulated managers each&quot;)
+    for ir in (0.25, 0.5, 1.0):
+        row = []
+        for yrs in (3, 5, 10, 20):
+            G = managers(2000, yrs, ir, 100 + yrs)
+            row.append(f&quot;{yrs} years {sum(tstat(m) &gt; 2 for m in G) / 2000:5.1%}&quot;)
+        print(f&quot;   IR {ir:4.2f}: &quot; + &quot;; &quot;.join(row) + f&quot;; years needed for an expected t of 2: {(2 / ir) ** 2:.0f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python luck.py">1,000 managers with no skill, 10 years each, tracking error 5%:
+   t-statistic above 2: 23; below -2: 20; best t 3.45; best information ratio 1.09
+   the ten best: average active return a year 4.05%
+   persistence: rank correlation, years 1-5 against years 6-10: -0.024
+   top 100 of years 1-5: +3.82% a year then, -0.35% in years 6-10; bottom 100: -3.77% then -0.04%
+a mixed population: 900 with no skill, 100 with information ratio 0.5, 10 years:
+   skilled managers with t above 2: 40 of 100; unskilled with t above 2: 20 of 900; so 33% of the &#x27;significant&#x27; managers have no skill
+how long real skill takes to show: chance that t &gt; 2, from 2,000 simulated managers each
+   IR 0.25: 3 years  6.8%; 5 years  8.1%; 10 years 12.7%; 20 years 19.1%; years needed for an expected t of 2: 64
+   IR 0.50: 3 years 14.0%; 5 years 20.1%; 10 years 35.2%; 20 years 60.8%; years needed for an expected t of 2: 16
+   IR 1.00: 3 years 40.9%; 5 years 60.2%; 10 years 88.2%; 20 years 99.5%; years needed for an expected t of 2: 4</pre>
+
+  <details class="deep"><summary>What the research on fund managers finds</summary><div class="deep-body">
+    <p>The questions in this section have been studied on real mutual funds for decades. Carhart (1997) found that the persistence of fund returns is explained mostly by momentum exposure and by expenses: the worst funds stay bad, largely because they are expensive, while the best do not reliably stay good. Fama and French (2010) compared the distribution of actual fund alphas with one simulated under the assumption of no skill, as in this section, and found that after costs few funds show more alpha than luck would produce, although the tails before costs hint that some managers have skill. Barras, Scaillet and Wermers (2010) estimated the share of false discoveries among funds with significant alphas and found it large. Berk and Green (2004) offered an explanation: if investors move money towards managers with good records, and returns fall as funds grow, skill is competed away into fees and fund size, so skilled managers need not show alpha to their investors. The practical lesson for a fund selector is to ask for long records, adjust for factors, account for how many funds were screened, and look for reasons to expect skill beyond the record itself.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise PM5.4</span>
+    <ol>
+      <li>A fund's regression gives alpha 0.2% a month with a standard error of 0.15%. Its loadings are market 1.1, value 0.4, momentum −0.2, and the factors averaged 0.6%, 0.3% and 0.7% a month. What is its mean excess return, and is the alpha significant?</li>
+      <li>A consultant screens 400 funds and recommends the 12 with alpha t-statistics above 2. If no fund has skill, how many would you expect to pass? What does this tell you?</li>
+      <li>In the Fund Review, look at the rolling 36-month alpha of Equal weight over the full period. In how many windows was alpha clearly above zero? What does the pattern suggest about using three-year records?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(0.2 + 1.1(0.6) + 0.4(0.3) - 0.2(0.7) = 0.2 + 0.66 + 0.12 - 0.14 = 0.84\%\) a month. t = 0.2/0.15 = 1.33: not significant at 5%.</p>
+      <p><b>2.</b> About 2.3% of 400, roughly 9. Twelve passing is barely more than chance would produce; most or all of the recommended funds could be false discoveries. The screen should demand much stronger evidence when many funds are tested.</p>
+      <p><b>3.</b> In 118 of 725 windows the 36-month alpha was more than two standard errors above zero, and in 10 it was clearly below. The alpha drifts between periods that look like skill and periods that look like failure, all from a strategy that never changed. A three-year record says very little.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Skill and luck">
+    <div class="q" data-answer="1">
+      <div class="q-text">Equal weight's market alpha of 1.08% (t = 2.72) becomes −0.10% with six factors. The best interpretation is…</div>
+      <div class="q-opts"><button class="q-opt">The regression is wrong</button><button class="q-opt">Its outperformance came from factor exposures, mainly profitability and investment</button><button class="q-opt">It has negative skill</button><button class="q-opt">The market beta changed</button></div>
+      <div class="q-explain">Contributions of +0.51 and +0.39 points a year explain the apparent alpha.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Among 1,000 simulated managers with no skill, about how many had t above 2 after ten years?</div>
+      <div class="q-opts"><button class="q-opt">0</button><button class="q-opt">500</button><button class="q-opt">100</button><button class="q-opt">23</button></div>
+      <div class="q-explain">Close to the 2.3% that chance predicts in one tail.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A manager with a true information ratio of 0.5 needs roughly how many years for an expected t-statistic of 2?</div>
+      <div class="q-opts"><button class="q-opt">16</button><button class="q-opt">4</button><button class="q-opt">2</button><button class="q-opt">64</button></div>
+      <div class="q-explain">\((2/0.5)^2 = 16\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Ranking the no-skill managers on years 1–5 and looking at years 6–10, the top 100…</div>
+      <div class="q-opts"><button class="q-opt">Stayed top</button><button class="q-opt">Became the worst</button><button class="q-opt">Earned about zero, like everyone else</button><button class="q-opt">Doubled their returns</button></div>
+      <div class="q-explain">+3.82% a year, then −0.35%: luck does not persist.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="capstone">
+  <div class="section-head">
+    <span class="section-num">PM5.5</span>
+    <div><h2>Capstone: Reviewing a Portfolio</h2><p>One complete, honest review that uses all five chapters, and how to test the code behind it.</p></div>
+  </div>
+
+  <p class="lead-p">A portfolio review is where everything in this guide meets. It starts from the investor's objectives (PM1), describes what the portfolio is exposed to (PM2), explains how it is built and what that costs (PM3), measures its risk (PM4), and judges its results fairly (PM5). Its purpose is a decision: keep, change or replace. A good review is short, leads with that decision, and lets a reader who disagrees find the exact number to argue with.</p>
+
+  <div class="defn"><span class="defn-term">Net alpha</span><p>Alpha after fees and trading costs: what the investor actually receives for paying for active management, compared with a passive portfolio carrying the same exposures.</p></div>
+  <div class="defn"><span class="defn-term">Implementable alternative</span><p>The cheapest portfolio that would have delivered the same exposures: an index fund, a factor fund, or a mix with the same beta. A review compares the portfolio with this, not only with the stated benchmark.</p></div>
+
+  <div class="eq"><span class="eq-label">From gross alpha to what the investor keeps</span>
+    $$\begin{aligned} r_{\text{net}} &amp;= r_{\text{gross}} - f - \tau c \\ \alpha_{\text{net}} &amp;= \alpha_{\text{gross}} - f - \tau c \\ \text{added} &amp;= \alpha_{\text{net}} - c_{\text{alt}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(f\)</dt><dd>annual management fee</dd><dt>\(\tau\)</dt><dd>annual turnover (buys plus sells, as a share of the portfolio)</dd><dt>\(c\)</dt><dd>cost per unit traded</dd><dt>\(c_{\text{alt}}\)</dt><dd>annual cost of the cheapest alternative with the same exposures</dd></dl>
+    <p class="eq-plain">Every number in a review should be net of what the investor pays, and compared with what they could have had for less. A strategy whose gross alpha comes from factor exposures can still be worth owning, but only at the price of a factor fund.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">A review of the minimum-variance strategy, July 1963 to October 2026 (real data; fees illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Objective and fit (PM1).</b> The strategy holds ten U.S. industries in the long-only weights that minimised variance over the previous five years, re-estimated each January. It suits an investor whose policy statement puts a limit on volatility or drawdown and who accepts trailing the market in strong years.</li>
+      <li><b>Exposures (PM2).</b> Market beta 0.75 in the six-factor regression (0.65 against the market alone), investment 0.28, profitability 0.15, value 0.10, size −0.14, momentum 0.00. R² 0.72: a quarter of its variation is industry-specific.</li>
+      <li><b>Construction and cost (PM3).</b> Average turnover 40% a year since 1964. At an illustrative 0.25% per dollar traded that costs 0.10% a year; with an illustrative fee of 0.30%, the total drag is 0.40% a year.</li>
+      <li><b>Risk (PM4).</b> Volatility 12.49% against the market's 15.39%; worst drawdown −37.9% against −50.3%; tracking error against the market 9.15%, which is large: this is not a market substitute.</li>
+      <li><b>Performance (PM5).</b> 10.40% a year before costs, against 10.83%. Sharpe 0.51 against 0.46; Sortino 0.77 against 0.68; M-squared 12.21% against 11.52%. Up capture 72%, down capture 56%.</li>
+      <li><b>Skill.</b> Market alpha 1.69% a year, t = 1.79, before costs; about 1.29% after the 0.40% drag. Six-factor alpha −0.37% (t = −0.42); after costs about −0.77%. Rolling 36-month alpha against the market was clearly above zero in 32 of 725 windows and clearly below in 1.</li>
+    </ol>
+    <div class="answer">Decision: keep the strategy for investors who need lower volatility, but describe and price it as a factor strategy. Its better risk-adjusted return is real and came with much smaller drawdowns; it is explained by exposures to conservative, profitable industries that a low-cost factor fund also provides. Judge it in future against a low-volatility or beta-adjusted benchmark agreed in advance, not against the market's raw return, and do not pay an active fee for it.</div>
+  </div></div>
+
+  <p>A review that reaches a decision has a fixed shape. A useful template, one page:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Question</th><th>Evidence</th><th>Chapter</th></tr></thead>
+    <tbody>
+      <tr><td>What is it for?</td><td>Objective, constraints, benchmark</td><td>PM1</td></tr>
+      <tr><td>What is it exposed to?</td><td>Factor loadings, R²</td><td>PM2</td></tr>
+      <tr><td>How is it built?</td><td>Method, turnover, costs</td><td>PM3</td></tr>
+      <tr><td>How risky is it?</td><td>Vol, drawdown, VaR, TE</td><td>PM4</td></tr>
+      <tr><td>How did it do?</td><td>Net TWR, Sharpe, IR</td><td>PM5.1–5.2</td></tr>
+      <tr><td>Where did it come from?</td><td>Brinson, factor split</td><td>PM5.3–5.4</td></tr>
+      <tr><td>Is it skill?</td><td>t-stats, rolling alpha</td><td>PM5.4</td></tr>
+      <tr><td>What now?</td><td>Keep, change, replace</td><td>All</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant. The lessons are four real errors in first drafts and a deliberately planted linking bug to show what the tests catch.</p>
+  <p><b>Four real errors in first drafts.</b> First, the money-weighted return crashed with a division by zero. The bisection searched monthly rates from −99% to +100%, and at −99% the discount factor \((1 + i)^{t}\) is \(0.01^{240}\) after twenty years, which is smaller than the smallest number a computer can store, so it became zero. The bracket was narrowed to ±50% a month, with a check that the answer lies inside it. Second, the measures table crashed on its first row: the market's information ratio against itself divides by a tracking error of zero. The fix reports it as not applicable, rather than hiding the case. Third, the skill simulation used a statistics function that exists only in newer versions of Python than the one installed; a rank correlation was written out instead. Fourth, the first attribution output reported the 1927–2026 cumulative active return as "+1378756.58%". The number was correct, and useless: long periods are now shown a year, with each effect scaled by the same factor so the parts still add up. None of these was subtle, but the first would have returned nonsense rather than crashing in a language that quietly divides by zero.</p>
+  <p>The tests check the data and the properties that hold whatever the formulas: no flows means equal time- and money-weighted returns; the time-weighted return from valuations ignores flows; effects add up in one period and after linking; and the information ratio times the square root of years equals the t-statistic of active return.</p>
+  <pre data-lang="python" data-title="test_pm5.py: data checks and properties of the performance code">&quot;&quot;&quot;Checks on the PM5 data and properties of the performance code.
+Run: python test_pm5.py &lt;pm.json&gt; &lt;pm34.json&gt; &lt;pm5.json&gt; [replacement for brinson, e.g. brinson_v1]&quot;&quot;&quot;
+import importlib, json, math, random, sys
+import returns, measures
+from regress import ols
+B = importlib.import_module(sys.argv[4] if len(sys.argv) &gt; 4 else &quot;brinson&quot;)
+D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2])); P5 = json.load(open(sys.argv[3]))
+fails = {}
+def check(name, ok):
+    fails.setdefault(name, 0)
+    if not ok: fails[name] += 1
+
+# 1. Data
+cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+check(&quot;equal-weighted industries: same columns and months as the value-weighted file, no gaps&quot;,
+      sorted(P5[&quot;ew&quot;]) == sorted(cols) and all(sorted(P5[&quot;ew&quot;][c]) == ms for c in cols))
+check(&quot;equal-weighted monthly returns between -100% and +500%&quot;, all(-100 &lt; v &lt; 500 for c in cols for v in P5[&quot;ew&quot;][c].values()))
+wsum = [sum(E[&quot;mcap&quot;][c][i] for c in cols) for i in range(len(ms))]
+check(&quot;market-cap weights: every industry positive in every month&quot;, all(E[&quot;mcap&quot;][c][i] &gt; 0 for c in cols for i in range(len(ms))))
+
+rng = random.Random(61)
+for _ in range(100):
+    # 2. Returns
+    n = rng.randint(12, 240); r = [rng.gauss(0.008, 0.045) for _ in range(n)]
+    cf0 = [0.0] * n; g = 10000 * math.prod(1 + x for x in r)
+    check(&quot;money-weighted = time-weighted when there are no flows&quot;, abs(returns.irr(10000, cf0, g) - returns.twr(r)) &lt; 1e-12)
+    cf = [0.0] + [rng.choice([0, 0, rng.uniform(-500, 2000)]) for _ in range(n - 1)]
+    v = 10000.0; link = 1.0
+    for t in range(n):
+        start = v + cf[t]; v = start * (1 + r[t]); link *= v / start
+    check(&quot;time-weighted return from valuations ignores the flows&quot;, abs(link ** (12 / n) - 1 - returns.twr(r)) &lt; 1e-12)
+    i = returns.irr(10000, cf, v); m = (1 + i) ** (1 / 12) - 1
+    npv = -10000 - sum(c / (1 + m) ** t for t, c in enumerate(cf)) + v / (1 + m) ** n
+    check(&quot;money-weighted return sets the net present value to zero&quot;, abs(npv) &lt; 1e-6)
+    r12 = r[:12]; small = [0.0] + [rng.uniform(-50, 50) for _ in range(11)]
+    v = 10000.0
+    for t in range(12):
+        v = (v + small[t]) * (1 + r12[t])
+    check(&quot;Modified Dietz within 0.05pp of the exact money-weighted return when flows are small&quot;,
+          abs(returns.modified_dietz(10000, small, v) - returns.irr(10000, small, v)) &lt; 0.0005)
+    # 3. Brinson
+    k = rng.randint(2, 10)
+    def wts():
+        w = [rng.random() for _ in range(k)]; s = sum(w); return [x / s for x in w]
+    wp, wb = wts(), wts(); rp = [rng.gauss(0.01, 0.05) for _ in range(k)]; rb = [rng.gauss(0.01, 0.05) for _ in range(k)]
+    Rp, Rb, A, S, I = B.period(wp, wb, rp, rb)
+    check(&quot;one period: allocation + selection + interaction = portfolio - benchmark&quot;, abs(sum(A) + sum(S) + sum(I) - (Rp - Rb)) &lt; 1e-15)
+    _, _, A2, _, I2 = B.period(wb, wb, rp, rb)
+    _, _, _, S3, I3 = B.period(wp, wb, rb, rb)
+    check(&quot;benchmark weights: no allocation or interaction; benchmark returns: no selection or interaction&quot;,
+          max(map(abs, A2 + I2 + S3 + I3)) &lt; 1e-15)
+    T = rng.randint(12, 120); per = []
+    for _ in range(T):
+        wp, wb = wts(), wts()
+        per.append(B.period(wp, wb, [rng.gauss(0.01, 0.06) for _ in range(k)], [rng.gauss(0.01, 0.06) for _ in range(k)]))
+    o = B.link(per)
+    check(&quot;linked effects add up to the cumulative active return&quot;, abs(sum(o[&quot;A&quot;]) + sum(o[&quot;S&quot;]) + sum(o[&quot;I&quot;]) - (o[&quot;Rp&quot;] - o[&quot;Rb&quot;])) &lt; 1e-12)
+    o1 = B.link(per[:1])
+    check(&quot;linking one period leaves its effects unchanged&quot;, max(abs(a - b) for a, b in zip(o1[&quot;A&quot;] + o1[&quot;S&quot;], per[0][2] + per[0][3])) &lt; 1e-15)
+    # 4. Measures
+    T = rng.randint(60, 400); mk = [rng.gauss(0.008, 0.045) for _ in range(T)]; rf = [0.003] * T
+    f = [0.001 + 1.2 * (x - 0.003) + 0.003 + rng.gauss(0, 0.02) for x in mk]
+    s = measures.stats(f, mk, rf); sm = measures.stats(mk, mk, rf)
+    act = [a - b for a, b in zip(f, mk)]; mu = sum(act) / T; sd = math.sqrt(sum((x - mu) ** 2 for x in act) / (T - 1))
+    check(&quot;t-statistic of the active return = information ratio x square root of years&quot;, abs(s[&quot;ir&quot;] * math.sqrt(T / 12) - mu / (sd / math.sqrt(T))) &lt; 1e-12)
+    check(&quot;the market against itself: beta 1, alpha 0, M-squared equal to its own&quot;, abs(sm[&quot;beta&quot;] - 1) &lt; 1e-12 and abs(sm[&quot;alpha&quot;]) &lt; 1e-12 and abs(sm[&quot;m2&quot;] - sm[&quot;mkt_m2&quot;]) &lt; 1e-12)
+    lev = [0.003 + 2 * (x - 0.003) for x in f]
+    check(&quot;Sharpe ratio unchanged by leverage on the excess return&quot;, abs(measures.stats(lev, mk, rf)[&quot;sharpe&quot;] - s[&quot;sharpe&quot;]) &lt; 1e-12)
+
+print(f&quot;module {B.__name__}: data checks plus 100 random cases&quot;)
+for k, v in fails.items():
+    print(f&quot;  {&#x27;PASS&#x27; if v == 0 else &#x27;FAIL&#x27;}  {k}&quot; + (f&quot;  ({v} failures)&quot; if v else &quot;&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python test_pm5.py pm.json pm34.json pm5.json">module brinson: data checks plus 100 random cases
+  PASS  equal-weighted industries: same columns and months as the value-weighted file, no gaps
+  PASS  equal-weighted monthly returns between -100% and +500%
+  PASS  market-cap weights: every industry positive in every month
+  PASS  money-weighted = time-weighted when there are no flows
+  PASS  time-weighted return from valuations ignores the flows
+  PASS  money-weighted return sets the net present value to zero
+  PASS  Modified Dietz within 0.05pp of the exact money-weighted return when flows are small
+  PASS  one period: allocation + selection + interaction = portfolio - benchmark
+  PASS  benchmark weights: no allocation or interaction; benchmark returns: no selection or interaction
+  PASS  linked effects add up to the cumulative active return
+  PASS  linking one period leaves its effects unchanged
+  PASS  t-statistic of the active return = information ratio x square root of years
+  PASS  the market against itself: beta 1, alpha 0, M-squared equal to its own
+  PASS  Sharpe ratio unchanged by leverage on the excess return</pre>
+  <p><b>The planted error: adding instead of linking.</b> To show what the linking test detects, we wrote a deliberately broken version, <code>brinson_v1.py</code>. It was not a mistake in a real first draft, although it is an easy one to make, because every single month still looks right. The only change is that monthly effects are added up instead of being scaled by Carino's factors:</p>
+  <pre data-lang="python" data-title="brinson_v1.py: the deliberately broken linking, kept to show what the tests catch">&quot;&quot;&quot;PLANTED ERROR for the AI section: monthly effects are added up instead of linked.\nBrinson-Fachler attribution of a portfolio of the ten industries against the value-weighted U.S. market, monthly,
+linked over many months with Carino&#x27;s method.
+Benchmark: each industry at its market weight (number of firms x average size, measured at the end of the previous
+month) holding the value-weighted industry portfolio. Portfolio: chosen industry weights, rebalanced monthly, holding
+either the same value-weighted industry portfolios (&#x27;vw&#x27;: no selection) or equal-weighted ones (&#x27;ew&#x27;: every stock in
+the industry equally, a tilt to small companies).
+Run: python brinson.py &lt;pm.json&gt; &lt;pm34.json&gt; &lt;pm5.json&gt;&quot;&quot;&quot;
+import json, math, sys
+
+SCHEMES = [&quot;equal&quot;, &quot;market&quot;, &quot;defensive&quot;, &quot;tech&quot;]
+
+def target(scheme, wb, cols):
+    if scheme == &quot;market&quot;:
+        return list(wb)
+    if scheme == &quot;equal&quot;:
+        return [1 / len(cols)] * len(cols)
+    if scheme == &quot;defensive&quot;:            # staples, health, utilities 20% each; the other seven share 40%
+        return [0.2 if c in (&quot;NoDur&quot;, &quot;Hlth&quot;, &quot;Utils&quot;) else 0.4 / 7 for c in cols]
+    if scheme == &quot;tech&quot;:                 # technology 10 points above its market weight, the rest scaled down
+        i = cols.index(&quot;HiTec&quot;); w = [x * (1 - wb[i] - 0.1) / (1 - wb[i]) for x in wb]; w[i] = wb[i] + 0.1
+        return w
+    raise ValueError(scheme)
+
+def period(wp, wb, rp, rb):
+    &quot;&quot;&quot;One period: allocation, selection and interaction for each sector; they add up to Rp - Rb.&quot;&quot;&quot;
+    Rb = sum(a * b for a, b in zip(wb, rb)); Rp = sum(a * b for a, b in zip(wp, rp))
+    A = [(p - b) * (x - Rb) for p, b, x in zip(wp, wb, rb)]
+    S = [b * (y - x) for b, x, y in zip(wb, rb, rp)]
+    I = [(p - b) * (y - x) for p, b, x, y in zip(wp, wb, rb, rp)]
+    return Rp, Rb, A, S, I
+
+def carino(rp, rb):
+    &quot;&quot;&quot;Carino&#x27;s factor: ln(1+rp) - ln(1+rb) over rp - rb (or 1/(1+r) if they are equal).&quot;&quot;&quot;
+    if abs(rp - rb) &lt; 1e-15:
+        return 1 / (1 + rp)
+    return (math.log1p(rp) - math.log1p(rb)) / (rp - rb)
+
+def attribute(D, E, P5, scheme, sel, first, last):
+    cols, ms = D[&quot;ind_cols&quot;], D[&quot;months&quot;]
+    i0, i1 = ms.index(first), ms.index(last) + 1
+    per = []
+    for i in range(i0, i1):
+        m = ms[i]; tot = sum(E[&quot;mcap&quot;][c][i] for c in cols)
+        wb = [E[&quot;mcap&quot;][c][i] / tot for c in cols]
+        wp = target(scheme, wb, cols)
+        rb = [D[&quot;ind&quot;][c][m] / 100 for c in cols]
+        rp = [(P5[&quot;ew&quot;][c][m] if sel == &quot;ew&quot; else D[&quot;ind&quot;][c][m]) / 100 for c in cols]
+        per.append(period(wp, wb, rp, rb))
+    return link(per)
+
+def link(per):
+    &quot;&quot;&quot;Carino linking: each month&#x27;s effects are scaled by k_t / K, where k_t is that month&#x27;s factor and K the
+    whole period&#x27;s, so the linked effects add up to the cumulative active return.&quot;&quot;&quot;
+    Gp = math.prod(1 + p[0] for p in per) - 1; Gb = math.prod(1 + p[1] for p in per) - 1
+    n = len(per[0][2])
+    part = lambda idx: [sum(p[idx][k] for p in per) for k in range(n)]
+    return dict(Rp=Gp, Rb=Gb, A=part(2), S=part(3), I=part(4), n=len(per))
+
+if __name__ == &quot;__main__&quot;:
+    D = json.load(open(sys.argv[1])); E = json.load(open(sys.argv[2])); P5 = json.load(open(sys.argv[3])); cols = D[&quot;ind_cols&quot;]
+    def show(o, label):
+        &quot;&quot;&quot;Up to 18 months: cumulative. Longer: a year, with each effect scaled by the same factor as the active return
+        (annualised active return over cumulative active return), so the parts still add up.&quot;&quot;&quot;
+        A, S, I = sum(o[&quot;A&quot;]), sum(o[&quot;S&quot;]), sum(o[&quot;I&quot;]); yrs = o[&quot;n&quot;] / 12; act = o[&quot;Rp&quot;] - o[&quot;Rb&quot;]
+        if yrs &gt; 1.5:
+            ap, ab = (1 + o[&quot;Rp&quot;]) ** (1 / yrs) - 1, (1 + o[&quot;Rb&quot;]) ** (1 / yrs) - 1
+            f = (ap - ab) / act if act else 0.0
+            print(f&quot;   {label:38s} a year: portfolio {ap:6.2%} benchmark {ab:6.2%} active {ap - ab:+6.2%} = allocation {A * f:+6.2%} &quot;
+                  f&quot;+ selection {S * f:+6.2%} + interaction {I * f:+6.2%}&quot;)
+        else:
+            print(f&quot;   {label:38s} cumulative: portfolio {o[&#x27;Rp&#x27;]:6.2%} benchmark {o[&#x27;Rb&#x27;]:6.2%} active {act:+6.2%} = allocation {A:+6.2%} &quot;
+                  f&quot;+ selection {S:+6.2%} + interaction {I:+6.2%}&quot;)
+    for first, last in ((&quot;192701&quot;, &quot;202610&quot;), (&quot;196401&quot;, &quot;202610&quot;), (&quot;200001&quot;, &quot;200912&quot;), (&quot;202501&quot;, &quot;202512&quot;)):
+        print(f&quot;{first}-{last}, linked with Carino&#x27;s method:&quot;)
+        for sc, sel in ((&quot;equal&quot;, &quot;vw&quot;), (&quot;equal&quot;, &quot;ew&quot;), (&quot;market&quot;, &quot;ew&quot;), (&quot;defensive&quot;, &quot;vw&quot;), (&quot;tech&quot;, &quot;vw&quot;)):
+            show(attribute(D, E, P5, sc, sel, first, last), f&quot;{sc} weights, {&#x27;equal-weighted&#x27; if sel == &#x27;ew&#x27; else &#x27;value-weighted&#x27;} stocks&quot;)
+    for first, last, sc, sel in ((&quot;202501&quot;, &quot;202512&quot;, &quot;equal&quot;, &quot;ew&quot;), (&quot;200001&quot;, &quot;200212&quot;, &quot;equal&quot;, &quot;vw&quot;)):
+        o = attribute(D, E, P5, sc, sel, first, last)
+        print(f&quot;by industry, {first}-{last}, {sc} weights, {sel}: allocation / selection / interaction&quot;)
+        for k, c in enumerate(cols):
+            print(f&quot;   {c:6s} {o[&#x27;A&#x27;][k]:+7.2%} {o[&#x27;S&#x27;][k]:+7.2%} {o[&#x27;I&#x27;][k]:+7.2%}&quot;)</pre>
+  <p>Every single-period test passes, because each month is still attributed correctly. Only the test that the linked effects add up to the cumulative active return fails, in every one of 100 random cases:</p>
+  <pre data-lang="text" data-title="Output: python test_pm5.py pm.json pm34.json pm5.json brinson_v1">module brinson_v1: data checks plus 100 random cases
+  PASS  equal-weighted industries: same columns and months as the value-weighted file, no gaps
+  PASS  equal-weighted monthly returns between -100% and +500%
+  PASS  market-cap weights: every industry positive in every month
+  PASS  money-weighted = time-weighted when there are no flows
+  PASS  time-weighted return from valuations ignores the flows
+  PASS  money-weighted return sets the net present value to zero
+  PASS  Modified Dietz within 0.05pp of the exact money-weighted return when flows are small
+  PASS  one period: allocation + selection + interaction = portfolio - benchmark
+  PASS  benchmark weights: no allocation or interaction; benchmark returns: no selection or interaction
+  FAIL  linked effects add up to the cumulative active return  (100 failures)
+  PASS  linking one period leaves its effects unchanged
+  PASS  t-statistic of the active return = information ratio x square root of years
+  PASS  the market against itself: beta 1, alpha 0, M-squared equal to its own
+  PASS  Sharpe ratio unchanged by leverage on the excess return</pre>
+  <p>On real data the error is small over a year and enormous over decades. For equal industry weights with equal-weighted stocks, the summed effects for 2025 add up to −13.15% against an actual −14.73%; for 2000–2009, +96.39% against +128.97%; and for 1964–2026, +130.73% against a cumulative active return of +78,647%. A report built this way would also misstate which effect mattered, because the error is not spread evenly across them.</p>
+  <pre data-lang="text" data-title="Output: python v1_real.py pm.json pm34.json pm5.json (correct and broken linking on real data)">202501-202512 brinson    active    -14.73%  A     -2.66% S    -11.00% I     -1.06%  parts add to    -14.73%
+202501-202512 brinson_v1 active    -14.73%  A     -2.84% S     -9.35% I     -0.96%  parts add to    -13.15%
+200001-200912 brinson    active   +128.97%  A    +47.18% S   +111.30% I    -29.52%  parts add to   +128.97%
+200001-200912 brinson_v1 active   +128.97%  A    +27.78% S    +86.88% I    -18.27%  parts add to    +96.39%
+196401-202610 brinson    active +78647.20%  A +26322.72% S +89029.94% I -36705.46%  parts add to +78647.20%
+196401-202610 brinson_v1 active +78647.20%  A    +18.49% S   +144.95% I    -32.71%  parts add to   +130.73%</pre>
+  <p>Common errors to look for in performance code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Monthly effects added, not linked</td><td>Parts do not reconcile</td></tr>
+      <tr><td>Allocation against zero, not the benchmark total</td><td>Sector effects misleading</td></tr>
+      <tr><td>Money-weighted reported as the fund's return</td><td>Manager judged on client timing</td></tr>
+      <tr><td>Arithmetic mean annualised as growth</td><td>Returns overstated</td></tr>
+      <tr><td>Gross returns compared with net</td><td>Unfair comparison</td></tr>
+      <tr><td>Benchmark chosen after the fact</td><td>Flattering results</td></tr>
+      <tr><td>Alpha without factors</td><td>Factor premia called skill</td></tr>
+      <tr><td>Best of many funds tested at t = 2</td><td>False discoveries</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, attribution code:</p>
+  <pre data-lang="text" data-title="A prompt for testing attribution code">Below is Python code that computes Brinson-Fachler attribution (allocation,
+selection and interaction by sector) for each month, and links the monthly
+effects over a longer period.
+
+Do not rewrite it. Instead:
+
+1. For one period, show which lines compute each effect, and confirm that
+   allocation compares each sector&#x27;s benchmark return with the benchmark&#x27;s
+   TOTAL return, not with zero.
+2. Explain how the monthly effects are combined over many months. Name the
+   method. If they are simply added, say so plainly.
+3. Write tests that do not depend on the code&#x27;s own formulas: in one
+   period the three effects add up to portfolio minus benchmark return;
+   with the benchmark&#x27;s weights there is no allocation or interaction;
+   with the benchmark&#x27;s returns inside each sector there is no selection
+   or interaction; and over many random periods the linked effects add up
+   to the cumulative portfolio return minus the cumulative benchmark
+   return, to 1e-12.
+4. Check the units (percent or decimals), and what happens to a sector the
+   portfolio does not hold. Print each failing case with its inputs.</pre>
+
+  <h3 id="using-the-toolkit">Putting the toolkit to work</h3>
+  <p>If you have done the proof-of-work deliverables of PM1 to PM5, you have a working portfolio-management toolkit built on real data, with tests that prove its key properties. To turn it into something that helps you get a buy-side role:</p>
+  <ol>
+    <li><b>Write the README last.</b> One paragraph on what the toolkit does, a table of the five chapters with the single most interesting result of each, how to run it, and what you would do next. Put the capstone review first.</li>
+    <li><b>Make one result easy to check.</b> Pick the finding you are proudest of and make it reproducible with one command, from downloading the data to printing the number.</li>
+    <li><b>Add a CV line</b> with the link and one sentence that names a result, not a technology.</li>
+    <li><b>Send the capstone review</b>, not the repository, to people in the roles you want, with one specific question about it. A question invites a reply; a request for a job usually does not.</li>
+    <li><b>Keep it alive.</b> Re-run the review when new data is published, note what changed, and keep a dated log. A toolkit updated for a year says more than one finished in a week.</li>
+  </ol>
+
+  <div class="exercise"><span class="ex-title">Exercise PM5.5</span>
+    <ol>
+      <li>In the Fund Review, review Tangency, shrunk over the full period using the template above. What decision would you reach?</li>
+      <li>A strategy has a gross alpha of 1.2% a year, turnover of 120% and trading costs of 0.3% per dollar traded. What fee makes its net alpha zero?</li>
+      <li>Your manager asks for the "return" of a client account with large deposits and withdrawals, for a client letter and for the firm's marketing composite. Which measure goes where, and why?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 8.43% a year against 10.83%, Sharpe 0.35 against 0.46, beta 0.72, market alpha −0.54% (t = −0.60), six-factor alpha −1.89% (t = −2.08), information ratio −0.30, worst drawdown −47.9%, before costs; its turnover averaged 70% a year. Rolling alpha was clearly below zero in 84 of 725 windows and above in 26. Decision: replace. It took less market risk without delivering a better return per unit of risk, its drawdown was almost as deep as the market's, and the one statistically significant number is a negative alpha.</p>
+      <p><b>2.</b> Trading drag \(1.2 \times 0.3\% = 0.36\%\); the fee that makes net alpha zero is \(1.2 - 0.36 = 0.84\%\).</p>
+      <p><b>3.</b> The client letter should show the money-weighted return, which is what the client experienced, perhaps alongside the time-weighted one. The composite must use the time-weighted return, which removes the client's timing so the firm's management can be compared with others.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Portfolio review">
+    <div class="q" data-answer="2">
+      <div class="q-text">The minimum-variance strategy's six-factor alpha is −0.37%. The review should therefore…</div>
+      <div class="q-opts"><button class="q-opt">Sell it immediately</button><button class="q-opt">Report the market alpha of 1.69% as skill</button><button class="q-opt">Keep it for low-volatility needs but price it as a factor strategy</button><button class="q-opt">Ignore factors</button></div>
+      <div class="q-explain">The risk-adjusted benefit is real; the skill is not. That decides what it is worth paying.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Summing monthly Brinson effects over 1964–2026 gave parts adding to +131% against a cumulative active return of…</div>
+      <div class="q-opts"><button class="q-opt">+78,647%</button><button class="q-opt">+131%</button><button class="q-opt">−14.73%</button><button class="q-opt">0%</button></div>
+      <div class="q-explain">Compounding over 62 years makes the summed parts meaningless.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The money-weighted return crashed in a first draft because…</div>
+      <div class="q-opts"><button class="q-opt">The data had gaps</button><button class="q-opt">The flows were negative</button><button class="q-opt">The bisection never converged</button><button class="q-opt">A rate of −99% a month made the discount factor too small to store</button></div>
+      <div class="q-explain">\(0.01^{240}\) underflows to zero; the search bracket was narrowed to ±50% a month.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Which test catches the planted linking error?</div>
+      <div class="q-opts"><button class="q-opt">One-period effects add up</button><button class="q-opt">Linked effects add up to the cumulative active return</button><button class="q-opt">Benchmark weights give no allocation</button><button class="q-opt">The data check</button></div>
+      <div class="q-explain">Every single-period test passes; only the multi-period reconciliation fails.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">PM5.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>An account starts a half-year at $1,000,000. The first quarter returns +5%. At the start of the second quarter the client adds $500,000, and the quarter returns −8%. Find the time-weighted return, the money-weighted return for the half-year, and the Modified Dietz return.</li>
+      <li><span class="lvl e">warm-up</span>Fund: mean 9%, volatility 10%, beta 0.6. Market: 10% and 16%. T-bills 2%. Compute the Sharpe ratios, M-squared, Treynor ratios and Jensen's alpha.</li>
+      <li><span class="lvl m">core</span>Benchmark: A 50% returning 4%, B 30% returning 10%, C 20% returning −5%. Portfolio: A 40% returning 5%, B 40% returning 9%, C 20% returning −2%. Compute the Brinson-Fachler effects by sector and check that they add up.</li>
+      <li><span class="lvl m">core</span>A manager has a true alpha of 1.5% a year with 6% residual volatility. What is the expected t-statistic after 20 years? How many years for an expected t of 2? If 200 managers with no skill are tested, how many pass t &gt; 2?</li>
+      <li><span class="lvl h">challenge</span>A fund's gross excess return is 8.0% a year. Its loadings are market 1.0, size 0.3 and value 0.5, and the factor premiums are 6%, 2% and 3%. It charges 1.0%. A factor fund with the same loadings costs 0.2%. What are the gross and net alphas, and how much a year does the investor lose by choosing the active fund?</li>
+      <li><span class="lvl h">challenge</span>Year 1: portfolio +30%, benchmark +20%. Year 2: portfolio −20%, benchmark −15%. Find the cumulative active return, the sum of yearly active returns, and the Carino-linked contributions of each year.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> TWR \(1.05 \times 0.92 - 1 = -3.40\%\). End value \((1{,}050{,}000 + 500{,}000) \times 0.92 = 1{,}426{,}000\). MWR: solve \(1{,}000{,}000 + 500{,}000/(1+i) = 1{,}426{,}000/(1+i)^2\) for a quarterly \(i = -3.00\%\), or −5.90% for the half-year. Dietz: gain \(1{,}426{,}000 - 1{,}500{,}000 = -74{,}000\) over average capital \(1{,}000{,}000 + 500{,}000 \times 0.5 = 1{,}250{,}000\): −5.92%. The money-weighted return is worse because the extra money arrived just before the loss.</p>
+      <p><b>2.</b> Sharpe: fund \(7/10 = 0.70\), market \(8/16 = 0.50\). M-squared \(2 + 0.7 \times 16 = 13.2\%\), 3.2 points above the market's 10%. Treynor: fund \(7/0.6 = 11.67\%\), market 8%. Alpha \(9 - (2 + 0.6 \times 8) = 2.2\%\).</p>
+      <p><b>3.</b> \(R^B = 2 + 3 - 1 = 4\%\); \(R^P = 2 + 3.6 - 0.4 = 5.2\%\); active 1.2. Allocation: A \((-0.1)(4 - 4) = 0\); B \((0.1)(10 - 4) = 0.6\); C 0. Selection: A \(0.5 \times 1 = 0.5\); B \(0.3 \times (-1) = -0.3\); C \(0.2 \times 3 = 0.6\). Interaction: A \((-0.1)(1) = -0.1\); B \((0.1)(-1) = -0.1\); C 0. Totals \(0.6 + 0.8 - 0.2 = 1.2\).</p>
+      <p><b>4.</b> IR \(= 1.5/6 = 0.25\). After 20 years \(t \approx 0.25\sqrt{20} = 1.12\). For \(t = 2\): \((2/0.25)^2 = 64\) years. About 2.3% of 200, so 4 to 5 unskilled managers pass, while this genuinely skilled manager has only about a 19% chance of passing after 20 years (from the simulation in PM5.4).</p>
+      <p><b>5.</b> Explained by factors: \(6 + 0.3 \times 2 + 0.5 \times 3 = 8.1\%\). Gross alpha \(8.0 - 8.1 = -0.1\%\); net \(-1.1\%\). The factor fund delivers the same 8.1% for 0.2%, a net 7.9% against the active fund's 7.0%: the investor gives up 0.9 points a year.</p>
+      <p><b>6.</b> Cumulative: \(1.3 \times 0.8 - 1 = 4\%\) against \(1.2 \times 0.85 - 1 = 2\%\), active 2 points. The yearly actives sum to \(10 - 5 = 5\). Carino: \(k_1 = (\ln 1.3 - \ln 1.2)/0.10 = 0.8004\); \(k_2 = (\ln 0.8 - \ln 0.85)/(-0.05) = 1.2125\); \(K = (\ln 1.04 - \ln 1.02)/0.02 = 0.9709\). Year 1: \(10 \times 0.8004/0.9709 = 8.244\); year 2: \(-5 \times 1.2125/0.9709 = -6.244\). Sum 2.000.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">C. Bacon, Practical Portfolio Performance Measurement and Attribution</span><span class="rl-meta">Wiley, 2nd edition, 2008</span><span class="rl-why">Return calculation, risk-adjusted measures and attribution methods in one practical book.</span></li>
+    <li><span class="rl-title">G. Brinson, L. R. Hood and G. Beebower, "Determinants of Portfolio Performance"</span><span class="rl-meta">Financial Analysts Journal, 1986</span><span class="rl-why">The original attribution framework and a famous debate about asset allocation.</span></li>
+    <li><span class="rl-title">G. Brinson and N. Fachler, "Measuring Non-U.S. Equity Portfolio Performance"</span><span class="rl-meta">Journal of Portfolio Management, 1985</span><span class="rl-why">Allocation measured against the benchmark's total return.</span></li>
+    <li><span class="rl-title">D. Cariño, "Combining Attribution Effects Over Time"</span><span class="rl-meta">Journal of Performance Measurement, 1999</span><span class="rl-why">The logarithmic linking used in this chapter.</span></li>
+    <li><span class="rl-title">W. Sharpe, "The Sharpe Ratio"</span><span class="rl-meta">Journal of Portfolio Management, 1994</span><span class="rl-why">The author's own account of the measure and its proper use.</span></li>
+    <li><span class="rl-title">M. Carhart, "On Persistence in Mutual Fund Performance"</span><span class="rl-meta">Journal of Finance, 1997</span><span class="rl-why">Momentum and expenses explain most apparent persistence.</span></li>
+    <li><span class="rl-title">E. Fama and K. French, "Luck versus Skill in the Cross-Section of Mutual Fund Returns"</span><span class="rl-meta">Journal of Finance, 2010</span><span class="rl-why">Comparing real fund alphas with simulated luck.</span></li>
+    <li><span class="rl-title">L. Barras, O. Scaillet and R. Wermers, "False Discoveries in Mutual Fund Performance"</span><span class="rl-meta">Journal of Finance, 2010</span><span class="rl-why">How many significant funds are lucky.</span></li>
+    <li><span class="rl-title">CFA Institute, Global Investment Performance Standards (GIPS)</span><span class="rl-meta">2020 edition</span><span class="rl-why">The rules for presenting performance records fairly.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Returns, risk-adjusted measures, attribution, skill and the capstone review.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="TWR vs MWR">TWR: growth of $1, ignores flows; judge managers. MWR: IRR of the investor's flows; their experience.</div>
+    <div class="flash" data-front="Two-year example">+20% then −10%, $100k added in between: TWR +3.92% a year, MWR −0.67%.</div>
+    <div class="flash" data-front="Return chasing">80 20-year periods: chaser below the market in 64, by 0.50 points a year on average.</div>
+    <div class="flash" data-front="Modified Dietz">Gain over average capital. 2025: 18.51% vs exact 18.62%; 2008: −39.08% vs −38.45%.</div>
+    <div class="flash" data-front="Fees">30 years at 7%: a 1% fee costs 26% of the final value; 2% costs 45.5%.</div>
+    <div class="flash" data-front="Which measure">Whole wealth: Sharpe, M². Part of a diversified portfolio: Treynor, alpha. Active vs benchmark: IR.</div>
+    <div class="flash" data-front="Min variance 1963–2026">10.40% vs 10.83%, Sharpe 0.51 vs 0.46, beta 0.65, down capture 56%.</div>
+    <div class="flash" data-front="Brinson-Fachler">A = (wP − wB)(rB − RB); S = wB(rP − rB); I = (wP − wB)(rP − rB). Add up to RP − RB.</div>
+    <div class="flash" data-front="Carino linking">Scale each month by k_t/K, k = [ln(1+RP) − ln(1+RB)]/(RP − RB). Reconciles to cumulative active return.</div>
+    <div class="flash" data-front="Selection = size tilt">Equal-weighted stocks inside industries: +2.04 points a year of "selection" since 1927.</div>
+    <div class="flash" data-front="Tech in 2025">Selection −6.37, interaction +4.82: selection uses the benchmark's 40% weight, the portfolio held 10%.</div>
+    <div class="flash" data-front="Factor attribution">Equal weight: market alpha 1.08% (t 2.72) becomes −0.10% with six factors.</div>
+    <div class="flash" data-front="Luck">1,000 no-skill managers, 10 years: 23 with t &gt; 2; best t 3.45; no persistence.</div>
+    <div class="flash" data-front="Years of evidence">t ≈ IR√T. IR 0.5: 16 years for t = 2. IR 0.25: 64 years.</div>
+    <div class="flash" data-front="Planted error">Summed monthly effects: 1964–2026 parts add to +131% vs +78,647%. Test that links reconcile.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: the capstone and your toolkit</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 5 of 5</span>
+    <p><b>What to build.</b> The fifth folder of your portfolio-management toolkit, and the finished toolkit:</p>
+    <ol>
+      <li><b>A return calculator</b> that computes time-weighted returns from valuations and flows, money-weighted returns by a bracketed search that reports when no answer exists, and Modified Dietz, with net-of-fee versions.</li>
+      <li><b>A performance report</b> for at least three real portfolios (strategies from PM3 and PM4, or index or factor funds with published returns) against a benchmark chosen and justified in advance: Sharpe, Sortino, Treynor, Jensen's alpha with its t-statistic, information ratio, M-squared, drawdown and capture ratios, gross and net.</li>
+      <li><b>A Brinson attribution engine</b> with Brinson-Fachler effects by sector and Carino linking, run on real sector or industry data over at least ten years, with the effects reconciled to the cumulative active return.</li>
+      <li><b>A factor attribution</b> with a six-factor model, each factor's contribution to return, rolling alpha with standard errors, and a statement of how many years the observed information ratio needs to reach t = 2.</li>
+      <li><b>A skill-and-luck simulation</b> that shows how many no-skill managers pass your significance test, and uses it to set the bar for your own results.</li>
+      <li><b>The capstone review</b>: one page on one portfolio, following the template in PM5.5, leading with a decision, using results from all five chapters, with every number dated.</li>
+      <li><b>Tests</b>: no flows gives equal TWR and MWR; TWR from valuations ignores flows; MWR sets net present value to zero; effects add up in one period and after linking; IR times the square root of years equals the t-statistic; plus data checks. At least one test fails on a deliberately broken version kept in the repository.</li>
+    </ol>
+    <p><b>Quality bar.</b> Every return states whether it is time- or money-weighted, gross or net, and over which dates. Every attribution reconciles exactly. Every alpha is reported with its t-statistic and with a factor model, and no result is called skill without allowing for the number of strategies tried. The review's decision follows from its evidence, and a reader who disagrees can find the exact number to argue with.</p>
+    <p><b>How to publish.</b> Add <code>05-attribution/</code> to your <code>portfolio-management-toolkit/</code> repository, then write the top-level README last, as described in PM5.5: the capstone review first, one headline result per chapter, one-command reproduction of your best result, and a disclaimer that nothing is a recommendation to buy or sell. Check each data source's terms before republishing raw files. Then follow the steps in PM5.5: a CV line with the link, the review sent with a specific question to people in the roles you want, and a dated update when new data is published.</p>
+    <p><b>How to use it in an interview.</b> Expect to be asked to compute a time-weighted return from a few numbers, to explain the difference between TWR and MWR, to do a two-sector Brinson attribution on paper, to say why monthly effects cannot simply be added, and to judge whether a five-year record with an alpha of 3% is evidence of skill. Prepare a five-minute walk through your capstone review, and be ready to say what your toolkit cannot do and what you would build next.</p>
+    <p><b>Time.</b> About 12 to 16 hours for this chapter, plus 4 to 6 hours to package the toolkit, then an hour or two each time new data is published.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Keep practising</span>
+    <ol>
+      <li>In the Return Calculator, find a 20-year period in which the return chaser beat the market. What sequence of returns made that possible?</li>
+      <li>In the Brinson Attribution lab, find the period in which the Tech +10 portfolio's allocation effect was most negative. How does it compare with 2000–2009?</li>
+      <li>In the Fund Review, find a 10-year window in which Equal weight's six-factor alpha has a t-statistic above 2. Then extend the window: does it survive?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-pm-05.js"></script>
+</body>
+</html>
