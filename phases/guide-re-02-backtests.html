@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Research Engineering 2 · Honest Backtests — The One Guide</title>
+<meta name="description" content="Backtests that tell the truth, on a century of real U.S. market, T-bill and industry returns from Kenneth French's data library: a written protocol and a small explicit engine; look-ahead bias measured by trading the same rules a month early; survivorship and backfill bias in a simulated fund database; data snooping across 506 rules and 506 random ones, with Holm's correction, the expected maximum and the deflated Sharpe ratio; walk-forward testing and trading costs; and testing backtest code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="63" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Research Engineering with AI · Chapter 2 · The One Guide Library</span>
+      <h1>Honest <span class="accent">Backtests</span></h1>
+      <p class="lede">A backtest is a simulation of what a rule would have earned. It is the most persuasive exhibit in investment research and the easiest to get wrong. The errors are rarely in the arithmetic. A rule acts on information it could not yet have had, a database contains only the funds that survived, or the researcher tries five hundred ideas and reports the best. Each of these makes a result look better than it is, and none shows up as an error message. This chapter builds a small backtest engine on a century of real U.S. returns, then measures each bias directly by committing it on purpose and seeing how much it flatters the result.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>RE1 and PM2</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><path d="M52 150 L80 128 L100 138 L124 108 L146 116 L170 86" fill="none" stroke="rgba(var(--phase-rgb),.95)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M52 150 L80 112 L104 92 L130 70 L170 48" fill="none" stroke="rgba(var(--phase-rgb),.45)" stroke-width="4" stroke-dasharray="7 7" stroke-linecap="round"/><circle cx="170" cy="86" r="7" fill="rgba(var(--phase-rgb),.95)"/></svg>
+      <span class="num">RE2</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Write a backtest protocol before running anything, and build a small engine whose timing, costs and statistics are explicit and tested</li>
+      <li>Find and measure look-ahead bias: say when each signal could have been known and when it could have been traded, and show what trading one period early does to a result</li>
+      <li>Explain survivorship and backfill bias, estimate their size in a simulated fund database, and recognise them in real data sets</li>
+      <li>Correct for data snooping: count the trials, apply Holm's correction, compare the best result with the best that luck alone would give, and use the deflated Sharpe ratio, knowing its limits</li>
+      <li>Test rules walk-forward with realistic costs, report a backtest honestly, and test backtest code so that a timing bug is caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The returns are <b>real</b>. They come from Kenneth R. French's Data Library: the monthly market factor and T-bill rate (the market return is the market excess return plus the T-bill rate) and ten value-weighted industry portfolios, July 1926 to October 2026, and the daily market factor for the same span, all downloaded in December 2026. All returns include dividends. Results run from January 1927 unless stated, so that every rule has some history to start from. The market here is French's all-stock market factor, so its growth (10.29% a year, 1927–2026) differs slightly from the industry-weighted benchmark used in PM5 (10.41%). The fund database in RE2.3 is <b>simulated</b> and marked as such; it describes no real fund. Hand-worked examples marked <b>illustrative</b> use made-up numbers. The timing rules are textbook examples chosen to show biases, not strategies we suggest anyone follow, and nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The second part of your research-engineering toolkit: a backtest engine with explicit timing and costs, a written protocol, a look-ahead report, a data-snooping report that tests real rules next to random ones and applies Holm's correction and the deflated Sharpe ratio, a walk-forward test with costs, and tests that catch a deliberately planted timing bug. A reader who sees this folder learns that your results mean what they say. The brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="protocol">
+  <div class="section-head">
+    <span class="section-num">RE2.1</span>
+    <div><h2>The Backtest Protocol</h2><p>What a backtest claims, how it goes wrong, and a small engine in which every assumption is written down.</p></div>
+  </div>
+
+  <p class="lead-p">A backtest answers a narrow question: if someone had followed this rule over these years, using only what they knew at each moment, and paid realistic costs, what would they have earned? Every word of that question matters. "This rule" means a rule fixed before the test, not one adjusted after seeing the results. "Only what they knew" excludes information published later. "These years" should be chosen for a reason, not because the rule looks good in them. "Realistic costs" means the trading the rule actually requires. A backtest that fails any of these is a description of the past, not evidence about a rule.</p>
+
+  <div class="defn"><span class="defn-term">Backtest</span><p>A simulation that applies a fully specified rule to historical data, period by period, using at each date only information available at that date, and records the returns the rule would have earned after costs. Its output is a series of returns, to which the usual statistics (growth, volatility, Sharpe ratio, drawdown, alpha) are then applied.</p></div>
+  <div class="defn"><span class="defn-term">Protocol</span><p>A short document written <em>before</em> the test is run, stating the hypothesis, the data and period, the rule with every parameter, how many variants will be tried, the costs assumed, the statistics to be reported and the test period held back. Its purpose is to make the number of choices visible, because the number of choices is what turns a backtest from a test into a search.</p></div>
+
+  <p>The four errors that do most damage are easy to state. <b>Look-ahead</b>: the rule uses information before it was available (RE2.2, and RE1's point-in-time data). <b>Survivorship</b>: the data contain only what survived to be in the data set today (RE2.3). <b>Data snooping</b>: many rules or settings are tried and only the best reported, so its result is largely luck (RE2.4). <b>Unrealistic execution</b>: trades at prices that could not be obtained, or without costs (RE2.5). They have something in common: each makes results look better, never worse. A backtest that contains any of them is biased upwards, and a backtest that looks remarkable should be treated as containing one until shown otherwise.</p>
+
+  <div class="eq"><span class="eq-label">The return of a timing rule in month t</span>
+    $$\begin{aligned} r^{p}_{t} &amp;= x_{t-\ell}\, r_t + (1 - x_{t-\ell})\, r^{f}_{t} \\ &amp;\quad - c\,\lvert x_{t-\ell} - x_{t-\ell-1} \rvert \end{aligned}$$
+    <dl class="eq-legend"><dt>\(x_s\)</dt><dd>the position decided with data up to the end of month \(s\): 1 = hold the asset, 0 = hold T-bills</dd><dt>\(\ell\)</dt><dd>the lag in months between deciding and holding; \(\ell = 1\) is honest for month-end data, \(\ell = 0\) is look-ahead</dd><dt>\(r_t,\ r^{f}_{t}\)</dt><dd>the asset's and the T-bill return in month \(t\)</dd><dt>\(c\)</dt><dd>the cost of one switch, as a fraction of the portfolio</dd></dl>
+    <p class="eq-plain">Each month the rule holds either the asset or T-bills, according to a decision made earlier. If the decision changed from the month before, a cost is paid. All the honesty of the backtest is in the subscript \(t-\ell\): the position held in month \(t\) must have been decided before month \(t\) began. Writing the lag as a parameter, rather than burying it in an index, means it can be tested and varied.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Four months by hand (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The data.</b> The market returns +4%, −6%, +2% and +3% in four months; T-bills return 0.3% a month. The rule: hold the market if it beat T-bills in the month just ended. Its signals at the four month-ends are 1, 0, 1, 1. The rule was invested before month 1.</li>
+      <li><b>Honest timing (\(\ell = 1\)).</b> Month 1 uses the signal from before it (1): +4%. Month 2 uses month 1's signal (1): −6%. Month 3 uses month 2's (0): +0.3%. Month 4 uses month 3's (1): +3%. Growth: \(1.04 \times 0.94 \times 1.003 \times 1.03 - 1 = +0.99\%\).</li>
+      <li><b>With costs.</b> The position changes twice, out before month 3 and back before month 4. At 0.2% a switch, months 3 and 4 return 0.1% and 2.8%: growth +0.60%.</li>
+      <li><b>Look-ahead (\(\ell = 0\)).</b> Each month uses its own signal: +4%, +0.3%, +2%, +3%. Growth +9.59%. The rule never holds the market in a falling month, because the signal <em>is</em> the month's return.</li>
+      <li><b>Holding the market.</b> \(1.04 \times 0.94 \times 1.02 \times 1.03 - 1 = +2.71\%\).</li>
+    </ol>
+    <div class="answer">Honest timing earns +0.99% (+0.60% after costs), less than holding the market. The same rule with its signal applied one month early earns +9.59%. The difference is not skill: it is the result of knowing each month's return before deciding whether to own it.</div>
+  </div></div>
+
+  <p>The engine for this chapter is deliberately small. It takes a series of positions, the asset's returns, T-bill returns, a lag and a cost, and returns monthly returns. Statistics are computed separately, from returns alone. Keeping the engine this simple means every number on the page can be checked by hand on a few months, which is what the tests in RE2.5 do. Months whose signal is not yet defined, because a lookback has not filled, are held in T-bills.</p>
+  <pre data-lang="python" data-title="bt.py: a small backtest engine with explicit lag and cost, and statistics from returns alone">&quot;&quot;&quot;A small, explicit backtest engine for timing rules on monthly returns. A position decided with data up to
+the end of month t is held during month t + lag; lag = 1 is honest, lag = 0 trades on information not yet known.
+The data are Kenneth French&#x27;s U.S. market (market excess return plus T-bill rate) and ten industry portfolios.&quot;&quot;&quot;
+import json, math
+
+def load(path):
+    &quot;&quot;&quot;Months, market total returns, T-bill returns and industry returns, all as decimals.&quot;&quot;&quot;
+    d = json.load(open(path, encoding=&quot;utf-8&quot;))
+    mk = [(a + b) / 100 for a, b in zip(d[&quot;ff3&quot;][&quot;Mkt-RF&quot;], d[&quot;ff3&quot;][&quot;RF&quot;])]
+    rf = [x / 100 for x in d[&quot;ff3&quot;][&quot;RF&quot;]]
+    ind = {k: [v[m] / 100 for m in d[&quot;months&quot;]] for k, v in d[&quot;ind&quot;].items()}   # stored by month
+    return d[&quot;months&quot;], mk, rf, ind
+
+def sma_signal(r, L):
+    &quot;&quot;&quot;1 when the price index is above its average over the last L month-ends (itself included), else 0.&quot;&quot;&quot;
+    p, out, P = 1.0, [], []
+    for x in r:
+        p *= 1 + x; P.append(p)
+        out.append(None if len(P) &lt; L else (1 if p &gt; sum(P[-L:]) / L else 0))
+    return out
+
+def mom_signal(r, rf, L):
+    &quot;&quot;&quot;1 when the last L months&#x27; return beat T-bills over the same months, else 0 (time-series momentum).&quot;&quot;&quot;
+    out = []
+    for t in range(len(r)):
+        if t + 1 &lt; L: out.append(None); continue
+        a = b = 1.0
+        for k in range(t - L + 1, t + 1): a *= 1 + r[k]; b *= 1 + rf[k]
+        out.append(1 if a &gt; b else 0)
+    return out
+
+def backtest(w, r, rf, lag=1, cost=0.0, a=0, b=None):
+    &quot;&quot;&quot;Monthly returns of holding w[t - lag] in the asset and the rest in T-bills, over months a..b-1, less
+    cost x |change in position|. Months whose position is not yet defined hold T-bills.&quot;&quot;&quot;
+    b = len(r) if b is None else b
+    out, prev = [], 0
+    for t in range(a, b):
+        s = t - lag
+        x = w[s] if 0 &lt;= s &lt; len(w) and w[s] is not None else 0
+        out.append(x * r[t] + (1 - x) * rf[t] - cost * abs(x - prev)); prev = x
+    return out
+
+def stats(p, rf):
+    &quot;&quot;&quot;Growth a year, volatility, Sharpe ratio (on excess returns), worst drawdown and the t-statistic of the mean excess return.&quot;&quot;&quot;
+    n = len(p); g = 1.0; peak = 1.0; dd = 0.0
+    for x in p:
+        g *= 1 + x; peak = max(peak, g); dd = min(dd, g / peak - 1)
+    ex = [x - f for x, f in zip(p, rf)]; m = sum(ex) / n
+    sd = math.sqrt(sum((x - m) ** 2 for x in ex) / (n - 1))
+    vol = math.sqrt(sum((x - sum(p) / n) ** 2 for x in p) / (n - 1))
+    return dict(cagr=g ** (12 / n) - 1, vol=vol * math.sqrt(12), sharpe=m / sd * math.sqrt(12) if sd else 0.0, mdd=dd,
+                t=m / sd * math.sqrt(n) if sd else 0.0)
+
+def switches(w, lag, a, b):
+    &quot;&quot;&quot;Changes of position a year.&quot;&quot;&quot;
+    xs = [w[t - lag] if 0 &lt;= t - lag &lt; len(w) and w[t - lag] is not None else 0 for t in range(a, b)]
+    return sum(1 for u, v in zip(xs, xs[1:]) if u != v) * 12 / (b - a)</pre>
+
+  <details class="deep"><summary>What goes in a protocol, in practice</summary><div class="deep-body">
+    <p>A useful protocol fits on one page. <b>Hypothesis</b>: one sentence, with a reason it should be true (an economic story, not "it worked before"). <b>Data</b>: source, version, period, universe, and how the universe is chosen at each date. <b>Rule</b>: every parameter, the signal date and the trade date. <b>Search</b>: how many variants will be tried, listed or counted in advance, and how the winner will be chosen. <b>Costs</b>: per trade, with a source. <b>Statistics</b>: which will be reported, with standard errors, and which corrections for multiple testing. <b>Hold-out</b>: a period or market that will be used once, at the end, and never to choose anything. Commit the protocol to version control with a date before running the test. If you change it later, which is often reasonable, the change and its reason are visible. Pre-registration of this kind is standard in medical trials; in finance it is rarer, and that is one reason so many published results fail to repeat.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE2.1</span>
+    <ol>
+      <li>Illustrative: the market returns −3%, +5%, +1% and −4% in four months, T-bills 0.2% a month, and the rule "hold the market if it beat T-bills last month" was invested before month 1. Compute the honest and the look-ahead growth over the four months, and the growth of holding.</li>
+      <li>A colleague reports that a rule "switches only twice a year, so costs don't matter". At 0.5% a switch, roughly how much a year do costs take? When would that be large relative to the rule's advantage?</li>
+      <li>Classify each as part of the protocol or a result: the lookback, the number of lookbacks tried, the Sharpe ratio, the hold-out period, the cost per switch, the best lookback.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Signals at the month-ends: 0, 1, 1, 0. Honest positions (from before month 1, then the signals of months 1 to 3): 1, 0, 1, 1, giving −3%, +0.2%, +1%, −4%: \(0.97 \times 1.002 \times 1.01 \times 0.96 - 1 = -5.76\%\). Look-ahead positions 0, 1, 1, 0: +0.2%, +5%, +1%, +0.2%, giving +6.47%. Holding: \(0.97 \times 1.05 \times 1.01 \times 0.96 - 1 = -1.25\%\).</p>
+      <p><b>2.</b> About \(2 \times 0.5\% = 1\%\) a year. That is large if the rule's advantage over holding is a point or two a year, as it usually is for timing rules; it is small only if the advantage is many points, which should itself raise suspicion.</p>
+      <p><b>3.</b> Protocol: the number of lookbacks tried, the hold-out period, the cost per switch, and the lookback if it is fixed in advance. Results: the Sharpe ratio, and the best lookback, which is an outcome of the search; reporting it as if it had been chosen in advance is the error RE2.4 measures.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · The protocol">
+    <div class="q" data-answer="2">
+      <div class="q-text">Which of the following can make a backtest look worse than the rule really was?</div>
+      <div class="q-opts"><button class="q-opt">Look-ahead</button><button class="q-opt">Survivorship</button><button class="q-opt">None of the four errors in this section</button><button class="q-opt">Data snooping</button></div>
+      <div class="q-explain">All four bias results upwards, which is why a remarkable backtest deserves suspicion first.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">In the engine, the lag \(\ell\) is…</div>
+      <div class="q-opts"><button class="q-opt">The number of months between deciding a position and holding it</button><button class="q-opt">The lookback of the moving average</button><button class="q-opt">The delay before costs are charged</button><button class="q-opt">The number of months of T-bills at the start</button></div>
+      <div class="q-explain">With month-end data, \(\ell = 1\) is honest and \(\ell = 0\) is look-ahead.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The most important thing a protocol makes visible is…</div>
+      <div class="q-opts"><button class="q-opt">The programming language</button><button class="q-opt">The best result</button><button class="q-opt">The data vendor's licence</button><button class="q-opt">How many choices were made before the result was seen</button></div>
+      <div class="q-explain">The number of trials is what decides how much of the best result is luck.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does the engine hold T-bills while a lookback is still filling?</div>
+      <div class="q-opts"><button class="q-opt">T-bills always beat the market early on</button><button class="q-opt">So that no position depends on data that did not yet exist, and every rule starts on the same terms</button><button class="q-opt">To reduce costs</button><button class="q-opt">Because the data start in 1927</button></div>
+      <div class="q-explain">A missing signal must not be filled with a guess; the choice is stated and the same for every rule.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="lookahead">
+  <div class="section-head">
+    <span class="section-num">RE2.2</span>
+    <div><h2>Look-Ahead Bias</h2><p>When could the signal be known, and when could it be traded? The same rules, a month early, on a century of data.</p></div>
+  </div>
+
+  <p class="lead-p">Look-ahead bias is the use of information in a backtest before it was available. In RE1 it came from data: a revenue figure filed in February used for a December decision, or a restated figure used in place of the original. Here it comes from timing. A month's return is known only when the month ends, so a decision based on it can affect only the months after. A backtest that applies the decision to the same month is trading on information that did not exist. The bug is one character in an index, it produces no error, and it makes almost any rule look brilliant.</p>
+
+  <div class="defn"><span class="defn-term">Signal date and trade date</span><p>The <b>signal date</b> is when the information behind a decision became known: the close of the last day in the data the signal uses, or the date a report was published. The <b>trade date</b> is when the position can first be taken, at a price available then. An honest backtest has every trade date strictly after its signal date. With monthly returns measured from close to close, a signal from data up to the end of month \(t\) can be traded at the start of month \(t+1\) at the earliest.</p></div>
+  <div class="defn"><span class="defn-term">Sharpe ratio and its t-statistic</span><p>The Sharpe ratio is the average return above T-bills divided by its standard deviation, here scaled to a year. Its t-statistic, which tests whether the average excess return differs from zero, equals the Sharpe ratio times the square root of the number of years. A Sharpe ratio of 0.5 over a century is a t of 5; the same ratio over 10 years is a t of 1.6.</p></div>
+
+  <div class="eq"><span class="eq-label">Sharpe ratio and t-statistic from monthly excess returns</span>
+    $$\begin{aligned} \text{SR} &amp;= \sqrt{12}\;\bar e / s_e \\ t &amp;= \frac{\bar e}{s_e/\sqrt{n}} = \text{SR}\,\sqrt{n/12} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(e_t\)</dt><dd>the monthly return above T-bills, \(r^{p}_{t} - r^{f}_{t}\)</dd><dt>\(\bar e,\ s_e\)</dt><dd>its mean and standard deviation</dd><dt>\(n\)</dt><dd>the number of months, so \(n/12\) is the number of years</dd></dl>
+    <p class="eq-plain">Both measure how far the average excess return is from zero relative to its noise; the t-statistic also grows with the length of the sample. That is why a century of data can give a large t to a modest Sharpe ratio, and why a large t on a short timing backtest is a warning sign rather than a triumph.</p>
+  </div>
+
+  <p>The script runs three textbook timing rules on the market, January 1927 to October 2026, once with the honest lag and once trading in the same month as the signal. The rules are a 10-month moving average (hold when the price index is above its 10-month average), 12-month momentum (hold when the last 12 months beat T-bills), and the most extreme case, "hold the market in months when it beat T-bills". It then repeats the moving-average test on daily data, with a 200-day average.</p>
+  <pre data-lang="python" data-title="lookahead.py: the same rules traded honestly and a period early, monthly and daily">&quot;&quot;&quot;Look-ahead bias, measured: the same timing rules traded in the period the signal is computed (lag 0) and in
+the period after (lag 1), monthly and daily since 1926. Run: python lookahead.py pm.json pm34.json&quot;&quot;&quot;
+import sys, json, math
+from bt import *
+
+M, mk, rf, ind = load(sys.argv[1])
+a, b = M.index(&quot;192701&quot;), len(M)
+def line(name, p, r_f, extra=&quot;&quot;):
+    s = stats(p, r_f)
+    print(f&quot;   {name:36s}{s[&#x27;cagr&#x27;]:&gt;8.2%}{s[&#x27;vol&#x27;]:&gt;8.2%}{s[&#x27;sharpe&#x27;]:&gt;7.2f}{s[&#x27;mdd&#x27;]:&gt;8.1%}{s[&#x27;t&#x27;]:&gt;7.2f}{extra}&quot;)
+hdr = f&quot;   {&#x27;&#x27;:36s}{&#x27;a year&#x27;:&gt;8s}{&#x27;vol&#x27;:&gt;8s}{&#x27;Sharpe&#x27;:&gt;7s}{&#x27;worst&#x27;:&gt;8s}{&#x27;t&#x27;:&gt;7s}&quot;
+
+print(f&quot;1. Monthly, January 1927 to October 2026 ({b - a} months). Market = market excess return + T-bills&quot;)
+print(hdr)
+line(&quot;buy and hold the market&quot;, mk[a:b], rf[a:b])
+for name, w in ((&quot;10-month moving average&quot;, sma_signal(mk, 10)), (&quot;12-month momentum&quot;, mom_signal(mk, rf, 12)),
+                (&quot;this month beat T-bills&quot;, [1 if x &gt; f else 0 for x, f in zip(mk, rf)])):
+    for lag in (0, 1):
+        line(f&quot;{name}, lag {lag}&quot;, backtest(w, mk, rf, lag, 0, a, b), rf[a:b], f&quot;   {switches(w, lag, a, b):.1f} switches a year&quot;)
+
+print(&quot;\n2. Daily, July 1926 to October 2026: 200-day moving average of the market&quot;)
+d = json.load(open(sys.argv[2], encoding=&quot;utf-8&quot;))
+dr = [x / 100 for x in d[&quot;mkt&quot;]]; drf = [f / 100 for f in d[&quot;rf_d&quot;]]       # this file&#x27;s mkt already includes T-bills
+w = sma_signal(dr, 200); a2, b2 = 200, len(dr)
+import datetime as dt
+D0 = lambda s: dt.date(int(s[:4]), int(s[4:6]), int(s[6:]))
+years = (D0(d[&quot;days&quot;][b2 - 1]) - D0(d[&quot;days&quot;][a2 - 1])).days / 365.25
+ppy = (b2 - a2) / years          # trading days a year: not 252 before 1952, when the market also opened on Saturdays
+def dstats(p, r_f, years, ppy):
+    n = len(p); g = 1.0
+    for x in p: g *= 1 + x
+    ex = [x - f for x, f in zip(p, r_f)]; m = sum(ex) / n; sd = math.sqrt(sum((x - m) ** 2 for x in ex) / (n - 1))
+    return g ** (1 / years) - 1, m / sd * math.sqrt(ppy)
+for name, p in ((&quot;buy and hold&quot;, dr[a2:b2]), (&quot;200-day average, lag 0&quot;, backtest(w, dr, drf, 0, 0, a2, b2)),
+                (&quot;200-day average, lag 1&quot;, backtest(w, dr, drf, 1, 0, a2, b2)),
+                (&quot;lag 1, 0.10% cost per switch&quot;, backtest(w, dr, drf, 1, 0.001, a2, b2))):
+    g, sh = dstats(p, drf[a2:b2], years, ppy); print(f&quot;   {name:36s}{g:&gt;8.2%} a year, Sharpe {sh:.2f}&quot;)
+g = 1.0
+for x in dr: g *= 1 + x
+n_sw = sum(1 for u, v in zip(w[a2 - 1:b2 - 1], w[a2:b2]) if u != v)
+print(f&quot;   check: the daily file compounds to {g ** (12 / len(M)) - 1:.2%} a year from July 1926; the monthly file to {stats(mk, rf)[&#x27;cagr&#x27;]:.2%}&quot;)
+print(f&quot;   switches a year: {n_sw / years:.1f}; {len(dr):,} days, {d[&#x27;days&#x27;][0]} to {d[&#x27;days&#x27;][-1]}, {ppy:.0f} trading days a year on average&quot;)
+y1951 = sum(1 for x in d[&quot;days&quot;] if x[:4] == &quot;1950&quot;); y2025 = sum(1 for x in d[&quot;days&quot;] if x[:4] == &quot;2025&quot;)
+print(f&quot;   trading days in 1950: {y1951}; in 2025: {y2025}&quot;)
+
+print(&quot;\n3. The honest daily rule (lag 1) by era: a year, Sharpe&quot;)
+for lo, hi in ((&quot;19270101&quot;, &quot;19751231&quot;), (&quot;19760101&quot;, &quot;20261031&quot;), (&quot;20000101&quot;, &quot;20261031&quot;)):
+    i = next(k for k, x in enumerate(d[&quot;days&quot;]) if x &gt;= lo); j = max(k for k, x in enumerate(d[&quot;days&quot;]) if x &lt;= hi) + 1
+    yrs = (D0(d[&quot;days&quot;][j - 1]) - D0(d[&quot;days&quot;][i - 1])).days / 365.25
+    row = []
+    for name, p in ((&quot;hold&quot;, dr[i:j]), (&quot;lag 1&quot;, backtest(w, dr, drf, 1, 0, i, j)), (&quot;lag 2&quot;, backtest(w, dr, drf, 2, 0, i, j)),
+                    (&quot;lag 1 + cost&quot;, backtest(w, dr, drf, 1, 0.001, i, j))):
+        g, sh = dstats(p, drf[i:j], yrs, (j - i) / yrs); row.append(f&quot;{name} {g:.2%}, {sh:.2f}&quot;)
+    print(f&quot;   {lo[:4]}-{hi[:4]}:  &quot; + &quot; | &quot;.join(row))</pre>
+  <pre data-lang="text" data-title="Output: python lookahead.py pm.json pm34.json">1. Monthly, January 1927 to October 2026 (1198 months). Market = market excess return + T-bills
+                                         a year     vol Sharpe   worst      t
+   buy and hold the market               10.29%  18.36%   0.45  -83.7%   4.50
+   10-month moving average, lag 0        21.07%  12.52%   1.34  -20.6%  13.35   1.5 switches a year
+   10-month moving average, lag 1         9.76%  12.49%   0.55  -42.9%   5.50   1.5 switches a year
+   12-month momentum, lag 0              15.36%  12.25%   0.97  -23.7%   9.65   0.9 switches a year
+   12-month momentum, lag 1               9.89%  12.56%   0.56  -44.2%   5.57   0.9 switches a year
+   this month beat T-bills, lag 0        34.31%  11.53%   2.35   -0.1%  23.51   5.3 switches a year
+   this month beat T-bills, lag 1         9.29%  12.77%   0.51  -54.6%   5.07   5.3 switches a year
+
+2. Daily, July 1926 to October 2026: 200-day moving average of the market
+   buy and hold                          10.18% a year, Sharpe 0.46
+   200-day average, lag 0                20.16% a year, Sharpe 1.37
+   200-day average, lag 1                11.51% a year, Sharpe 0.73
+   lag 1, 0.10% cost per switch          10.88% a year, Sharpe 0.68
+   check: the daily file compounds to 10.25% a year from July 1926; the monthly file to 10.34%
+   switches a year: 5.6; 26,360 days, 19260701 to 20261030, 262 trading days a year on average
+   trading days in 1950: 281; in 2025: 250
+
+3. The honest daily rule (lag 1) by era: a year, Sharpe
+   1927-1975:  hold 8.12%, 0.41 | lag 1 12.00%, 0.86 | lag 2 10.95%, 0.78 | lag 1 + cost 11.41%, 0.81
+   1976-2026:  hold 12.24%, 0.52 | lag 1 11.01%, 0.61 | lag 2 10.37%, 0.55 | lag 1 + cost 10.34%, 0.56
+   2000-2026:  hold 8.45%, 0.41 | lag 1 6.77%, 0.45 | lag 2 7.61%, 0.52 | lag 1 + cost 6.01%, 0.39</pre>
+
+  <p>The monthly results are unambiguous. Traded honestly, the 10-month average earned 9.76% a year with a Sharpe ratio of 0.55, slightly less than holding (10.29%) but with a much smaller worst fall (−42.9% against −83.7%). Traded a month early, it earned 21.07% with a Sharpe ratio of 1.34: more than double, from the same signals. Momentum goes from 9.89% to 15.36%. The last rule shows the mechanism in pure form: at lag 0 it holds the market exactly in the months the market beat T-bills, so it never has a bad month and earns 34.31% a year. Its worst fall, −0.1%, is not a market loss at all: it comes from twelve months between 1933 and 1941 when T-bills themselves returned slightly less than zero. Traded honestly, the same rule earns 9.29%.</p>
+
+  <div class="worked"><div class="w-head">Reading a t-statistic as a warning (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The sample.</b> 1,198 months, \(n/12 = 99.8\) years, \(\sqrt{99.8} = 9.99\).</li>
+      <li><b>Honest 10-month average.</b> \(t = 0.55 \times 9.99 = 5.5\). This tests whether the rule beat T-bills, not whether it beat holding the market; holding had a t of 4.50.</li>
+      <li><b>Look-ahead 10-month average.</b> \(t = 1.34 \times 9.99 = 13.4\).</li>
+      <li><b>"This month beat T-bills" at lag 0.</b> \(t = 2.35 \times 9.99 = 23.5\).</li>
+      <li><b>Compare.</b> The market itself, over a century, has a t of 4.5 against T-bills. A simple timing rule that claims a t three to five times larger is claiming to be far more reliable than the equity premium.</li>
+    </ol>
+    <div class="answer">A timing rule on monthly data with a Sharpe ratio above about 1, or a t far above the market's own, is much more likely to contain look-ahead than to be a discovery. The first thing to check is the lag, by the method of the tests in RE2.5: change the future and see whether the past moves.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🧭</span><h4>Look-Ahead Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-look"></div></div>
+
+  <p>The daily results tell a subtler story. Traded the next day, the 200-day average earned 11.51% a year with a Sharpe ratio of 0.73, against 10.18% and 0.46 for holding; at 0.1% a switch, 10.88% and 0.68. Unlike the monthly rule, this one appears to beat holding. Two checks make that less impressive. The daily file had to be annualised by calendar time: before 1952 the market also opened on Saturdays, so a year had about 281 trading days in 1950 against 250 in 2025, and the usual factor of 252 would overstate the growth. And splitting the sample by era shows where the advantage comes from.</p>
+
+  <details class="deep"><summary>Where the daily trend rule's advantage came from</summary><div class="deep-body">
+    <p>By era (honest lag of one day, growth a year and Sharpe ratio): in 1927–1975 holding earned 8.12% (0.41) and the rule 12.00% (0.86). In 1976–2026 holding earned 12.24% (0.52) and the rule 11.01% (0.61). In 2000–2026 holding earned 8.45% (0.41) and the rule 6.77% (0.45), falling to 6.01% (0.39) after costs, below holding on both measures. Almost all of the rule's advantage is in the first half of the sample.</p>
+    <p>Two features suggest that the early advantage was partly an artefact. First, a delay of one more day matters a great deal in the early era: lag 2 earns 10.95% against 12.00% for lag 1, a point a year for one day. A genuine trend that lasts months should not depend so much on a single day. Second, early index returns are known to be positively autocorrelated from day to day, partly because many small stocks traded rarely and their last recorded prices were stale. An index built from stale prices moves today partly in response to yesterday's news, which a rule can appear to exploit, but no one could have traded the index at those prices. The honest conclusion is not that the rule works or fails. It is that its advantage is concentrated in a period whose data flatter short-term rules, and has been small or absent since 2000.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE2.2</span>
+    <ol>
+      <li>In the Look-Ahead Lab, select the market, a moving average with a 3-month lookback, and compare "same month" with "next month" over 1927–2026. Why is the gap larger than for the 10-month average?</li>
+      <li>Still with the 10-month average on the market, compare "next month" with "two months later". What does the small difference tell you about the rule, and what would a large one tell you?</li>
+      <li>A daily rule uses each day's closing price to decide, and the backtest buys at that same close. Is this look-ahead? What is the honest alternative, and what does it cost?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Same month: 31.33% a year, Sharpe ratio 2.10, worst fall −4.0%. Next month: 8.41%, 0.45, −51.2%. A short average reacts strongly to the latest month's return, so at lag 0 its signal is close to "this month went up", the purely look-ahead rule; it also switches four times a year against 1.5, so it has more chances to use the future.</p>
+      <p><b>2.</b> Next month 9.76% (Sharpe 0.55); two months later 9.42% (0.51). The rule loses little from one more month of delay, which is what a slow trend signal should do. A large drop for a short extra delay would mean the result depends on very fresh information. That might be a fast real effect, but it would need checking for stale prices and execution assumptions.</p>
+      <p><b>3.</b> Yes, mildly: the decision uses the closing price, which is not known until the close, so it cannot also be traded at that close. The honest choices are to trade at the next day's open or close (lag one day), or to compute the signal a few minutes before the close and accept a small mismatch. The cost is the overnight move between signal and trade, which for a slow rule is usually small, and that is exactly what the lag-1 and lag-2 comparison measures.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Look-ahead">
+    <div class="q" data-answer="1">
+      <div class="q-text">The 10-month moving-average rule earned 9.76% a year traded honestly. Traded in the same month as its signal it earned…</div>
+      <div class="q-opts"><button class="q-opt">9.9%</button><button class="q-opt">21.1%</button><button class="q-opt">10.3%</button><button class="q-opt">34.3%</button></div>
+      <div class="q-explain">More than double, from the same signals; 34.31% is the rule whose signal is the month's own return.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A monthly timing rule reports a t-statistic of 13 over a century. The first thing to check is…</div>
+      <div class="q-opts"><button class="q-opt">The cost assumption</button><button class="q-opt">The number of switches</button><button class="q-opt">Whether the market was included</button><button class="q-opt">Whether the position in each month was decided before the month began</button></div>
+      <div class="q-explain">The market itself has a t of 4.5; a t of 13 is a sign of look-ahead before it is a discovery.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why can't daily returns before 1952 be annualised with 252 trading days?</div>
+      <div class="q-opts"><button class="q-opt">The market also opened on Saturdays, so a year had more trading days</button><button class="q-opt">The data are monthly before 1952</button><button class="q-opt">There were fewer holidays after 1952</button><button class="q-opt">T-bills did not exist</button></div>
+      <div class="q-explain">About 281 days in 1950 against 250 in 2025; calendar time avoids the problem.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The daily 200-day rule beat holding mainly in…</div>
+      <div class="q-opts"><button class="q-opt">2000–2026</button><button class="q-opt">Every era equally</button><button class="q-opt">1927–1975, when daily index data are affected by stale prices</button><button class="q-opt">No era</button></div>
+      <div class="q-explain">Since 2000 it trailed holding after costs.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="survivorship">
+  <div class="section-head">
+    <span class="section-num">RE2.3</span>
+    <div><h2>Survivorship and Backfill Bias</h2><p>Data sets that contain only the winners, measured in a simulated fund database where the truth is known.</p></div>
+  </div>
+
+  <p class="lead-p">A data set built today describes the world as it is today. Funds that closed, companies that were taken over or went bankrupt, and index members that were dropped are often missing, and they are missing for a reason: on average they did badly. A study of the survivors studies a selected group whose past was better than average by construction. It is called survivorship bias, and it is hard to see because the missing rows leave no trace. A related bias, backfill, adds the early history of funds that joined a database only after doing well.</p>
+
+  <div class="defn"><span class="defn-term">Survivorship bias</span><p>The error from measuring performance only over those members of a group that still exist at the end of the period. If failure is related to poor performance, as it usually is, the survivors' average past performance overstates the group's. The fix is a data set that keeps the dead: funds that closed, companies that delisted, with their returns up to the end, including the final loss.</p></div>
+  <div class="defn"><span class="defn-term">Backfill (instant-history) bias</span><p>The error from adding a fund's earlier returns to a database when it starts reporting. Funds tend to start reporting after a good start, because that is when they want to attract money, so the added history is better than average. Funds whose start was poor may never report. The fix is to drop returns from before the date each fund joined the database.</p></div>
+
+  <div class="eq"><span class="eq-label">What survivors measure</span>
+    $$\begin{aligned} \hat\alpha_{\text{all}} &amp;= \alpha + \bar\varepsilon \approx \alpha \\ \hat\alpha_{\text{surv}} &amp;= \alpha + \mathbb{E}[\,\bar\varepsilon \mid \text{open}\,] &gt; \alpha \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\alpha\)</dt><dd>the true alpha, the same for every fund in the simulation</dd><dt>\(\bar\varepsilon\)</dt><dd>a fund's average luck, which is zero on average across all funds</dd><dt>\(\mathbb{E}[\,\cdot \mid \text{open}\,]\)</dt><dd>the average over funds still open at the end</dd></dl>
+    <p class="eq-plain">Averaged over every fund that ever existed, luck cancels and the estimate is close to the truth. Averaged over survivors only, luck does not cancel, because funds with bad luck were closed. The bias grows with how much luck varies (volatility), how many funds close, and how strongly closure depends on past returns.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Five funds and one closure (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The funds.</b> Five funds with no skill have three-year active returns of −9%, −4%, 0%, +3% and +10%. Their average is 0%: correct.</li>
+      <li><b>One closes.</b> The worst, at −9%, is closed. The four survivors average \((-4 + 0 + 3 + 10)/4 = +2.25\%\).</li>
+      <li><b>Two close.</b> The survivors average \((0 + 3 + 10)/3 = +4.33\%\), although no fund has any skill.</li>
+      <li><b>What happens next.</b> The survivors' future returns are still zero on average: closing bad funds changes the sample, not the funds. A study that measures the survivors' whole history keeps the lucky past in the average.</li>
+    </ol>
+    <div class="answer">Closing the worst funds raises the survivors' average past return without any fund being better. The larger the share closed, and the more returns vary, the larger the gap.</div>
+  </div></div>
+
+  <p>The simulation makes this concrete, using synthetic data so the truth is known. A thousand funds have the same true alpha and active volatility of 6% a year. From the third year, at each year-end the worst-performing share of open funds over the past 36 months closes. Three views of the database are then compared: all funds, including the months closed funds were open; survivors only; and a backfilled database, which lists a fund only after a positive first three years and then adds those years.</p>
+  <pre data-lang="python" data-title="survivorship.py: survivorship and backfill bias in a simulated fund database (synthetic data)">&quot;&quot;&quot;Survivorship and backfill bias in a simulated fund database (synthetic data, not real funds).
+Every fund has the same true alpha. Each year-end the worst performers over the last three years close, and a
+database that keeps only today&#x27;s funds, or adds funds only after a good start, reports a different alpha.
+Run: python survivorship.py&quot;&quot;&quot;
+import math
+from fetcher import mulberry32
+
+def normals(rng, n):
+    &quot;&quot;&quot;n standard normal draws (Box-Muller), from the seeded generator.&quot;&quot;&quot;
+    out = []
+    while len(out) &lt; n:
+        u1, u2 = 1 - rng(), rng()
+        out.append(math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * u2))
+    return out
+
+def simulate(funds=1000, years=20, close=0.10, alpha=0.0, vol=0.06, incubate=3, seed=5):
+    &quot;&quot;&quot;Monthly active returns (alpha/12 + noise). At each year-end from year 3, the worst `close` share of
+    open funds by trailing 36-month active return closes. Returns mean alpha a year as seen by three views.&quot;&quot;&quot;
+    rng = mulberry32(seed); T = 12 * years
+    R = [[alpha / 12 + vol / math.sqrt(12) * z for z in normals(rng, T)] for _ in range(funds)]
+    alive_until = [T] * funds
+    for y in range(3, years):
+        t = 12 * y; open_ = [i for i in range(funds) if alive_until[i] == T]
+        trail = sorted(open_, key=lambda i: sum(R[i][t - 36:t]))
+        for i in trail[:int(close * len(open_))]: alive_until[i] = t
+    ann = lambda xs: sum(xs) / len(xs) * 12 if xs else float(&quot;nan&quot;)
+    every = [x for i in range(funds) for x in R[i][:alive_until[i]]]
+    surv = [i for i in range(funds) if alive_until[i] == T]
+    survivors = [x for i in surv for x in R[i]]
+    # backfill: a fund joins the database after `incubate` years only if those years beat zero; its early
+    # history is then added (&#x27;backfilled&#x27;). Funds that started badly never appear at all.
+    k = 12 * incubate
+    listed = [i for i in range(funds) if alive_until[i] &gt;= k and sum(R[i][:k]) &gt; 0]
+    backfilled = [x for i in listed for x in R[i][:alive_until[i]]]
+    return dict(all=ann(every), survivors=ann(survivors), n_surv=len(surv), backfill=ann(backfilled), n_listed=len(listed),
+                dead=funds - len(surv))
+
+if __name__ == &quot;__main__&quot;:
+    print(&quot;1000 simulated funds, 20 years, true alpha 0, active volatility 6% a year&quot;)
+    print(f&quot;{&#x27;closed each year&#x27;:&gt;18s}{&#x27;all funds&#x27;:&gt;11s}{&#x27;survivors&#x27;:&gt;11s}{&#x27;survive&#x27;:&gt;9s}{&#x27;backfilled&#x27;:&gt;12s}{&#x27;listed&#x27;:&gt;8s}&quot;)
+    for c in (0.0, 0.05, 0.10, 0.20):
+        o = simulate(close=c)
+        print(f&quot;{c:&gt;17.0%} {o[&#x27;all&#x27;]:&gt;+10.2%}{o[&#x27;survivors&#x27;]:&gt;+11.2%}{o[&#x27;n_surv&#x27;]:&gt;9d}{o[&#x27;backfill&#x27;]:&gt;+12.2%}{o[&#x27;n_listed&#x27;]:&gt;8d}&quot;)
+    print(&quot;\nTrue alpha -1% a year (fees, say), 10% closed each year:&quot;)
+    o = simulate(alpha=-0.01)
+    print(f&quot;   all funds {o[&#x27;all&#x27;]:+.2%}, survivors {o[&#x27;survivors&#x27;]:+.2%} ({o[&#x27;n_surv&#x27;]} of 1000), backfilled database {o[&#x27;backfill&#x27;]:+.2%}&quot;)
+    print(&quot;\nSame settings, five seeds (true alpha 0, 10% closed): survivors&#x27; alpha&quot;)
+    print(&quot;   &quot; + &quot;, &quot;.join(f&quot;{simulate(seed=s)[&#x27;survivors&#x27;]:+.2%}&quot; for s in range(1, 6)))</pre>
+  <pre data-lang="text" data-title="Output: python survivorship.py">1000 simulated funds, 20 years, true alpha 0, active volatility 6% a year
+  closed each year  all funds  survivors  survive  backfilled  listed
+               0%     -0.05%     -0.05%     1000      +0.39%     490
+               5%     -0.06%     +0.71%      424      +0.51%     490
+              10%     -0.08%     +1.29%      171      +0.66%     490
+              20%     -0.08%     +2.19%       24      +0.89%     490
+
+True alpha -1% a year (fees, say), 10% closed each year:
+   all funds -1.08%, survivors +0.29% (171 of 1000), backfilled database -0.16%
+
+Same settings, five seeds (true alpha 0, 10% closed): survivors&#x27; alpha
+   +1.26%, +1.26%, +1.25%, +1.36%, +1.29%</pre>
+
+  <p>With no closures, survivors are everyone and all three views agree, apart from backfill, which already shows +0.39% because funds with a poor start are never listed. With 10% of funds closed each year, only 171 of 1,000 survive 20 years, and their average alpha is +1.29% a year, from funds with no skill. At 20% closures, 24 survive with +2.19%. When the true alpha is −1% a year, a plausible drag from fees, the survivors show +0.29%: a database of survivors would report that the average fund beat its benchmark when every fund lost to it. Different random seeds give survivors between +1.25% and +1.36%, so the effect is not luck in the simulation itself.</p>
+
+  <div class="demo"><div class="demo-head"><span>🪦</span><h4>Survivorship Simulator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-surv"></div></div>
+
+  <details class="deep"><summary>Where survivorship hides in real data</summary><div class="deep-body">
+    <p><b>Index members.</b> Testing a stock rule on today's members of an index tests it on companies that grew or held up well enough to be in the index now. Companies dropped after falling are missing. The fix is the membership on each historical date. <b>Delisted stocks.</b> When a company is delisted after bankruptcy or a takeover, its last return is often missing or recorded late. Leaving it out removes many of the worst returns. Good stock databases record a delisting return for this reason. <b>Mutual funds.</b> Older fund databases dropped funds that closed or merged. Databases that keep them are sold as survivor-bias-free, and any study of fund skill needs one. <b>Hedge funds.</b> Reporting is voluntary, funds join after good starts and often stop reporting before they close, so hedge-fund indices carry both biases. <b>This guide.</b> The eight companies in RE1 were chosen in 2026 from companies that still file with the SEC. Hertz went bankrupt in 2020 and came back, so it is in the sample; a company that went bankrupt and disappeared could not be. A study built only from those files would be a study of survivors, which was acceptable for RE1, whose subject was data quality, but would not be for a stock-selection test.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE2.3</span>
+    <ol>
+      <li>In the Survivorship Simulator, start from the defaults (1,000 funds, 20 years, 10% closed, alpha 0, volatility 6%, 3 years before listing), then double the volatility to 12%. What happens to the survivors' and the backfilled alphas, and why?</li>
+      <li>Return to the defaults and set the true alpha to +1%. Does survivorship stop mattering when funds have skill?</li>
+      <li>Set the history to 5 years. Which bias is larger now, and why does the answer change with the length of the history?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Survivors go from +1.29% to +2.57%, and the backfilled database from +0.66% to +1.31%, both roughly doubling; all funds stay close to zero (−0.15%). The bias comes from selecting on luck, and luck is proportional to volatility, so the same selection picks twice as much of it.</p>
+      <p><b>2.</b> No. All funds show +0.92%, close to the true +1%; survivors show +2.29% and the backfilled database +1.48%. The bias is added to whatever the true alpha is. With skill, survivors overstate it by more than a point a year.</p>
+      <p><b>3.</b> With 5 years, backfill is larger: +1.79% against +0.72% for survivors (810 still open). Backfill adds a selected first three years, which is most of a five-year history but a small part of a twenty-year one. Survivorship grows with time, because more years mean more closures.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Survivorship">
+    <div class="q" data-answer="2">
+      <div class="q-text">In the simulation with no skill and 10% of funds closed each year, the survivors' average alpha over 20 years was…</div>
+      <div class="q-opts"><button class="q-opt">About zero</button><button class="q-opt">−1.3% a year</button><button class="q-opt">+1.3% a year</button><button class="q-opt">+5% a year</button></div>
+      <div class="q-explain">171 of 1,000 funds survived, all lucky; the average across all funds stayed near zero.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Backfill bias arises because…</div>
+      <div class="q-opts"><button class="q-opt">Funds start reporting after good starts, and their earlier returns are then added</button><button class="q-opt">Old returns are revised</button><button class="q-opt">Closed funds are dropped</button><button class="q-opt">Fees are added back</button></div>
+      <div class="q-explain">The fix is to ignore returns from before each fund joined the database.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">A stock rule tested on today's index members is biased because…</div>
+      <div class="q-opts"><button class="q-opt">Index weights change</button><button class="q-opt">Prices are adjusted for splits</button><button class="q-opt">There are too few stocks</button><button class="q-opt">Companies that fell out of the index, often after falling, are missing from the past</button></div>
+      <div class="q-explain">The universe on each historical date must be the one known on that date.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Doubling the funds' volatility, with nothing else changed, makes the survivors' bias…</div>
+      <div class="q-opts"><button class="q-opt">Disappear</button><button class="q-opt">Roughly double</button><button class="q-opt">Halve</button><button class="q-opt">Unchanged</button></div>
+      <div class="q-explain">The selection picks luck, and luck scales with volatility: +1.29% became +2.57%.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="snooping">
+  <div class="section-head">
+    <span class="section-num">RE2.4</span>
+    <div><h2>Data Snooping and Multiple Testing</h2><p>506 real rules next to 506 random ones: how much of the best result is luck, and what corrections can and cannot do.</p></div>
+  </div>
+
+  <p class="lead-p">Try enough rules and one will look good. That is arithmetic, not a flaw of any particular rule: with 100 rules that have no skill at all, about five will have t-statistics above 1.96 by chance. If only the best is reported, a reader who assumes it was the only one tried will think it significant. Researchers rarely set out to deceive. They try a lookback, then another, then a different asset, then a filter, and each choice is reasonable. The number of trials accumulates quietly, and the final result carries all of them, whether or not they are reported.</p>
+
+  <div class="defn"><span class="defn-term">Data snooping (multiple testing)</span><p>Using the same data both to choose among many rules and to judge the chosen one. The best rule's in-sample statistics are then biased upwards, because they were selected for being high. The size of the bias grows with the number of rules tried and with how much their results vary by chance. The remedies are to count the trials, raise the bar for significance accordingly, and judge the chosen rule on data not used to choose it.</p></div>
+  <div class="defn"><span class="defn-term">Family-wise error rate and Holm's correction</span><p>The family-wise error rate is the chance of at least one false discovery among all the tests. Bonferroni's correction controls it by testing each of \(m\) results at level \(0.05/m\). Holm's step-down correction controls it as well but is never stricter: it sorts the p-values and compares the smallest with \(0.05/m\), the next with \(0.05/(m-1)\), and so on, stopping at the first failure.</p></div>
+
+  <div class="eq"><span class="eq-label">Holm's correction, and the best t from luck alone</span>
+    $$\begin{aligned} p_{(k)} &amp;\le \frac{0.05}{m - k + 1} \\ \mathbb{E}\big[\max_{N} t\big] &amp;\approx (1-\gamma)\,\Phi^{-1}\!\big(1 - \tfrac{1}{N}\big) \\ &amp;\quad + \gamma\,\Phi^{-1}\!\big(1 - \tfrac{1}{Ne}\big) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(p_{(k)}\)</dt><dd>the \(k\)-th smallest of \(m\) p-values; reject while the inequality holds</dd><dt>\(N\)</dt><dd>the number of independent rules tried, none with skill</dd><dt>\(\Phi^{-1}\)</dt><dd>the inverse of the standard normal distribution function</dd><dt>\(\gamma\)</dt><dd>Euler's constant, 0.5772</dd></dl>
+    <p class="eq-plain">The first line is Holm's rule. The second approximates the largest t-statistic you should expect from \(N\) independent rules with no skill: about 1.57 for 10 rules, 2.53 for 100, 3.06 for 506 and 3.86 for 10,000. A best result of t = 3 from 500 tries is what luck delivers. Real rules are usually correlated, which makes the effective number of trials smaller, but researchers rarely count all their trials, which makes it larger.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Holm by hand (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The p-values.</b> Six rules, sorted: 0.0004, 0.004, 0.008, 0.012, 0.03, 0.2.</li>
+      <li><b>Thresholds.</b> \(0.05/6 = 0.0083\), \(0.05/5 = 0.010\), \(0.05/4 = 0.0125\), \(0.05/3 = 0.0167\), \(0.05/2 = 0.025\), \(0.05/1 = 0.05\).</li>
+      <li><b>Step down.</b> 0.0004 ≤ 0.0083 pass; 0.004 ≤ 0.010 pass; 0.008 ≤ 0.0125 pass; 0.012 ≤ 0.0167 pass; 0.03 &gt; 0.025 stop. The sixth is not tested.</li>
+      <li><b>Compare.</b> Bonferroni passes only p ≤ 0.0083: three rules. Testing each at 0.05 alone passes five.</li>
+    </ol>
+    <div class="answer">Holm passes four, Bonferroni three, and no correction five. Holm is the better default: it controls the same error rate and is never stricter than Bonferroni. Both assume each p-value is correct on its own, which is the assumption that fails most often.</div>
+  </div></div>
+
+  <p>The script makes the snooping visible. It builds 506 rules: moving-average and momentum rules, with lookbacks from 2 to 24 months, on the market and each of the ten industries. Each rule's alpha is measured against holding the same asset, by regressing the rule's excess return on the asset's. That way a rule earns credit only for its timing, not for the asset's own premium. Every rule is judged on 1927–1976 and then tested on 1977–2026, which plays no part in the choice. Next to them are 506 random rules that hold the market or T-bills at random, switching about 1.5 times a year as the real rules do. Any skill they show is luck, so they show what luck looks like on these data.</p>
+  <pre data-lang="python" data-title="snooping.py: 506 real rules and 506 random ones, Holm, the expected maximum and the deflated Sharpe ratio">&quot;&quot;&quot;Data snooping, measured. 506 timing rules (moving-average and momentum, lookbacks of 2 to 24 months, on the
+market and ten industries) are judged on 1927-1976 and then tested on 1977-2026, next to 506 rules that switch
+at random. Alpha is measured against holding the same asset. Run: python snooping.py pm.json&quot;&quot;&quot;
+import sys, math
+from statistics import NormalDist
+from bt import load, sma_signal, mom_signal, backtest
+from fetcher import mulberry32
+
+N01 = NormalDist()
+M, mk, rf, ind = load(sys.argv[1])
+A, H, B = M.index(&quot;192701&quot;), M.index(&quot;197701&quot;), len(M)
+ASSETS = dict(Market=mk, **ind)
+
+def alpha(p, r, f):
+    &quot;&quot;&quot;OLS of the strategy&#x27;s excess return on the asset&#x27;s: alpha a year and its t-statistic.&quot;&quot;&quot;
+    y = [a - c for a, c in zip(p, f)]; x = [b - c for b, c in zip(r, f)]; n = len(y)
+    mx, my = sum(x) / n, sum(y) / n
+    sxx = sum((u - mx) ** 2 for u in x); b = sum((u - mx) * (v - my) for u, v in zip(x, y)) / sxx
+    a = my - b * mx; e = [v - a - b * u for u, v in zip(x, y)]
+    s2 = sum(z * z for z in e) / (n - 2); se = math.sqrt(s2 * (1 / n + mx * mx / sxx))
+    return a * 12, a / se
+
+def variants():
+    out = []
+    for name, r in ASSETS.items():
+        for L in range(2, 25):
+            out.append((f&quot;{name} MA{L}&quot;, r, sma_signal(r, L)))
+            out.append((f&quot;{name} MOM{L}&quot;, r, mom_signal(r, rf, L)))
+    return out
+
+def noise(n, seed=3):
+    &quot;&quot;&quot;n random long-or-T-bills rules on the market that switch about 1.5 times a year, like the real ones.&quot;&quot;&quot;
+    rng = mulberry32(seed); out = []
+    for i in range(n):
+        w, x = [], 1 if rng() &lt; 0.7 else 0
+        for t in range(B):
+            if rng() &lt; 1.5 / 12: x = 1 - x
+            w.append(x)
+        out.append((f&quot;noise {i}&quot;, mk, w))
+    return out
+
+def evaluate(rules, a, b):
+    return [(name, *alpha(backtest(w, r, rf, 1, 0, a, b), r[a:b], rf[a:b])) for name, r, w in rules]
+
+def holm(ts, level=0.05):
+    &quot;&quot;&quot;How many two-sided tests survive Holm&#x27;s step-down correction, and Bonferroni&#x27;s.&quot;&quot;&quot;
+    ps = sorted(2 * (1 - N01.cdf(abs(t))) for t in ts); m = len(ps); k = 0
+    while k &lt; m and ps[k] &lt;= level / (m - k): k += 1
+    return k, sum(1 for p in ps if p &lt;= level / m)
+
+def alpha_series(p, r, f):
+    &quot;&quot;&quot;The strategy&#x27;s return beyond what its exposure to the asset explains: y - beta * x, month by month.&quot;&quot;&quot;
+    y = [a - c for a, c in zip(p, f)]; x = [b - c for b, c in zip(r, f)]; n = len(y)
+    mx, my = sum(x) / n, sum(y) / n
+    beta = sum((u - mx) * (v - my) for u, v in zip(x, y)) / sum((u - mx) ** 2 for u in x)
+    return [v - beta * u for u, v in zip(x, y)]
+
+def deflated_sharpe(ex, sharpes):
+    &quot;&quot;&quot;Bailey and Lopez de Prado&#x27;s deflated Sharpe ratio: the probability that the chosen series&#x27; true Sharpe
+    ratio is above the best that N trials with no skill would show, allowing for skew and fat tails.
+    Applied here to alpha series, whose &#x27;Sharpe ratio&#x27; is the appraisal ratio. All ratios are per month.&quot;&quot;&quot;
+    T = len(ex); m = sum(ex) / T
+    sd = math.sqrt(sum((x - m) ** 2 for x in ex) / T); sr = m / sd
+    g3 = sum((x - m) ** 3 for x in ex) / T / sd ** 3; g4 = sum((x - m) ** 4 for x in ex) / T / sd ** 4
+    N = len(sharpes); ms = sum(sharpes) / N; v = sum((x - ms) ** 2 for x in sharpes) / (N - 1)
+    e = 0.5772156649
+    sr0 = math.sqrt(v) * ((1 - e) * N01.inv_cdf(1 - 1 / N) + e * N01.inv_cdf(1 - 1 / (N * math.e)))
+    z = (sr - sr0) * math.sqrt(T - 1) / math.sqrt(1 - g3 * sr + (g4 - 1) / 4 * sr * sr)
+    return sr, sr0, g3, g4, N01.cdf(z)
+
+def ratio(ex):
+    m = sum(ex) / len(ex)
+    return m / math.sqrt(sum((x - m) ** 2 for x in ex) / len(ex))
+
+def ranks(x):
+    o = sorted(range(len(x)), key=lambda i: x[i]); r = [0] * len(x)
+    for k, i in enumerate(o): r[i] = k
+    return r
+def spearman(x, y):
+    rx, ry = ranks(x), ranks(y); n = len(x); mx = (n - 1) / 2
+    return sum((a - mx) * (b - mx) for a, b in zip(rx, ry)) / sum((a - mx) ** 2 for a in rx)
+
+if __name__ == &quot;__main__&quot;:
+    real = variants(); fake = noise(len(real))
+    for label, rules in ((&quot;Real rules&quot;, real), (&quot;Random rules&quot;, fake)):
+        IS, OOS = evaluate(rules, A, H), evaluate(rules, H, B)
+        t_is = [t for n, a, t in IS]; n = len(rules)
+        best = max(range(n), key=lambda i: t_is[i]); top = sorted(range(n), key=lambda i: -t_is[i])[:10]
+        h, bf = holm(t_is)
+        print(f&quot;{label}: {n} rules, judged on 1927-1976, tested on 1977-2026&quot;)
+        print(f&quot;   in sample: t &gt; 1.96 for {sum(t &gt; 1.96 for t in t_is)}, t &gt; 3 for {sum(t &gt; 3 for t in t_is)}; &quot;
+              f&quot;survive Holm {h}, Bonferroni {bf}&quot;)
+        print(f&quot;   best in sample: {IS[best][0]}, alpha {IS[best][1]:+.2%} a year, t {IS[best][2]:.2f};&quot;
+              f&quot; out of sample alpha {OOS[best][1]:+.2%}, t {OOS[best][2]:.2f}&quot;)
+        print(f&quot;   ten best in sample: mean alpha {sum(IS[i][1] for i in top) / 10:+.2%} in sample, &quot;
+              f&quot;{sum(OOS[i][1] for i in top) / 10:+.2%} out of sample&quot;)
+        print(f&quot;   all rules out of sample: mean alpha {sum(a for x, a, t in OOS) / n:+.2%}, positive for {sum(a &gt; 0 for x, a, t in OOS)} of {n};&quot;
+              f&quot; rank correlation of in- and out-of-sample t {spearman(t_is, [t for x, a, t in OOS]):+.2f}&quot;)
+    al = [alpha_series(backtest(w, r, rf, 1, 0, A, H), r[A:H], rf[A:H]) for name, r, w in real]
+    ars = [ratio(x) for x in al]; k = max(range(len(real)), key=lambda i: ars[i])
+    sr, sr0, g3, g4, dsr = deflated_sharpe(al[k], ars)
+    oos = ratio(alpha_series(backtest(real[k][2], real[k][1], rf, 1, 0, H, B), real[k][1][H:B], rf[H:B]))
+    print(f&quot;\nDeflated Sharpe ratio of the best in-sample alpha series, {real[k][0]}, 1927-1976 (appraisal ratio, a year):&quot;)
+    print(f&quot;   {sr * math.sqrt(12):.2f}; the best expected from {len(real)} trials with this spread {sr0 * math.sqrt(12):.2f};&quot;
+          f&quot; skew {g3:.2f}, kurtosis {g4:.1f}; probability that the true ratio beats that: {dsr:.2f}&quot;)
+    print(f&quot;   its appraisal ratio 1977-2026: {oos * math.sqrt(12):.2f}&quot;)
+    print(&quot;\nThe best of N rules with no skill: expected largest t-statistic if all N were independent&quot;)
+    for n in (1, 10, 100, 506, 10000):
+        g = 0.5772156649
+        e = (1 - g) * N01.inv_cdf(1 - 1 / n) + g * N01.inv_cdf(1 - 1 / (n * math.e)) if n &gt; 1 else 0.0
+        print(f&quot;   N = {n:&gt;6,}: {e:.2f}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python snooping.py pm.json">Real rules: 506 rules, judged on 1927-1976, tested on 1977-2026
+   in sample: t &gt; 1.96 for 374, t &gt; 3 for 91; survive Holm 4, Bonferroni 4
+   best in sample: NoDur MOM12, alpha +4.89% a year, t 4.12; out of sample alpha -0.51%, t -0.54
+   ten best in sample: mean alpha +5.38% in sample, +0.98% out of sample
+   all rules out of sample: mean alpha +0.55%, positive for 317 of 506; rank correlation of in- and out-of-sample t +0.25
+Random rules: 506 rules, judged on 1927-1976, tested on 1977-2026
+   in sample: t &gt; 1.96 for 21, t &gt; 3 for 3; survive Holm 2, Bonferroni 2
+   best in sample: noise 294, alpha +5.90% a year, t 4.03; out of sample alpha -1.13%, t -1.02
+   ten best in sample: mean alpha +3.97% in sample, -0.14% out of sample
+   all rules out of sample: mean alpha +0.05%, positive for 250 of 506; rank correlation of in- and out-of-sample t -0.02
+
+Deflated Sharpe ratio of the best in-sample alpha series, NoDur MOM12, 1927-1976 (appraisal ratio, a year):
+   0.59; the best expected from 506 trials with this spread 0.30; skew -0.57, kurtosis 6.7; probability that the true ratio beats that: 0.97
+   its appraisal ratio 1977-2026: -0.08
+
+The best of N rules with no skill: expected largest t-statistic if all N were independent
+   N =      1: 0.00
+   N =     10: 1.57
+   N =    100: 2.53
+   N =    506: 3.06
+   N = 10,000: 3.86</pre>
+
+  <p>In sample, the real rules look impressive: 374 of 506 have t-statistics above 1.96, 91 above 3, and four survive Holm's correction. Part of this is real: 505 of the 506 rules were out of the market for more than half of the months from October 1929 to June 1932, the worst of the crash, and the regression credits them for it. The best, 12-month momentum on consumer staples, had an alpha of +4.89% a year with a t of 4.12. Out of sample it earned −0.51% (t −0.54). The ten best fell from +5.38% to +0.98%. Across all 506 rules the out-of-sample alpha averaged +0.55%, positive for 317. The rank correlation between in-sample and out-of-sample t-statistics was +0.25, so the in-sample ranking predicted only a little.</p>
+  <p>The random rules show the shape of luck. Twenty-one pass t > 1.96 and three pass t > 3. Two survive Holm's correction, although they have no skill at all. The best had an in-sample alpha of +5.90% with a t of 4.03, more than its real competitor's alpha, and then earned −1.13%. The ten best fell from +3.97% to −0.14%, and the rank correlation was −0.02, which is no relation at all. Why did a correction designed to allow a 5% chance of any false discovery let two through? Because it assumes each t-statistic has a standard normal distribution when there is no skill. The random rules' t-statistics have a spread of 1.11, not 1, because monthly returns have fat tails and changing volatility, which the ordinary regression standard error ignores. A correction for multiple testing is only as good as the individual tests.</p>
+
+  <div class="demo"><div class="demo-head"><span>🎰</span><h4>Strategy Search</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-search"></div></div>
+
+  <details class="deep"><summary>The deflated Sharpe ratio, and an honest failure</summary><div class="deep-body">
+    <p>Bailey and López de Prado's deflated Sharpe ratio asks: given that \(N\) trials were run, how likely is it that the chosen one's true Sharpe ratio exceeds the best that luck alone would give? It replaces zero, the usual benchmark, with an expected maximum, and allows for skew and fat tails:</p>
+    $$\begin{aligned} \text{SR}_0 &amp;= \sigma_{\text{SR}} \cdot \mathbb{E}\big[\max_N Z\big] \\ z &amp;= (\widehat{\text{SR}} - \text{SR}_0)\,\sqrt{T-1}\,/\,D \\ D^2 &amp;= 1 - \gamma_3\widehat{\text{SR}} + \tfrac{\gamma_4 - 1}{4}\widehat{\text{SR}}^2 \\ \text{DSR} &amp;= \Phi(z) \end{aligned}$$
+    <p>Here \(\sigma_{\text{SR}}\) is the spread of the \(N\) trials' Sharpe ratios, \(\mathbb{E}[\max_N Z]\) is the expected maximum of RE2.4's equation, \(T\) is the number of months, and \(\gamma_3\), \(\gamma_4\) are the chosen series' skew and kurtosis, all per month. For timing rules the right series is the alpha series, the rule's return less what its exposure to the asset explains, so the ratio becomes an appraisal ratio. Applied to the best real rule (12-month momentum on staples, 1927–1976), its appraisal ratio is 0.59 a year against an expected maximum from 506 trials of 0.30. With skew −0.57 and kurtosis 6.7, the deflated Sharpe ratio is 0.97: a 97% probability that the true ratio exceeds what luck would give.</p>
+    <p>Out of sample, from 1977 to 2026, its appraisal ratio was −0.08. The deflated Sharpe ratio was not wrong as a calculation. It answered a narrower question than the one we care about. It assumes the in-sample period is representative and the trials' spread measures luck. Here almost all of the 506 rules shared one real feature of 1927–1976, being out of the market in the crash of 1929–1932, so their spread was partly real, and the feature did not recur in the same form. A high deflated Sharpe ratio says a result is unlikely to be pure noise in the sample. It cannot say the sample will resemble the future. Only data the choice never saw can test that, and even then a single out-of-sample period is one draw.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE2.4</span>
+    <ol>
+      <li>In Strategy Search, choose random rules with the default settings. How many pass t &gt; 1.96, and how many would you expect if each t were standard normal? What explains the difference?</li>
+      <li>Restrict the search to the market only (46 rules), for real and then random rules. Compare the best rule's in- and out-of-sample alphas and the rank correlations. What is different about searching among close variants of one rule?</li>
+      <li>Move the split year to 1990 with real rules. The best rule now holds up better out of sample. Does that show the search was honest? What would you need to know?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 21 pass, against \(0.025 \times 506 \approx 12.7\) expected for a one-sided count from standard normal t-statistics. The random rules' t-statistics have a spread of 1.11 rather than 1, because fat tails and changing volatility make the ordinary standard errors too small; three exceed 3 where fewer than one would be expected.</p>
+      <p><b>2.</b> Real: the best is momentum over 7 months, alpha +4.89% (t 3.44) in sample, +1.68% (t 1.51) out of sample; rank correlation 0.70. Random: one rule passes 1.96, the best has t 3.20, and it earned +1.88% out of sample by luck; rank correlation −0.02. Close variants of one rule are highly correlated, so their rankings persist and the effective number of trials is far below 46, but the persistence says the variants are similar, not that the best is skilled.</p>
+      <p><b>3.</b> With 1990 as the split, telecom momentum over 5 months has t 3.84 in sample and +3.18% (t 2.15) out of sample; no rule survives Holm. A good out-of-sample result from one split is one draw. Choosing the split after seeing results is itself a trial. You would need the split fixed in the protocol, the number of splits tried, and the performance of the whole family, not only the winner.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Data snooping">
+    <div class="q" data-answer="3">
+      <div class="q-text">The best of 506 real rules in 1927–1976 had alpha +4.89% (t 4.12). From 1977 to 2026 it earned…</div>
+      <div class="q-opts"><button class="q-opt">+4.9%</button><button class="q-opt">+2.5%</button><button class="q-opt">+1.0%</button><button class="q-opt">−0.5%</button></div>
+      <div class="q-explain">The ten best averaged +0.98% out of sample; the single best, −0.51%.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Holm's correction let two random rules through. The main reason is…</div>
+      <div class="q-opts"><button class="q-opt">Holm is too lenient by design</button><button class="q-opt">The individual t-statistics are too large, because fat tails and changing volatility make ordinary standard errors too small</button><button class="q-opt">There were too few rules</button><button class="q-opt">The random rules were not random</button></div>
+      <div class="q-explain">Corrections assume each test is correct on its own.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The expected largest t-statistic among 500 independent rules with no skill is about…</div>
+      <div class="q-opts"><button class="q-opt">3</button><button class="q-opt">1.96</button><button class="q-opt">0</button><button class="q-opt">6</button></div>
+      <div class="q-explain">3.06 for 506; 3.86 for 10,000.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">The best rule's deflated Sharpe ratio was 0.97, yet it failed out of sample. The best lesson is…</div>
+      <div class="q-opts"><button class="q-opt">The calculation was wrong</button><button class="q-opt">Deflated Sharpe ratios should not be used</button><button class="q-opt">It measures the chance a result is not noise in the sample, not whether the sample resembles the future</button><button class="q-opt">The out-of-sample period was too short to say anything</button></div>
+      <div class="q-explain">Only data the choice never saw can test persistence.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="walkforward">
+  <div class="section-head">
+    <span class="section-num">RE2.5</span>
+    <div><h2>Walk-Forward Testing, Costs and the Report</h2><p>Choosing parameters only from the past, paying for every trade, and writing up a backtest so that a reader can judge it.</p></div>
+  </div>
+
+  <p class="lead-p">A rule's parameters are part of the rule. A 15-month moving average chosen because it had the best Sharpe ratio over 1957–2026 could not have been chosen in 1957. Reporting its performance over those years mixes a search with a test. Walk-forward testing removes the hindsight by making the choice the way an investor would have had to: each year, using only the data available then. Costs are the other half of realism. A rule that switches often pays for it, and a cost that looks negligible per trade can take most of a small advantage.</p>
+
+  <div class="defn"><span class="defn-term">Walk-forward test</span><p>A backtest in which every choice of parameters is made at a date using only data before that date, and then applied to the following period. Here, each January the lookback with the best Sharpe ratio over the previous 30 years is chosen and used for the next 12 months. Joining the twelve-month periods gives a return series that no hindsight has touched. It tests the whole procedure, search included, rather than one lucky setting.</p></div>
+  <div class="defn"><span class="defn-term">Break-even cost</span><p>The cost per trade at which a rule's advantage over its alternative disappears. Comparing it with realistic costs for the instrument (spreads, commissions, market impact, taxes) shows how much margin a result has. A rule whose break-even cost is below what trading actually costs has no advantage in practice, however good it looks before costs.</p></div>
+
+  <div class="eq"><span class="eq-label">The cost of trading, and the break-even cost</span>
+    $$\begin{aligned} \text{drag} &amp;\approx c \times k \\ c^{*} &amp;= \Delta / k \end{aligned}$$
+    <dl class="eq-legend"><dt>\(c\)</dt><dd>the cost of one switch, as a fraction of the portfolio</dd><dt>\(k\)</dt><dd>switches a year</dd><dt>\(\Delta\)</dt><dd>the rule's advantage over the alternative a year, before costs</dd><dt>\(c^{*}\)</dt><dd>the break-even cost per switch</dd></dl>
+    <p class="eq-plain">The yearly drag of costs is roughly the cost per switch times the number of switches. Compounding makes the true drag a little larger. Dividing the rule's advantage by its switches gives the cost at which the advantage is gone.</p>
+  </div>
+
+  <p>The script tests the moving-average rule on the market from 1957, three ways. It uses a 10-month lookback fixed in advance; the lookback that was best over the whole period, which needs hindsight; and a walk-forward choice, made each January from the previous 30 years. It runs each with no costs and with 0.1% and 0.5% a switch. The first draft costed each year's switches separately, which the AI section below returns to; the version here builds one combined position series, so every switch is costed once.</p>
+  <pre data-lang="python" data-title="walkforward.py: a lookback fixed in advance, chosen with hindsight, and chosen walk-forward, with costs">&quot;&quot;&quot;Walk-forward testing and costs: each January from 1957, choose the moving-average lookback (2 to 24 months)
+with the best Sharpe ratio over the previous 30 years, and use it for the next 12 months. Compared with a
+lookback fixed in advance, with the lookback that was best over the whole period (which needs hindsight),
+and with holding the market, at three levels of trading cost. Run: python walkforward.py pm.json&quot;&quot;&quot;
+import sys
+from bt import load, sma_signal, backtest, stats, switches
+
+M, mk, rf, ind = load(sys.argv[1])
+S, B = M.index(&quot;195701&quot;), len(M)
+SIG = {L: sma_signal(mk, L) for L in range(2, 25)}
+
+def walk_forward(window=360, cost=0.0):
+    &quot;&quot;&quot;Each January, pick the lookback with the best Sharpe ratio over the previous `window` months (costs
+    included), then use its signals for the positions held that year. Returns (monthly returns from 1957,
+    the lookback chosen each year). One combined position series, so every switch is costed once.&quot;&quot;&quot;
+    w, chosen = [None] * len(mk), []
+    for y0 in range(S, B, 12):
+        L = max(SIG, key=lambda L: stats(backtest(SIG[L], mk, rf, 1, cost, y0 - window, y0), rf[y0 - window:y0])[&quot;sharpe&quot;])
+        chosen.append(L)
+        for t in range(y0 - 1, min(y0 + 11, B - 1)): w[t] = SIG[L][t]   # decided at the end of month t, held in t + 1
+    return backtest(w, mk, rf, 1, cost, S, B), chosen
+
+if __name__ == &quot;__main__&quot;:
+    print(f&quot;January 1957 to October 2026, {B - S} months; position decided at month-end, held the next month&quot;)
+    print(f&quot;{&#x27;&#x27;:32s}{&#x27;a year&#x27;:&gt;8s}{&#x27;vol&#x27;:&gt;8s}{&#x27;Sharpe&#x27;:&gt;7s}{&#x27;worst&#x27;:&gt;8s}&quot;)
+    def line(name, p):
+        s = stats(p, rf[S:B]); print(f&quot;{name:32s}{s[&#x27;cagr&#x27;]:&gt;8.2%}{s[&#x27;vol&#x27;]:&gt;8.2%}{s[&#x27;sharpe&#x27;]:&gt;7.2f}{s[&#x27;mdd&#x27;]:&gt;8.1%}&quot;)
+    line(&quot;hold the market&quot;, mk[S:B])
+    best = max(SIG, key=lambda L: stats(backtest(SIG[L], mk, rf, 1, 0, S, B), rf[S:B])[&quot;sharpe&quot;])
+    for cost in (0.0, 0.001, 0.005):
+        print(f&quot;  cost {cost:.1%} per switch&quot;)
+        line(&quot;  MA10, fixed in advance&quot;, backtest(SIG[10], mk, rf, 1, cost, S, B))
+        line(f&quot;  MA{best}, best with hindsight&quot;, backtest(SIG[best], mk, rf, 1, cost, S, B))
+        p, ch = walk_forward(cost=cost); line(&quot;  walk-forward&quot;, p)
+    p, ch = walk_forward()
+    print(f&quot;\nLookbacks chosen by walk-forward, one a year: {&#x27; &#x27;.join(map(str, ch))}&quot;)
+    print(f&quot;distinct choices {len(set(ch))}; switches a year, MA10 {switches(SIG[10], 1, S, B):.1f}&quot;)
+    print(&quot;\nBy decade, a year (hold / MA10 / walk-forward, no costs)&quot;)
+    wf, _ = walk_forward()
+    edges = [S] + [M.index(f&quot;{y}01&quot;) for y in range(1970, 2030, 10)] + [B]
+    for a, b in zip(edges, edges[1:]):
+        seg = lambda p: stats(p, rf[a:b])[&quot;cagr&quot;]
+        print(f&quot;   {M[a][:4]}-{M[b - 1][:4]}: {seg(mk[a:b]):&gt;7.2%} {seg(backtest(SIG[10], mk, rf, 1, 0, a, b)):&gt;7.2%} {seg(wf[a - S:b - S]):&gt;7.2%}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python walkforward.py pm.json">January 1957 to October 2026, 838 months; position decided at month-end, held the next month
+                                  a year     vol Sharpe   worst
+hold the market                   10.78%  15.17%   0.48  -50.3%
+  cost 0.0% per switch
+  MA10, fixed in advance          10.00%  11.24%   0.53  -24.3%
+  MA15, best with hindsight       10.83%  11.79%   0.58  -24.3%
+  walk-forward                     9.20%  10.58%   0.49  -24.3%
+  cost 0.1% per switch
+  MA10, fixed in advance           9.83%  11.24%   0.52  -24.5%
+  MA15, best with hindsight       10.72%  11.79%   0.57  -24.5%
+  walk-forward                     8.81%  10.83%   0.45  -27.5%
+  cost 0.5% per switch
+  MA10, fixed in advance           9.18%  11.27%   0.47  -25.1%
+  MA15, best with hindsight       10.29%  11.80%   0.54  -25.3%
+  walk-forward                     8.83%  11.71%   0.43  -29.5%
+
+Lookbacks chosen by walk-forward, one a year: 20 20 19 19 19 6 6 6 6 6 6 6 6 7 6 6 6 13 13 2 15 15 15 15 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 13 3 3 3 3 17 3 11 11 11 11 11 11 11 11 11
+distinct choices 10; switches a year, MA10 1.5
+
+By decade, a year (hold / MA10 / walk-forward, no costs)
+   1957-1969:   9.50%   7.95%   8.86%
+   1970-1979:   6.06%   8.76%   5.45%
+   1980-1989:  16.87%  14.45%  16.62%
+   1990-1999:  17.99%  13.35%  13.39%
+   2000-2009:  -0.38%   7.55%   4.39%
+   2010-2019:  13.61%   8.17%   5.58%
+   2020-2026:  14.64%  10.88%  11.57%</pre>
+
+  <p>Hindsight is worth 1.63 points a year. The best lookback chosen after the fact, 15 months, earns 10.83% with a Sharpe ratio of 0.58. The walk-forward procedure, which could actually have been followed, earns 9.20% (0.49). It also does worse than the 10-month rule fixed in advance (10.00%, 0.53). The procedure chose a 2-month lookback every year from 1981 to 2010, a fast rule that switches often, because that had been best in the previous 30 years. An honest procedure can lose to a single good guess. With 0.5% a switch, the fixed rule's 10.00% falls to 9.18%, against \(1.5 \times 0.5\% = 0.75\) points predicted by the drag formula. The difference is compounding. The decades show what any trend rule does. In 2000–2009, when the market returned −0.38% a year, the fixed rule earned 7.55%. In 2010–2019, when the market earned 13.61%, it earned 8.17%. The rule mainly gives protection in long falls in exchange for lagging in long rises.</p>
+  <p>Even "fixed in advance" is not quite innocent. Ten months is a popular lookback because published studies found it worked, on data that overlap these. A choice informed by other people's searches carries some of their trials with it. That is a reason to state where a parameter came from in the report, not to abandon it.</p>
+
+  <div class="worked"><div class="w-head">Break-even cost for the daily 200-day rule (real data)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Advantage before costs.</b> 1927–2026, after the first 200 days, lag one day: 11.51% a year against 10.18% for holding, \(\Delta = 1.33\) points.</li>
+      <li><b>Switches.</b> 5.6 a year.</li>
+      <li><b>Break-even.</b> \(c^{*} = 1.33\% / 5.6 \approx 0.24\%\) a switch.</li>
+      <li><b>Check against the output.</b> At 0.1% a switch the predicted drag is \(5.6 \times 0.1\% = 0.56\) points; the backtest gives \(11.51 - 10.88 = 0.63\), the extra from compounding.</li>
+      <li><b>By era.</b> Since 2000 the rule earned 6.77% before costs against 8.45% for holding, so \(\Delta\) is negative and no cost is low enough.</li>
+    </ol>
+    <div class="answer">Over the century the rule had a margin of about 0.24% a switch, enough for a cheap index instrument. Since 2000 it had none. A backtest report should give both numbers, because a reader deciding whether to use a rule today cares more about the second.</div>
+  </div></div>
+
+  <p>A backtest report should let a sceptical reader judge the result without rerunning it. It should contain the protocol, with the date it was written; the data, with versions and a manifest as in RE1; every rule tried, or at least their number and how the winner was chosen; results in and out of sample, with t-statistics and corrections for multiple testing; results by sub-period; costs, switches and the break-even cost; the worst drawdown and how long it lasted; and the tests the engine passes. It should also say what was learned from failures, because those are the evidence that the search was honest.</p>
+
+  <div class="exercise"><span class="ex-title">Exercise RE2.5</span>
+    <ol>
+      <li>The fixed 10-month rule on the market from 1957 earns 10.00% a year before costs and switches 1.5 times a year; holding earns 10.78%. What is its break-even cost against holding, and what does the answer mean?</li>
+      <li>The walk-forward chose a 2-month lookback for 30 years in a row. Give two reasons a procedure might settle on such a fast rule, and one way to make the choice more stable.</li>
+      <li>A report says: "Best lookback 15 months, Sharpe ratio 0.58, 1957–2026, after costs." List what is missing for a reader to judge it.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The advantage in growth is negative, \(10.00 - 10.78 = -0.78\) points, so there is no break-even cost: it loses on growth before any cost. Its case rests on risk: a Sharpe ratio of 0.53 against 0.48 and a worst fall of −24.3% against −50.3%. The right comparison is then a holding scaled to the same volatility, or the value an investor puts on avoiding deep falls, stated explicitly.</p>
+      <p><b>2.</b> A fast rule may have been best by luck over a particular 30 years, and the selection, like any search, rewards the luckiest variant. It may also reflect a real but temporary feature of the window, such as short-term persistence in index returns, which was stronger in earlier decades. To stabilise the choice: average the signals of several lookbacks instead of picking one, penalise switching in the selection, or require a new lookback to beat the current one by a margin before changing.</p>
+      <p><b>3.</b> How many lookbacks were tried and how 15 was chosen (with hindsight, here); a walk-forward or out-of-sample result; the cost assumed and switches a year; a comparison with holding, including growth and drawdown; results by sub-period; t-statistics and a correction for the search; and the data version.</p>
+    </div></details>
+  </div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant. The lessons are five real errors in first drafts, each found by a check or by rereading the code, and one deliberately planted error to show what the tests catch.</p>
+  <p><b>Five real errors in first drafts.</b> First, the loader assumed the industry returns were stored as lists, like the factors. They are stored by month, keyed by labels such as "192607", so the first version tried to divide month labels by 100 and stopped at once, the most helpful kind of error. Second, the daily file's market column already includes the T-bill return, and the first draft added it again. Buy-and-hold then compounded at 13.11% a year against 10.34% for the monthly file. A check comparing the two files caught it, and it is now a test. Third, the next draft annualised daily results with 252 trading days. Before 1952 the market also traded on Saturdays, so buy-and-hold was reported at 9.75% a year while the check line two rows below said 10.25%. The two lines of the same output disagreed, and that disagreement was the clue. Fourth, the first deflated Sharpe ratio was applied to the rules' own Sharpe ratios. It chose telecom momentum and gave a probability of 1.00 that the result was not luck. But a timing rule's Sharpe ratio includes the premium of the asset it holds most of the time, so the test mostly asked whether telecom stocks beat T-bills. Applied to the alpha series, it asks whether the timing added anything, and the answer changes (RE2.4). Fifth, the first walk-forward joined twelve-month backtests, each of which started its own cost count, so switches at year boundaries were costed wrongly. The effect was small, 8.85% against 8.83% a year at 0.5% a switch, and it was found by rereading the code, not by any check. Small errors are the ones tests rarely catch.</p>
+  <p>The tests check the data, the engine's timing and properties of the statistics. The key timing test changes the market's returns from a random month onwards and checks that the position held in that month does not change. A position decided before the month began cannot depend on the month's own return.</p>
+  <pre data-lang="python" data-title="test_re2.py: the data, the engine&#x27;s timing, and properties of the statistics">&quot;&quot;&quot;Tests for the RE2 backtests: the data, the engine&#x27;s timing, and properties of the statistics.
+Run: python test_re2.py pm.json pm34.json [engine]   (engine defaults to bt; pass bt_v1 for the broken one)&quot;&quot;&quot;
+import sys, json, random, importlib
+from bt import load, sma_signal, mom_signal, stats
+from snooping import holm
+import survivorship
+E = importlib.import_module(sys.argv[3] if len(sys.argv) &gt; 3 else &quot;bt&quot;)
+M, mk, rf, ind = load(sys.argv[1])
+results = []
+def check(name, failures):
+    results.append((name, failures))
+    print(f&quot;{&#x27;PASS&#x27; if not failures else &#x27;FAIL&#x27;}  {name}&quot; + (&quot;&quot; if not failures else f&quot;  ({len(failures)} failures)&quot;))
+    for f in failures[:3]: print(&quot;      e.g.&quot;, f)
+
+# ---- data ----
+check(&quot;1,204 months, July 1926 to October 2026, no gaps&quot;,
+      [] if len(M) == 1204 and M[0] == &quot;192607&quot; and M[-1] == &quot;202610&quot; and
+      all((int(b[:4]) * 12 + int(b[4:])) - (int(a[:4]) * 12 + int(a[4:])) == 1 for a, b in zip(M, M[1:])) else [&quot;calendar&quot;])
+d = json.load(open(sys.argv[2], encoding=&quot;utf-8&quot;)); g = 1.0
+for x in d[&quot;mkt&quot;]: g *= 1 + x / 100
+check(&quot;daily and monthly market files agree within 0.15 points a year&quot;,
+      [] if abs(g ** (12 / len(M)) - 1 - stats(mk, rf)[&quot;cagr&quot;]) &lt; 0.0015 else [g ** (12 / len(M)) - 1])
+
+# ---- timing: infer the position held each month from the returns alone ----
+def held(p, r, f): return [None if abs(a - c) &lt; 1e-12 else round((x - c) / (a - c), 9) for x, a, c in zip(p, r, f)]
+rnd = random.Random(2); bad, n = [], 0
+for rule in (&quot;ma&quot;, &quot;mom&quot;):
+    for L in (3, 10, 12):
+        sig = (lambda r: sma_signal(r, L)) if rule == &quot;ma&quot; else (lambda r: mom_signal(r, rf, L))
+        base = held(E.backtest(sig(mk), mk, rf), mk, rf)
+        for _ in range(40):
+            t = rnd.randrange(30, len(mk))
+            r2 = mk[:t] + [x * rnd.uniform(-3, 3) for x in mk[t:]]        # change this month and everything after
+            new = held(E.backtest(sig(r2), r2, rf), r2, rf); n += 1
+            if base[t] is not None and new[t] is not None and base[t] != new[t]: bad.append((rule, L, M[t]))
+check(f&quot;the position held in a month does not depend on that month&#x27;s return ({n} perturbations)&quot;, bad)
+p1 = E.backtest([1] * len(mk), mk, rf); p0 = E.backtest([0] * len(mk), mk, rf)
+check(&quot;always invested = the asset; never invested = T-bills&quot;,
+      [] if all(abs(a - b) &lt; 1e-15 for a, b in zip(p1[1:], mk[1:])) and all(abs(a - b) &lt; 1e-15 for a, b in zip(p0, rf)) else [&quot;mismatch&quot;])
+w = [1 if (t // 6) % 2 else 0 for t in range(len(mk))]
+gap = sum(a - b for a, b in zip(E.backtest(w, mk, rf), E.backtest(w, mk, rf, cost=0.01)))
+flips = sum(1 for u, v in zip([0] + w[:-2], w[:-1]) if u != v)
+check(&quot;a cost of 1% is charged once per switch&quot;, [] if abs(gap - 0.01 * flips) &lt; 1e-9 else [(gap, flips)])
+s = E.backtest(sma_signal(mk, 10), mk, rf); st = stats(s, rf)
+check(&quot;t-statistic = Sharpe ratio x square root of years&quot;, [] if abs(st[&quot;t&quot;] - st[&quot;sharpe&quot;] * (len(s) / 12) ** 0.5) &lt; 1e-9 else [st])
+
+# ---- statistics ----
+check(&quot;Holm passes at least as many as Bonferroni; nothing passes when every t is 0&quot;,
+      [] if all(holm(ts)[0] &gt;= holm(ts)[1] for ts in ([5, 3, 2.5, 2.4, 1], [4] * 20, [0] * 50)) and holm([0] * 50) == (0, 0) else [&quot;holm&quot;])
+o = survivorship.simulate(funds=300, years=10, close=0.0)
+check(&quot;with no closures, survivors are all funds&quot;, [] if o[&quot;survivors&quot;] == o[&quot;all&quot;] and o[&quot;dead&quot;] == 0 else [o])
+o = survivorship.simulate(funds=300, years=10, close=0.1)
+check(&quot;closing the worst funds raises the survivors&#x27; alpha&quot;, [] if o[&quot;survivors&quot;] &gt; o[&quot;all&quot;] + 0.003 else [o])
+print(f&quot;\n{sum(1 for x, f in results if not f)} of {len(results)} tests passed&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python test_re2.py pm.json pm34.json">PASS  1,204 months, July 1926 to October 2026, no gaps
+PASS  daily and monthly market files agree within 0.15 points a year
+PASS  the position held in a month does not depend on that month&#x27;s return (240 perturbations)
+PASS  always invested = the asset; never invested = T-bills
+PASS  a cost of 1% is charged once per switch
+PASS  t-statistic = Sharpe ratio x square root of years
+PASS  Holm passes at least as many as Bonferroni; nothing passes when every t is 0
+PASS  with no closures, survivors are all funds
+PASS  closing the worst funds raises the survivors&#x27; alpha
+
+9 of 9 tests passed</pre>
+  <p><b>The planted error: an index "fixed" for zero-based lists.</b> To show what the timing test detects, we wrote a deliberately broken engine, <code>bt_v1.py</code>. It was not a mistake in a real first draft, but it is a common one, because the comment makes it sound like a correction. The only change is one line:</p>
+  <pre data-lang="python" data-title="bt_v1.py: the deliberately broken engine, kept to show what the tests catch">&quot;&quot;&quot;A deliberately broken backtest engine, kept to show what the tests catch. Identical to bt.py except for one
+&#x27;fix&#x27; that looks reasonable: an index shifted &#x27;because lists are zero-based&#x27;. The result is that the position
+held in month t is the one decided at the end of month t, using month t&#x27;s own return.&quot;&quot;&quot;
+from bt import load, sma_signal, mom_signal, stats, switches
+
+def backtest(w, r, rf, lag=1, cost=0.0, a=0, b=None):
+    b = len(r) if b is None else b
+    out, prev = [], 0
+    for t in range(a, b):
+        s = t - lag + 1                      # zero-based lists, so add one back   &lt;- the planted error
+        x = w[s] if 0 &lt;= s &lt; len(w) and w[s] is not None else 0
+        out.append(x * r[t] + (1 - x) * rf[t] - cost * abs(x - prev)); prev = x
+    return out</pre>
+  <p>Eight of nine tests still pass, including the identities and the cost test. The timing test fails in 50 of 240 perturbations. It fails only when the change to the future happens to flip the signal, which is why a single example could miss it and a randomised test does not.</p>
+  <pre data-lang="text" data-title="Output: python test_re2.py pm.json pm34.json bt_v1">PASS  1,204 months, July 1926 to October 2026, no gaps
+PASS  daily and monthly market files agree within 0.15 points a year
+FAIL  the position held in a month does not depend on that month&#x27;s return (240 perturbations)  (50 failures)
+      e.g. (&#x27;ma&#x27;, 3, &#x27;200411&#x27;)
+      e.g. (&#x27;ma&#x27;, 3, &#x27;193309&#x27;)
+      e.g. (&#x27;ma&#x27;, 3, &#x27;201201&#x27;)
+PASS  always invested = the asset; never invested = T-bills
+PASS  a cost of 1% is charged once per switch
+PASS  t-statistic = Sharpe ratio x square root of years
+PASS  Holm passes at least as many as Bonferroni; nothing passes when every t is 0
+PASS  with no closures, survivors are all funds
+PASS  closing the worst funds raises the survivors&#x27; alpha
+
+8 of 9 tests passed</pre>
+  <p>On real data the broken engine produces exactly the look-ahead results of RE2.2. Its "honest" lag of 1 is in fact a lag of 0. The 10-month average shows 21.07% a year and a Sharpe ratio of 1.34 instead of 9.76% and 0.55, and the 3-month average 31.33% and 2.10 instead of 8.41% and 0.45. Nothing in the output looks like an error. It looks like a discovery.</p>
+  <pre data-lang="text" data-title="Output: python v1_real2.py pm.json (correct and broken engines on real data)">                           correct: a year  Sharpe  broken: a year  Sharpe
+10-month moving average              9.76%    0.55          21.07%    1.34
+12-month momentum                    9.89%    0.56          15.36%    0.97
+3-month moving average               8.41%    0.45          31.33%    2.10
+hold the market                     10.29%    0.45</pre>
+  <p>Common errors to look for in backtest code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Signal and return in the same period</td><td>Look-ahead; results double</td></tr>
+      <tr><td>Index shifted "for zero-based lists"</td><td>Silent look-ahead</td></tr>
+      <tr><td>252 days a year before 1952</td><td>Wrong growth and Sharpe</td></tr>
+      <tr><td>T-bills added to a total return</td><td>Returns counted twice</td></tr>
+      <tr><td>Today's universe for the past</td><td>Survivorship</td></tr>
+      <tr><td>Best of many, reported alone</td><td>Snooping</td></tr>
+      <tr><td>Parameters from the whole sample</td><td>Hindsight</td></tr>
+      <tr><td>No costs, or costs per segment</td><td>Overstated returns</td></tr>
+      <tr><td>Raw Sharpe of a timing rule</td><td>Credits the asset's premium</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, a backtest engine:</p>
+  <pre data-lang="text" data-title="A prompt for testing a backtest engine">I have a small backtest engine for monthly timing rules (code below). Do not change the engine. Write tests for it,
+run them, and report the numbers each test produced.
+
+1. Timing: for several rules and lookbacks, change the asset&#x27;s returns from a random month onwards and check
+   that the position held in that month does not change. Use at least 200 random changes and report how many
+   actually flipped a signal, so we know the test had power.
+2. A direct timing test: a fixed position series (1, 0, 1, 0, ...) with made-up returns, checking month by month
+   which return the engine earns.
+3. Identities: always invested equals the asset; never invested equals T-bills; the t-statistic equals the
+   Sharpe ratio times the square root of the number of years.
+4. Costs: a known number of switches at 1% must reduce the sum of returns by exactly 1% per switch.
+5. Data: no missing months; the daily and monthly market files compound to within 0.15 points a year.
+
+For each test, also give a one-line broken version of the engine that it should catch, and confirm it fails.
+If a test fails on the real engine, show the failing case and stop; do not edit the engine or the test to make
+it pass. Say which assumptions the tests cannot check, such as whether the data are free of survivors.</pre>
+
+  <div class="quiz" data-title="Quiz · Walk-forward, costs and testing">
+    <div class="q" data-answer="1">
+      <div class="q-text">From 1957, the best lookback with hindsight earned 10.83% a year and the walk-forward procedure 9.20%. The difference measures…</div>
+      <div class="q-opts"><button class="q-opt">Trading costs</button><button class="q-opt">The value of hindsight, which no investor had</button><button class="q-opt">Look-ahead in the data</button><button class="q-opt">Survivorship</button></div>
+      <div class="q-explain">1.63 points a year that only a search over the whole period could find.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A rule beats its alternative by 1.2 points a year before costs and switches 6 times a year. Its break-even cost per switch is…</div>
+      <div class="q-opts"><button class="q-opt">1.2%</button><button class="q-opt">0.6%</button><button class="q-opt">0.2%</button><button class="q-opt">7.2%</button></div>
+      <div class="q-explain">\(1.2\% / 6 = 0.2\%\).</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The test that caught the planted engine works by…</div>
+      <div class="q-opts"><button class="q-opt">Changing returns from a month onwards and checking the position held in that month does not move</button><button class="q-opt">Comparing with buy-and-hold</button><button class="q-opt">Checking costs</button><button class="q-opt">Counting months</button></div>
+      <div class="q-explain">A position decided before a month cannot depend on that month's return.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The walk-forward costing error was found by…</div>
+      <div class="q-opts"><button class="q-opt">The timing test</button><button class="q-opt">Comparing daily and monthly files</button><button class="q-opt">A crash</button><button class="q-opt">Rereading the code: its effect was too small for any check</button></div>
+      <div class="q-explain">8.85% against 8.83% a year; small errors need review as well as tests.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">RE2.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A rule has a Sharpe ratio of 0.4. What is its t-statistic over 25 years and over 100 years? Over how many years would it need to run for a t of 3?</li>
+      <li><span class="lvl e">warm-up</span>Four rules have p-values 0.001, 0.01, 0.02 and 0.04. How many pass at 5% with no correction, with Bonferroni, and with Holm?</li>
+      <li><span class="lvl m">core</span>Illustrative: a fund database lists 300 live funds with ten years of history each and an average alpha of +0.8% a year. A survivor-bias-free version adds 200 dead funds that lived four years each on average, with an average alpha of −1.4% a year. What is the average alpha per fund-year across all funds, and what does each figure answer?</li>
+      <li><span class="lvl m">core</span>A rule beats holding by 1.2 points a year before costs and switches 4 times a year. Find the break-even cost per switch, and the net advantage at 0.1% and at 0.5% a switch. What happens if a faster version switches 12 times a year for the same 1.2 points?</li>
+      <li><span class="lvl h">challenge</span>A researcher tries 20 lookbacks on 5 assets with 3 filters, 300 variants in all, and reports the best: t = 2.9, "significant at the 0.4% level". Assess the claim with the expected maximum, with Bonferroni, and with what you know about real rules from this chapter.</li>
+      <li><span class="lvl h">challenge</span>Explain why the planted engine at lag 1 gives exactly the correct engine's results at lag 0, why the timing test failed in only 50 of 240 perturbations, and design a second test that would catch the bug every time.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(t = 0.4\sqrt{25} = 2.0\) and \(0.4\sqrt{100} = 4.0\). For \(t = 3\): \(\sqrt{n} = 7.5\), \(n = 56\) years. A modest Sharpe ratio needs a long history to be distinguished from zero, which is why short backtests with high t-statistics deserve suspicion.</p>
+      <p><b>2.</b> No correction: all four. Bonferroni (p ≤ 0.0125): two. Holm: 0.001 ≤ 0.0125, 0.01 ≤ 0.0167, 0.02 ≤ 0.025, 0.04 ≤ 0.05, so all four pass. Holm can be much less strict than Bonferroni when several results are strong together.</p>
+      <p><b>3.</b> \((300 \times 10 \times 0.8 + 200 \times 4 \times (-1.4)) / (3{,}000 + 800) = (2{,}400 - 1{,}120)/3{,}800 = +0.34\%\). The live funds' +0.8% answers "how did the funds that exist today do?". The +0.34% answers "how did a dollar placed in a randomly chosen fund-year do?", which is what an investor choosing funds faced. A per-fund average, \((300 \times 0.8 - 200 \times 1.4)/500 = -0.08\%\), answers a third question, about a randomly chosen fund.</p>
+      <p><b>4.</b> \(c^{*} = 1.2\%/4 = 0.3\%\). Net advantage about \(1.2 - 0.4 = 0.8\) points at 0.1%, and \(1.2 - 2.0 = -0.8\) at 0.5%. At 12 switches, \(c^{*} = 0.1\%\): any realistic cost above that turns the advantage negative. Faster rules need much larger advantages to survive costs.</p>
+      <p><b>5.</b> The expected best t from 300 independent rules with no skill is about 2.90, exactly the reported value: the result is what luck alone delivers. Bonferroni requires p ≤ 0.05/300 = 0.00017, roughly t > 3.8, so the rule fails. The 0.4% level is the p-value of one test, \(2(1-\Phi(2.9)) = 0.0037\), and ignores the other 299. This chapter adds two cautions. The variants are correlated, which makes the effective number smaller, but return t-statistics also tend to be more spread out than the normal, as the random rules showed (1.11), which raises the bar. And the best of 506 real rules here, with t 4.12, failed out of sample.</p>
+      <p><b>6.</b> The broken engine uses \(w[t - \ell + 1]\); with \(\ell = 1\) that is \(w[t]\), the correct engine's index at \(\ell = 0\), so the two compute the same numbers. A perturbation from month \(t\) onwards changes the position held in month \(t\) only if it flips the signal computed at the end of month \(t\). Slow signals such as a 10- or 12-month rule rarely flip from one month's change, so only 50 of 240 random changes exposed the bug. A second test that always catches it: a rule whose signal is "this month beat T-bills" must, with an honest lag, sometimes hold the market in a month it lost to T-bills. If it never does over a century, the engine is using the month's own return. Or a direct test: give the engine a fixed position series such as 1, 0, 1, 0, … with made-up returns, and check that month \(t\)'s return equals the asset's exactly when the position decided at the end of month \(t-1\) was 1. Neither depends on a perturbation happening to flip a signal.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">D. H. Bailey and M. López de Prado, "The Deflated Sharpe Ratio: Correcting for Selection Bias, Backtest Overfitting and Non-Normality"</span><span class="rl-meta">Journal of Portfolio Management, 2014</span><span class="rl-why">The expected maximum and the deflated Sharpe ratio used in RE2.4.</span></li>
+    <li><span class="rl-title">D. H. Bailey, J. M. Borwein, M. López de Prado and Q. J. Zhu, "Pseudo-Mathematics and Financial Charlatanism"</span><span class="rl-meta">Notices of the American Mathematical Society, 2014</span><span class="rl-why">How easily backtests overfit, written for a general mathematical reader.</span></li>
+    <li><span class="rl-title">C. R. Harvey, Y. Liu and H. Zhu, "… and the Cross-Section of Expected Returns"</span><span class="rl-meta">Review of Financial Studies, 2016</span><span class="rl-why">Multiple testing applied to hundreds of published factors, and why t = 2 is too low a bar.</span></li>
+    <li><span class="rl-title">H. White, "A Reality Check for Data Snooping"</span><span class="rl-meta">Econometrica, 2000</span><span class="rl-why">A bootstrap test of whether the best of many rules beats a benchmark.</span></li>
+    <li><span class="rl-title">S. Holm, "A Simple Sequentially Rejective Multiple Test Procedure"</span><span class="rl-meta">Scandinavian Journal of Statistics, 1979</span><span class="rl-why">The step-down correction, in four pages.</span></li>
+    <li><span class="rl-title">S. J. Brown, W. Goetzmann, R. G. Ibbotson and S. A. Ross, "Survivorship Bias in Performance Studies"</span><span class="rl-meta">Review of Financial Studies, 1992</span><span class="rl-why">How survivorship alone can create apparent persistence in fund returns.</span></li>
+    <li><span class="rl-title">M. López de Prado, Advances in Financial Machine Learning</span><span class="rl-meta">Wiley, 2018</span><span class="rl-why">Backtesting, cross-validation and the dangers of repeated testing, from a practitioner.</span></li>
+    <li><span class="rl-title">Kenneth R. French, Data Library</span><span class="rl-meta">Tuck School of Business, current page</span><span class="rl-why">The source of every return series in this chapter, with definitions.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>The protocol, look-ahead, survivorship, data snooping, walk-forward testing and costs.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Backtest">A rule applied to history using only what was known at each date, after costs. Its output is a return series.</div>
+    <div class="flash" data-front="Protocol">Written before the test: hypothesis, data, rule, number of variants, costs, statistics, hold-out.</div>
+    <div class="flash" data-front="The four big errors">Look-ahead, survivorship, data snooping, unrealistic execution. All bias results upwards.</div>
+    <div class="flash" data-front="Lag">Months between deciding and holding. Lag 1 is honest for month-end data; lag 0 is look-ahead.</div>
+    <div class="flash" data-front="Look-ahead, measured">10-month average: 9.76% honest, 21.07% a month early. "This month beat T-bills": 9.29% against 34.31%.</div>
+    <div class="flash" data-front="t and Sharpe">\(t = \text{SR}\sqrt{\text{years}}\). The market's t over a century is 4.5; a timing rule with t 13 is a bug until proved otherwise.</div>
+    <div class="flash" data-front="Daily data before 1952">Saturday trading: about 281 days in 1950. Annualise by calendar time, not 252.</div>
+    <div class="flash" data-front="Survivorship">Only today's survivors in the data. Simulated, no skill, 10% closed a year: survivors +1.29% a year.</div>
+    <div class="flash" data-front="Backfill">Funds join after good starts and their history is added. Fix: drop returns from before joining.</div>
+    <div class="flash" data-front="Holm">Sort p-values; compare the k-th smallest with \(0.05/(m-k+1)\); stop at the first failure. Never stricter than Bonferroni.</div>
+    <div class="flash" data-front="Best of N by luck">Expected largest t: 1.57 for 10, 2.53 for 100, 3.06 for 506, 3.86 for 10,000.</div>
+    <div class="flash" data-front="506 real rules">Best in sample t 4.12, alpha +4.89%; out of sample −0.51%. Ten best: +5.38% to +0.98%.</div>
+    <div class="flash" data-front="Deflated Sharpe ratio">Probability the true ratio beats the best expected from N trials. Use alpha series for timing rules. 0.97 here, and still failed.</div>
+    <div class="flash" data-front="Walk-forward">Choose parameters each year from the past only. From 1957: 9.20% against 10.83% with hindsight.</div>
+    <div class="flash" data-front="Break-even cost">Advantage a year divided by switches a year. Daily 200-day rule: 0.24% a switch over the century, none since 2000.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: an honest backtest</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 2 of 5</span>
+    <p><b>What to build.</b> The second folder of your research-engineering toolkit:</p>
+    <ol>
+      <li><b>A protocol</b> for one hypothesis of your own, committed with a date before any result is computed, giving the data, rule, parameters, number of variants, costs, statistics and hold-out period.</li>
+      <li><b>A backtest engine</b> with the lag and the cost as explicit parameters, statistics computed separately from returns alone, and T-bills held while a signal is not yet defined.</li>
+      <li><b>A look-ahead report</b> running your rules at lags 0, 1 and 2, with the size of the difference, and the lag you consider honest for your data with the reason.</li>
+      <li><b>A data-snooping report</b> that counts every variant you tried, runs the same number of random rules, applies Holm's correction, compares your best t with the expected maximum, gives the deflated Sharpe ratio of the alpha series, and reports the out-of-sample result of the best rule and of the whole family.</li>
+      <li><b>A walk-forward test with costs</b>: parameters chosen only from the past, at least two cost levels, switches a year and the break-even cost, and results by decade.</li>
+      <li><b>A survivorship note</b>: the simulation from this chapter, plus a paragraph on where your own data could contain only survivors and what you did about it.</li>
+      <li><b>Tests</b>: the timing perturbation test, the always-invested and never-invested identities, the cost test and the t-statistic identity, with at least one failing on a deliberately broken engine kept in the repository.</li>
+    </ol>
+    <p><b>Quality bar.</b> The protocol's date precedes the results in the repository history. Every reported number can be reproduced with one command from the data and manifest. The report gives at least one result that did not work, and says so plainly.</p>
+    <p><b>How to publish.</b> Add a folder <code>02-backtests/</code> to your <code>research-engineering-toolkit/</code> repository. Use public data you are allowed to share or describe, such as Kenneth French's library, and do not commit data you may not redistribute. Write a two-page report in the structure of RE2.5. Lead with the out-of-sample result and the number of trials, not the best in-sample number.</p>
+    <p><b>How to use it in an interview.</b> Expect questions such as: how do you know your backtest has no look-ahead? How many variants did you try, and how did you correct for that? What is your result after costs, and since 2000? What would convince you the effect is real? Bring one story where a check changed your conclusion, such as a rule whose best version failed out of sample, and explain what you did next.</p>
+    <p><b>Time.</b> About 10 to 14 hours, most of it on the snooping report and on writing up what failed.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Keep practising</span>
+    <ol>
+      <li>In the Look-Ahead Lab, find the asset and lookback for which the gap between "same month" and "next month" is largest over 1927–2026. What does the rule's switching rate have to do with it?</li>
+      <li>In Strategy Search, find a split year and setting where the best real rule holds up out of sample. Then count how many settings you tried to find it, and judge the result as if you were the reader.</li>
+      <li>In the Survivorship Simulator, find settings where a database of survivors shows a positive alpha although every fund's true alpha is −2% a year. How many funds survive?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-re-02.js"></script>
+</body>
+</html>

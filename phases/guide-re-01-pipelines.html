@@ -1,0 +1,1355 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Research Engineering 1 · Data Pipelines for Research — The One Guide</title>
+<meta name="description" content="Building research data you can trust, on real SEC company-facts files for eight companies and real rate files: provenance and manifests, the anatomy of XBRL company facts (duplicates, fiscal-year tags, 52/53-week calendars, changing concept names), point-in-time data with restatements and filing lags, validation checks that report rather than repair, polite and repeatable fetching against a simulated rate-limited server, and testing pipeline code written with AI.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="62" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Research Engineering with AI · Chapter 1 · The One Guide Library</span>
+      <h1>Data Pipelines for <span class="accent">Research</span></h1>
+      <p class="lede">Every result in the finance guides rests on data that someone downloaded, parsed and trusted. This guide is about doing that part properly, because it is where most research errors are born and where they are hardest to see. This chapter takes real filings data for eight companies and asks plain questions that turn out to have awkward answers. Which of the many records of one number is the right one? What did investors actually know on a given date? How do you prove that two runs used the same inputs? And how do you download thousands of files without being blocked?</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>ER1 and Python basics</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="48" y="92" width="30" height="36" rx="5" fill="rgba(var(--phase-rgb),.5)"/><rect x="95" y="92" width="30" height="36" rx="5" fill="rgba(var(--phase-rgb),.7)"/><rect x="142" y="92" width="30" height="36" rx="5" fill="rgba(var(--phase-rgb),.9)"/><path d="M78 110 H95 M125 110 H142" stroke="rgba(var(--phase-rgb),.95)" stroke-width="4" stroke-linecap="round"/><path d="M148 110 l6 7 l12 -14" fill="none" stroke="#0b0d16" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="num">RE1</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Keep raw downloads untouched, parse untrusted files safely, count everything you drop, and record each input in a manifest of SHA-256 hashes</li>
+      <li>Read SEC company-facts files correctly: pick one value per period from many records, interpret the fiscal-year and period tags, handle 52/53-week calendars and changing concept names, and derive fourth quarters</li>
+      <li>Build point-in-time data: separate what was first reported from what is in today's file, measure filing lags, and answer "what was known on this date?"</li>
+      <li>Write validation checks that report rather than repair: accounting identities, quarters that must add up, signs, jumps, and the quirks of rate files</li>
+      <li>Fetch data politely and repeatably, with a declared User-Agent, a rate below the limit, back-off with jitter and a cache, and test pipeline code so that a look-ahead bug is caught</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The filings data are <b>real</b>. They are the SEC's XBRL "company facts" files (one JSON file per company, from data.sec.gov) for Costco, Adobe, JPMorgan Chase, CME Group, AT&amp;T, Charter Communications, Delta Air Lines and Hertz, downloaded in December 2026. The companies were chosen because their files show common data problems, not for any view on them. The rate files are <b>real</b> too: FRED's Moody's Aaa corporate yield minus the 10-year Treasury yield (AAA10Y) and the ICE BofA CCC &amp; Lower US High Yield option-adjusted spread (BAMLH0A3HYC), and the U.S. Treasury's 2026 daily par yield curve. The server in the fetching lab is a <b>simulation</b> that runs inside the page; nothing in this chapter sends requests to the SEC or anyone else. Hand-worked examples marked <b>illustrative</b> use made-up numbers. Nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The first part of a <b>research-engineering toolkit</b>: an extractor that reads untrusted downloads safely and reports what it dropped, a manifest of every input, a point-in-time store with an <code>as_of</code> lookup, a suite of validation checks that writes a report, a polite fetcher with a cache, and tests, including one that catches a deliberately planted look-ahead bug. The finance guides used data; this toolkit is how you show you can be trusted with it. The brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="provenance">
+  <div class="section-head">
+    <span class="section-num">RE1.1</span>
+    <div><h2>Provenance: Know What You Have</h2><p>Raw files kept untouched, untrusted data read safely, and a manifest that proves which inputs a result used.</p></div>
+  </div>
+
+  <p class="lead-p">A research result is only as good as the answer to a dull question: built from what, exactly? "The SEC data" is not an answer. The SEC's files change whenever a company files, so the same request in March and in December returns different bytes. A colleague who re-runs your code later and gets a different number needs to know whether the code changed, the data changed, or both. Research engineering starts with three habits. Keep every raw download exactly as it arrived. Treat downloaded files as untrusted input. Record a fingerprint of every input next to every result.</p>
+
+  <div class="defn"><span class="defn-term">Raw, interim and clean layers</span><p>The <b>raw</b> layer holds downloads exactly as received, never edited. The <b>interim</b> layer holds extracts made by code from the raw files, here a compact JSON of selected records. The <b>clean</b> layer holds data ready for analysis, after the choices and checks of this chapter. Each layer can be rebuilt from the one before by running code, so only the raw layer needs backing up, and any mistake in cleaning can be fixed by re-running.</p></div>
+  <div class="defn"><span class="defn-term">Manifest</span><p>A small file listing each input's name, size, download date and cryptographic hash (here SHA-256). Changing a single byte changes the hash, so two runs with the same manifest used identical inputs, and a changed hash says exactly which input moved.</p></div>
+
+  <div class="eq"><span class="eq-label">A result is a function of three things</span>
+    $$\begin{aligned} \text{result} &amp;= f(\text{code},\ \text{inputs},\ \text{settings}) \\ \text{same inputs} &amp;\iff h(x_i) = h_i \ \text{for all } i \end{aligned}$$
+    <dl class="eq-legend"><dt>\(f\)</dt><dd>the pipeline, pinned to one version of the code (a commit)</dd><dt>\(x_i\)</dt><dd>the bytes of input file \(i\)</dd><dt>\(h\)</dt><dd>SHA-256, which maps any file to a 64-character fingerprint</dd><dt>\(h_i\)</dt><dd>the fingerprint recorded in the manifest</dd></dl>
+    <p class="eq-plain">If the code version, the settings and every input hash match, the result must match; if it does not, something in the pipeline is not deterministic, which is a bug in its own right. If a hash differs, you know which file to look at. The hash says nothing about whether the data are right, only whether they are the same.</p>
+  </div>
+
+  <p>Downloaded files deserve the same caution as any input from outside. A JSON file is data, but a careless pipeline can make it run as code. Python looks for modules in the script's folder and the current folder, so a file called <code>json.py</code> placed next to a download would run on <code>import json</code>. The extractor below is therefore a standalone script kept away from the data. It is run with <code>python -I</code> (isolated mode, which ignores the current folder and environment variables) on paths passed as arguments. It checks the type and shape of every field it uses: dates must look like dates, accession numbers like accession numbers, values must be numbers. It keeps only the selected concepts, and it counts every record it rejects.</p>
+
+  <pre data-lang="python" data-title="re_data.py: reads untrusted company-facts files, checks every field, keeps chosen concepts, counts rejects">&quot;&quot;&quot;Read SEC XBRL &#x27;company facts&#x27; files (one JSON per company, as downloaded from data.sec.gov) and write a compact
+extract plus whole-file statistics. Downloaded files are untrusted: this reader is standalone, checks every field it
+uses, and keeps only numbers, dates and short identifiers.
+Run: python -I re_data.py &lt;out.json&gt; &lt;company file&gt; [&lt;company file&gt; ...]&quot;&quot;&quot;
+import json, re, sys
+
+CONCEPTS = [&quot;Revenues&quot;, &quot;RevenueFromContractWithCustomerExcludingAssessedTax&quot;, &quot;SalesRevenueNet&quot;, &quot;RevenuesNetOfInterestExpense&quot;,
+            &quot;NetIncomeLoss&quot;, &quot;OperatingIncomeLoss&quot;, &quot;Assets&quot;, &quot;Liabilities&quot;, &quot;LiabilitiesAndStockholdersEquity&quot;, &quot;StockholdersEquity&quot;,
+            &quot;StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest&quot;, &quot;CashAndCashEquivalentsAtCarryingValue&quot;,
+            &quot;EarningsPerShareDiluted&quot;, &quot;LongTermDebtNoncurrent&quot;]
+DATE = re.compile(r&quot;^\d{4}-\d{2}-\d{2}$&quot;); ACCN = re.compile(r&quot;^\d{10}-\d{2}-\d{6}$&quot;); FORMS = re.compile(r&quot;^[0-9A-Z/\-]{1,8}( [0-9A-Z/\-]{1,6})?$&quot;)   # 10-K, 10-K/A, 8-K, DEF 14A ...
+
+def clean(rec):
+    &quot;&quot;&quot;One fact record -&gt; a checked tuple, or None if any field is malformed.&quot;&quot;&quot;
+    if not isinstance(rec, dict): return None
+    end, filed, accn, form = rec.get(&quot;end&quot;), rec.get(&quot;filed&quot;), rec.get(&quot;accn&quot;), rec.get(&quot;form&quot;)
+    start, val, fy, fp = rec.get(&quot;start&quot;), rec.get(&quot;val&quot;), rec.get(&quot;fy&quot;), rec.get(&quot;fp&quot;)
+    if not (isinstance(end, str) and DATE.match(end) and isinstance(filed, str) and DATE.match(filed)): return None
+    if not (isinstance(accn, str) and ACCN.match(accn) and isinstance(form, str) and FORMS.match(form)): return None
+    if start is not None and not (isinstance(start, str) and DATE.match(start)): return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)): return None
+    if fy is not None and not (isinstance(fy, int) and 1990 &lt; fy &lt; 2100): return None
+    if fp is not None and fp not in (&quot;FY&quot;, &quot;Q1&quot;, &quot;Q2&quot;, &quot;Q3&quot;, &quot;Q4&quot;, &quot;H1&quot;, &quot;H2&quot;, &quot;M9&quot;): return None
+    return [start, end, val, accn, fy, fp, form, filed]
+
+out = {}
+for path in sys.argv[2:]:
+    d = json.load(open(path, encoding=&quot;utf-8&quot;))
+    name, cik = d.get(&quot;entityName&quot;), d.get(&quot;cik&quot;)
+    assert isinstance(name, str) and len(name) &lt; 120 and isinstance(cik, int), path
+    facts = d[&quot;facts&quot;]; stats = dict(records=0, concepts=0, keys=0, multi=0, bad=0, forms={})
+    ext = {}
+    for tax, cs in facts.items():
+        if not re.match(r&quot;^[a-z\-]{2,12}$&quot;, tax): continue
+        for concept, body in cs.items():
+            if not re.match(r&quot;^[A-Za-z0-9_]{1,200}$&quot;, concept): continue
+            stats[&quot;concepts&quot;] += 1
+            for unit, recs in body.get(&quot;units&quot;, {}).items():
+                if not re.match(r&quot;^[A-Za-z0-9/_\-]{1,40}$&quot;, unit): continue
+                keys = {}
+                for r in recs:
+                    c = clean(r)
+                    if c is None: stats[&quot;bad&quot;] += 1; continue
+                    stats[&quot;records&quot;] += 1; stats[&quot;forms&quot;][c[6]] = stats[&quot;forms&quot;].get(c[6], 0) + 1
+                    keys.setdefault((c[0], c[1]), set()).add(c[2])
+                    if tax in (&quot;us-gaap&quot;, &quot;dei&quot;) and concept in CONCEPTS:
+                        ext.setdefault(concept, {}).setdefault(unit, []).append(c)
+                stats[&quot;keys&quot;] += len(keys)
+                stats[&quot;multi&quot;] += sum(1 for k, v in keys.items() if len(v) &gt; 1)
+    stats[&quot;forms&quot;] = dict(sorted(stats[&quot;forms&quot;].items(), key=lambda x: -x[1])[:8])
+    out[path.replace(&quot;\\&quot;, &quot;/&quot;).split(&quot;/&quot;)[-1][:-5]] = dict(name=name, cik=cik, stats=stats, facts=ext)
+    print(f&quot;{name[:34]:34s} cik {cik:&gt;8}  records {stats[&#x27;records&#x27;]:&gt;7,}  concepts {stats[&#x27;concepts&#x27;]:&gt;5}  periods {stats[&#x27;keys&#x27;]:&gt;6,}  &quot;
+          f&quot;periods with differing values {stats[&#x27;multi&#x27;]:&gt;5,}  malformed {stats[&#x27;bad&#x27;]}&quot;)
+json.dump(out, open(sys.argv[1], &quot;w&quot;), separators=(&quot;,&quot;, &quot;:&quot;))</pre>
+  <pre data-lang="text" data-title="Output: python -I re_data.py re.json costco.json adobe.json ... hertz.json">COSTCO WHOLESALE CORP /NEW         cik   909832  records  25,177  concepts   489  periods 13,005  periods with differing values   174  malformed 0
+ADOBE INC.                         cik   796343  records  29,088  concepts   567  periods 15,374  periods with differing values   769  malformed 0
+JPMORGAN CHASE &amp; CO                cik    19617  records  55,879  concepts   936  periods 26,095  periods with differing values 1,202  malformed 0
+CME GROUP INC.                     cik  1156375  records  27,794  concepts   695  periods 15,025  periods with differing values   380  malformed 0
+AT&amp;T INC.                          cik   732717  records  31,552  concepts   723  periods 15,992  periods with differing values 1,316  malformed 0
+Charter Communications, Inc.       cik  1091667  records  21,603  concepts   518  periods 11,243  periods with differing values   350  malformed 0
+DELTA AIR LINES, INC.              cik    27904  records  22,441  concepts   621  periods 11,702  periods with differing values   728  malformed 0
+HERTZ GLOBAL HOLDINGS, INC         cik  1657853  records  14,649  concepts   471  periods  7,718  periods with differing values   209  malformed 0</pre>
+
+  <p>The eight files hold 228,183 records between them, from 14,649 for Hertz to 55,879 for JPMorgan, across 471 to 936 concepts each. Most records come from quarterly (10-Q) and annual (10-K) reports, but proxy statements (DEF 14A), current reports (8-K) and prospectuses (424B2) appear too. The first draft of this extractor rejected 140 records as malformed: every record from a proxy statement, because its check on the form name did not allow the space in "DEF 14A". Nothing crashed. The draft printed its count of rejects, which is the only reason the problem was noticed. A pipeline that skips bad records silently, with <code>try: ... except: continue</code>, would have lost them without trace.</p>
+
+  <pre data-lang="python" data-title="manifest.py: name, size, date and SHA-256 of every input">&quot;&quot;&quot;Record exactly which raw files a result was built from: name, size, SHA-256 and the date the file was
+saved. Re-run it later: if any hash changes, the inputs changed and every result must be rebuilt.
+Run: python -I manifest.py manifest.json &lt;file&gt; [&lt;file&gt; ...]&quot;&quot;&quot;
+import hashlib, json, os, sys, datetime as dt
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, &quot;rb&quot;) as f:
+        for block in iter(lambda: f.read(1 &lt;&lt; 20), b&quot;&quot;): h.update(block)
+    return h.hexdigest()
+
+rows = []
+for p in sys.argv[2:]:
+    st = os.stat(p)
+    rows.append(dict(file=os.path.basename(p), bytes=st.st_size, sha256=sha256(p),
+                     saved=dt.datetime.fromtimestamp(st.st_mtime).date().isoformat()))
+old = {}
+if os.path.exists(sys.argv[1]):
+    old = {r[&quot;file&quot;]: r[&quot;sha256&quot;] for r in json.load(open(sys.argv[1], encoding=&quot;utf-8&quot;))}
+for r in rows:
+    flag = &quot;&quot; if r[&quot;file&quot;] not in old else (&quot;  unchanged&quot; if old[r[&quot;file&quot;]] == r[&quot;sha256&quot;] else &quot;  CHANGED since the last manifest&quot;)
+    print(f&quot;{r[&#x27;file&#x27;]:30s}{r[&#x27;bytes&#x27;]:&gt;12,} bytes  sha256 {r[&#x27;sha256&#x27;][:16]}...  saved {r[&#x27;saved&#x27;]}{flag}&quot;)
+keep = {r[&quot;file&quot;]: r for r in (json.load(open(sys.argv[1], encoding=&quot;utf-8&quot;)) if old else [])}
+keep.update({r[&quot;file&quot;]: r for r in rows})                     # update the files checked, keep the others
+json.dump(sorted(keep.values(), key=lambda r: r[&quot;file&quot;]), open(sys.argv[1], &quot;w&quot;, encoding=&quot;utf-8&quot;), indent=1)
+print(f&quot;{len(rows)} files checked, {sum(r[&#x27;bytes&#x27;] for r in rows):,} bytes; manifest now lists {len(keep)} files&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python -I manifest.py manifest.json (eight company files and three rate files)">adobe.json                       4,334,956 bytes  sha256 86a5689aa9aa7b0f...  saved 2026-12-20
+at_t.json                        4,800,308 bytes  sha256 438d1c67733ab153...  saved 2026-12-21
+charter_communications.json      3,254,058 bytes  sha256 d1f58b3bb3351166...  saved 2026-12-21
+cme.json                         4,244,681 bytes  sha256 8b12c0ae5c33f2d0...  saved 2026-12-20
+costco.json                      3,731,992 bytes  sha256 801dde1979d517ce...  saved 2026-12-20
+delta.json                       3,414,070 bytes  sha256 08a05d5964c562d6...  saved 2026-12-21
+hertz.json                       2,251,448 bytes  sha256 0ef6e641115806eb...  saved 2026-12-21
+jpmorgan.json                    8,220,046 bytes  sha256 416713c7ebc6bb54...  saved 2026-12-20
+AAA10Y.csv                         181,637 bytes  sha256 4ddaee84a74f466f...  saved 2026-12-21
+BAMLH0A3HYC.csv                     12,824 bytes  sha256 cb41703d2c3d80ef...  saved 2026-12-21
+par2026.csv                         19,712 bytes  sha256 1de732657c48120e...  saved 2026-12-21
+11 files checked, 34,465,732 bytes; manifest now lists 11 files</pre>
+
+  <div class="worked"><div class="w-head">Catching a silent change</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Record.</b> The manifest above lists eleven inputs, 34,465,732 bytes in all, with the SHA-256 of each. The Treasury curve file <code>par2026.csv</code> is 19,712 bytes with hash <code>1de732657c48120e…</code>.</li>
+      <li><b>Change one byte.</b> To test the manifest, a single space was added to the end of that file, a change no person would see.</li>
+      <li><b>Re-check.</b> The size becomes 19,713 bytes and the hash <code>8321dcd627d68cc9…</code>. Nothing about the new hash resembles the old one. The script reports the file as changed and the other file it checked as unchanged.</li>
+    </ol>
+    <pre data-lang="text" data-title="Output: the same command on two files, after one space was added to par2026.csv">costco.json                      3,731,992 bytes  sha256 801dde1979d517ce...  saved 2026-12-20  unchanged
+par2026.csv                         19,713 bytes  sha256 8321dcd627d68cc9...  saved 2026-12-23  CHANGED since the last manifest
+2 files checked, 3,751,705 bytes; manifest now lists 11 files</pre>
+    <div class="answer">The hash cannot tell you what changed, but it tells you that something did and in which file, which is the question that matters before you trust a re-run. The file was restored afterwards. In practice the change would be a new filing, a revised series or a download cut short. A truncated download is common and easy to miss, because the start of the file still looks perfect.</div>
+  </div></div>
+
+  <details class="deep"><summary>What to record besides hashes</summary><div class="deep-body">
+    <p>A hash proves the bytes are identical; it does not say where they came from. A useful manifest also records the source address (for company facts, <code>https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json</code> with the company's ten-digit identifier), the date and time of download, the terms under which the data may be used, and the version of the code that made each derived file. Commit the manifest and the code together, but not the raw data, which may be large or not yours to republish. Then a result in your notes can cite one commit, and anyone with the same downloads can check they hold the same bytes. Hashes also make caching safe: if a file's hash has not changed, nothing built from it needs rebuilding.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE1.1</span>
+    <ol>
+      <li>A colleague's January 2023 analysis says AT&amp;T's 2021 revenue was $168.9bn; your run today says $134.0bn. Neither of you changed the code. What would a manifest have told you at once, and what is the likely cause?</li>
+      <li>Why should the extractor be run with <code>python -I</code> from a different folder from the downloads, with the file paths passed as arguments?</li>
+      <li>A teammate proposes wrapping each record in <code>try/except</code> and skipping failures "so one bad record does not stop the run". Rewrite the proposal so that it keeps that benefit without the risk.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> That the input file's hash differs: the code is the same, so the data changed. AT&amp;T restated its 2021 revenue in the 10-K filed on 2023-02-13, from $168,864m as first reported in February 2022 to $134,038m. A file downloaded before that date has the old figure and one downloaded after has the new. The manifests' download dates and hashes would show this in seconds.</p>
+      <p><b>2.</b> Python adds the script's folder and the current folder to the places it imports from. A file in the download folder named like a standard module could then run as code. Isolated mode and a separate folder remove both routes, and passing paths as arguments means the script never needs to run from inside the data.</p>
+      <p><b>3.</b> Keep going past a bad record, but count rejects by reason, print the counts at the end, save a sample of rejected records, and fail the run if rejects exceed a small threshold that you set in advance. The first draft's 140 rejected proxy-statement records were found exactly this way.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Provenance">
+    <div class="q" data-answer="1">
+      <div class="q-text">Two runs of the same code version give different results. The manifests show identical hashes for every input. The most likely cause is…</div>
+      <div class="q-opts"><button class="q-opt">A changed input file</button><button class="q-opt">Something in the pipeline is not deterministic, or a setting differs</button><button class="q-opt">A hash collision</button><button class="q-opt">The data were restated</button></div>
+      <div class="q-explain">Same code and same inputs must give the same result; otherwise a setting differs or something like an unseeded random number or file ordering is at work.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The first draft of the extractor rejected 140 records because…</div>
+      <div class="q-opts"><button class="q-opt">They had no dates</button><button class="q-opt">They were in a different currency</button><button class="q-opt">They were duplicates</button><button class="q-opt">Its check on form names did not allow the space in "DEF 14A"</button></div>
+      <div class="q-explain">Every record from a proxy statement was rejected. The printed count of rejects revealed it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Which layer should never be edited by hand or by code?</div>
+      <div class="q-opts"><button class="q-opt">Raw</button><button class="q-opt">Interim</button><button class="q-opt">Clean</button><button class="q-opt">None: all layers are rebuilt each run</button></div>
+      <div class="q-explain">Raw files are kept exactly as received so that everything else can be rebuilt from them.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A SHA-256 hash in a manifest proves that…</div>
+      <div class="q-opts"><button class="q-opt">The data are correct</button><button class="q-opt">The data came from the SEC</button><button class="q-opt">The bytes are identical to those recorded</button><button class="q-opt">The file is not malicious</button></div>
+      <div class="q-explain">A hash shows identity, not quality or origin.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="company-facts">
+  <div class="section-head">
+    <span class="section-num">RE1.2</span>
+    <div><h2>Inside the Company Facts</h2><p>One number, many records: duplicates, tags that describe the filing, mixed durations, uneven calendars and changing names.</p></div>
+  </div>
+
+  <p class="lead-p">A company-facts file looks simple: for each accounting concept, such as <code>NetIncomeLoss</code>, and each unit, such as USD, a list of records with a start date, an end date, a value, the filing it came from and when that filing was made. The difficulty is that the list holds every time the number was ever reported, in every filing, for every length of period. An annual report repeats the previous two years for comparison. A quarterly report gives both the quarter and the year to date. A later report may restate an old number. Turning this into "one value per company per period" takes a set of deliberate choices, and each choice is a place where research can quietly go wrong.</p>
+
+  <div class="defn"><span class="defn-term">Period and version</span><p>A <b>period</b> is what a number is about: a concept, a unit, and either a single date (a balance such as total assets) or a start and end date (a flow such as revenue). A <b>version</b> is one filing's report of that period, identified by its accession number and filing date. One period usually has several versions.</p></div>
+  <div class="defn"><span class="defn-term">The fy and fp tags</span><p>Each record carries a fiscal year (<code>fy</code>) and a fiscal period (<code>fp</code>, such as FY or Q2). Both describe the <b>filing</b> the record came from, not the period the number is about. A 10-K for fiscal 2012 tags its 2010 and 2011 comparatives fy 2012, and its quarterly table fp FY.</p></div>
+
+  <div class="eq"><span class="eq-label">Two rules that recur</span>
+    $$\begin{aligned} \text{Q4} &amp;= \text{year} - \text{nine months} \\ \text{FY}(e) &amp;= \begin{cases} y(e) - 1 &amp; e \le 7\ \text{Jan} \\ y(e) &amp; \text{otherwise} \end{cases} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(e\)</dt><dd>the end date of the period</dd><dt>\(y(e)\)</dt><dd>the calendar year of that date</dd><dt>FY</dt><dd>the fiscal year the period belongs to</dd><dt>Q4</dt><dd>the fourth quarter, rarely filed on its own</dd></dl>
+    <p class="eq-plain">Companies file quarterly reports for the first three quarters only; the fourth is covered by the annual report, which gives the year. So the fourth quarter is usually derived. Many companies end their year on the last Saturday or Sunday of a month (a 52/53-week year), so a fiscal year can end a few days into January and still belong to the year before. The rule above assigns each period to its fiscal year from its end date, ignoring the <code>fy</code> tag.</p>
+  </div>
+
+  <pre data-lang="python" data-title="xbrl.py and anatomy.py: helpers for the extract, and what is inside a company-facts file">&quot;&quot;&quot;Helpers for the extract written by re_data.py. One record is
+[start, end, value, accession, fy, fp, form, filed]; start is None for a balance at a date.&quot;&quot;&quot;
+import datetime as dt, json
+
+START, END, VAL, ACCN, FY, FP, FORM, FILED = range(8)
+ANNUAL_FORMS = (&quot;10-K&quot;, &quot;10-K/A&quot;)
+# One idea, several concept names. SalesRevenueNet is left out on purpose: for some companies it means
+# net sales without other revenue (Costco&#x27;s membership fees), so it is a different number.
+REVENUE = [&quot;Revenues&quot;, &quot;RevenueFromContractWithCustomerExcludingAssessedTax&quot;, &quot;RevenuesNetOfInterestExpense&quot;]
+
+def load(path): return json.load(open(path, encoding=&quot;utf-8&quot;))
+def day(s): return dt.date.fromisoformat(s)
+
+def kind(r):
+    &quot;&quot;&quot;I = balance at a date, Q/H/N/A = a quarter, 6, 9 or 12 months to date, O = anything else.
+    The windows are wide because many companies use 52/53-week years: Costco&#x27;s quarters are 12, 12, 12
+    and 16 or 17 weeks, so its &#x27;nine months&#x27; is 36 weeks (251 days, counted end minus start).&quot;&quot;&quot;
+    if r[START] is None: return &quot;I&quot;
+    d = (day(r[END]) - day(r[START])).days
+    for k, lo, hi in ((&quot;Q&quot;, 80, 125), (&quot;H&quot;, 160, 195), (&quot;N&quot;, 245, 290), (&quot;A&quot;, 350, 380)):
+        if lo &lt;= d &lt;= hi: return k
+    return &quot;O&quot;
+
+def fiscal_year(end):
+    &quot;&quot;&quot;Fiscal year a period belongs to: the year it ends in, unless it ends in the first week of
+    January (52/53-week years), which belong to the year before.&quot;&quot;&quot;
+    e = day(end)
+    return e.year - 1 if e.month == 1 and e.day &lt;= 7 else e.year
+
+def records(F, concepts, unit=&quot;USD&quot;):
+    &quot;&quot;&quot;All records of one or more concept names, tagged with the concept&#x27;s position in the list.&quot;&quot;&quot;
+    if isinstance(concepts, str): concepts = [concepts]
+    out = []
+    for i, c in enumerate(concepts):
+        for r in F.get(c, {}).get(unit, []): out.append(r + [i])
+    return out
+
+def versions(F, concepts, k, unit=&quot;USD&quot;, forms=None):
+    &quot;&quot;&quot;{(start, end): [record, ...]} for periods of kind k, each list in the order the values became
+    public (filing date, then accession). Within one filing, the first concept in the list wins.&quot;&quot;&quot;
+    by = {}
+    for r in records(F, concepts, unit):
+        if kind(r) != k or (forms and r[FORM] not in forms): continue
+        by.setdefault((r[START], r[END]), []).append(r)
+    for key, rs in by.items():
+        rs.sort(key=lambda r: (r[FILED], r[ACCN], r[-1]))
+        seen, keep = set(), []
+        for r in rs:
+            if r[ACCN] not in seen: seen.add(r[ACCN]); keep.append(r)
+        by[key] = keep
+    return by
+
+def own_period(F):
+    &quot;&quot;&quot;{accession: the latest period end it reports}, i.e. the period the filing is about.&quot;&quot;&quot;
+    out = {}
+    for c in F:
+        for u in F[c]:
+            for r in F[c][u]:
+                if r[ACCN] not in out or r[END] &gt; out[r[ACCN]]: out[r[ACCN]] = r[END]
+    return out
+
+def as_of(vs, date):
+    &quot;&quot;&quot;The value of one period as it was known on a date: the latest version filed on or before it.&quot;&quot;&quot;
+    known = [r for r in vs if r[FILED] &lt;= date]
+    return known[-1] if known else None
+
+def money(x): return f&quot;{x / 1e6:,.0f}m&quot; if abs(x) &gt;= 1e6 else f&quot;{x:,.2f}&quot;
+
+
+# ---------------- anatomy.py ----------------
+&quot;&quot;&quot;What is inside an SEC &#x27;company facts&#x27; file: one number appears in many records, the fiscal-year tag
+belongs to the filing, durations are mixed, and the concept name for one idea can change.
+Run: python anatomy.py re.json&quot;&quot;&quot;
+import sys, collections
+from xbrl import *
+
+D = load(sys.argv[1])
+print(&quot;1. Size of each file&quot;)
+print(f&quot;   {&#x27;company&#x27;:24s}{&#x27;records&#x27;:&gt;9s}{&#x27;concepts&#x27;:&gt;9s}{&#x27;periods&#x27;:&gt;9s}  most common forms&quot;)
+for k, v in D.items():
+    s = v[&quot;stats&quot;]
+    print(f&quot;   {k:24s}{s[&#x27;records&#x27;]:&gt;9,}{s[&#x27;concepts&#x27;]:&gt;9,}{s[&#x27;keys&#x27;]:&gt;9,}  &quot; + &quot;, &quot;.join(f&quot;{f} {n:,}&quot; for f, n in list(s[&quot;forms&quot;].items())[:3]))
+
+print(&quot;\n2. One number, many records: Costco&#x27;s net income for the year ended 2010-08-29&quot;)
+F = D[&quot;costco&quot;][&quot;facts&quot;]
+for r in sorted(F[&quot;NetIncomeLoss&quot;][&quot;USD&quot;], key=lambda r: r[FILED]):
+    if r[END] == &quot;2010-08-29&quot; and kind(r) == &quot;A&quot;:
+        print(f&quot;   {r[ACCN]}  {r[FORM]:6s} filed {r[FILED]}  fy {r[FY]} {r[FP]}  value {money(r[VAL])}&quot;)
+
+print(&quot;\n3. Annual net income in 10-K filings: records per fiscal year, and how often the fy tag is not the period&#x27;s year&quot;)
+print(f&quot;   {&#x27;company&#x27;:24s}{&#x27;years&#x27;:&gt;6s}{&#x27;records&#x27;:&gt;8s}{&#x27;per year&#x27;:&gt;9s}{&#x27;fy differs&#x27;:&gt;11s}&quot;)
+tot = [0, 0]
+for k, v in D.items():
+    rs = [r for r in v[&quot;facts&quot;][&quot;NetIncomeLoss&quot;][&quot;USD&quot;] if kind(r) == &quot;A&quot; and r[FORM] in ANNUAL_FORMS]
+    yrs = {r[END] for r in rs}; bad = sum(1 for r in rs if r[FY] != fiscal_year(r[END]))
+    tot[0] += len(rs); tot[1] += bad
+    print(f&quot;   {k:24s}{len(yrs):&gt;6d}{len(rs):&gt;8d}{len(rs) / len(yrs):&gt;9.2f}{bad / len(rs):&gt;10.0%}&quot;)
+print(f&quot;   all eight: {tot[1]:,} of {tot[0]:,} records ({tot[1] / tot[0]:.0%}) carry the fiscal year of the filing, not of the period&quot;)
+
+print(&quot;\n4. Durations: net income records by length of period, all eight companies&quot;)
+c = collections.Counter(kind(r) for v in D.values() for r in v[&quot;facts&quot;][&quot;NetIncomeLoss&quot;][&quot;USD&quot;])
+names = {&quot;Q&quot;: &quot;one quarter&quot;, &quot;H&quot;: &quot;half-year to date&quot;, &quot;N&quot;: &quot;nine months to date&quot;, &quot;A&quot;: &quot;12 months&quot;, &quot;O&quot;: &quot;other&quot;}
+for k in &quot;QHNAO&quot;:
+    if c[k]: print(f&quot;   {names[k]:24s}{c[k]:&gt;6,}&quot;)
+print(&quot;   A fourth quarter is rarely filed on its own; it is the year minus the nine months to date.&quot;)
+for k in (&quot;costco&quot;, &quot;delta&quot;):
+    F = D[k][&quot;facts&quot;]; A = versions(F, &quot;NetIncomeLoss&quot;, &quot;A&quot;); N = versions(F, &quot;NetIncomeLoss&quot;, &quot;N&quot;); Q = versions(F, &quot;NetIncomeLoss&quot;, &quot;Q&quot;)
+    done = 0
+    for (s, e), va in sorted(A.items(), reverse=True):
+        n9 = [vn for (s2, e2), vn in N.items() if s2 == s]
+        if not n9: continue
+        q4 = va[-1][VAL] - n9[0][-1][VAL]
+        rep = [vq[-1][VAL] for (s3, e3), vq in Q.items() if e3 == e]
+        print(f&quot;   {k} year to {e}: {money(va[-1][VAL])} - nine months {money(n9[0][-1][VAL])} = Q4 {money(q4)}&quot;
+              + (f&quot;; a fourth-quarter figure was also filed: {money(rep[0])}&quot; if rep else &quot;; no fourth-quarter figure filed&quot;))
+        done += 1
+        if done == 2: break
+
+print(&quot;\n5. One idea, several concept names: annual revenue in 10-K filings, latest value, $ millions&quot;)
+for k, years in ((&quot;delta&quot;, range(2014, 2020)), (&quot;costco&quot;, range(2014, 2020))):
+    F = D[k][&quot;facts&quot;]; cs = [x for x in REVENUE + [&quot;SalesRevenueNet&quot;] if x in F]
+    S = {x: {e: vs[-1][VAL] for (s, e), vs in versions(F, x, &quot;A&quot;, forms=ANNUAL_FORMS).items()} for x in cs}
+    print(f&quot;   {k}: &quot; + &quot; | &quot;.join(x[:26] for x in cs))
+    for e in sorted({e for x in cs for e in S[x]}):
+        if fiscal_year(e) in years:
+            print(f&quot;     {e}  &quot; + &quot;  &quot;.join(f&quot;{S[x][e] / 1e6:&gt;10,.0f}&quot; if e in S[x] else f&quot;{&#x27;-&#x27;:&gt;10s}&quot; for x in cs))
+F = D[&quot;delta&quot;][&quot;facts&quot;]
+first = {e: vs[0] for (s, e), vs in versions(F, &quot;Revenues&quot;, &quot;A&quot;, forms=ANNUAL_FORMS).items()}
+print(f&quot;   A query for Delta&#x27;s &#x27;Revenues&#x27; alone ends at {max(first)}; the later years are filed under another name.&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python anatomy.py re.json">1. Size of each file
+   company                   records concepts  periods  most common forms
+   costco                     25,177      489   13,005  10-Q 14,961, 10-K 10,182, DEF 14A 30
+   adobe                      29,088      567   15,374  10-Q 19,115, 10-K 9,969, S-8 4
+   jpmorgan                   55,879      936   26,095  10-Q 34,004, 10-K 14,396, 424B2 5,013
+   cme                        27,794      695   15,025  10-Q 17,527, 10-K 9,628, 10-Q/A 639
+   at_t                       31,552      723   15,992  10-Q 19,158, 10-K 11,109, 8-K 1,261
+   charter_communications     21,603      518   11,243  10-Q 13,587, 10-K 7,750, 10-Q/A 262
+   delta                      22,441      621   11,702  10-Q 13,484, 10-K 8,165, 10-K/A 549
+   hertz                      14,649      471    7,718  10-Q 8,634, 10-K 5,325, 8-K 641
+
+2. One number, many records: Costco&#x27;s net income for the year ended 2010-08-29
+   0001193125-10-230379  10-K   filed 2010-10-18  fy 2010 FY  value 1,303m
+   0001193125-11-271844  10-K   filed 2011-10-14  fy 2011 FY  value 1,303m
+   0001193125-12-428890  10-K   filed 2012-10-19  fy 2012 FY  value 1,303m
+
+3. Annual net income in 10-K filings: records per fiscal year, and how often the fy tag is not the period&#x27;s year
+   company                  years records per year fy differs
+   costco                      19      51     2.68       67%
+   adobe                       19      51     2.68       67%
+   jpmorgan                    19      51     2.68       67%
+   cme                         19      52     2.74       67%
+   at_t                        19      48     2.53       67%
+   charter_communications      16      42     2.62       67%
+   delta                       18      48     2.67       67%
+   hertz                       10      24     2.40       67%
+   all eight: 245 of 367 records (67%) carry the fiscal year of the filing, not of the period
+
+4. Durations: net income records by length of period, all eight companies
+   one quarter              1,267
+   half-year to date          256
+   nine months to date        254
+   12 months                  399
+   A fourth quarter is rarely filed on its own; it is the year minus the nine months to date.
+   costco year to 2026-08-30: 9,226m - nine months 6,228m = Q4 2,998m; no fourth-quarter figure filed
+   costco year to 2025-08-31: 8,099m - nine months 5,489m = Q4 2,610m; no fourth-quarter figure filed
+   delta year to 2025-12-31: 5,005m - nine months 3,786m = Q4 1,219m; no fourth-quarter figure filed
+   delta year to 2024-12-31: 3,457m - nine months 2,614m = Q4 843m; no fourth-quarter figure filed
+
+5. One idea, several concept names: annual revenue in 10-K filings, latest value, $ millions
+   delta: Revenues | RevenueFromContractWithCus
+     2014-12-31      40,362           -
+     2015-12-31      40,704           -
+     2016-12-31      39,639      39,450
+     2017-12-31      41,244      41,138
+     2018-12-31           -      44,438
+     2019-12-31           -      47,007
+   costco: Revenues | RevenueFromContractWithCus | SalesRevenueNet
+     2014-08-31     112,640           -     110,212
+     2015-08-30     116,199           -     113,666
+     2016-08-28     118,719     118,719     116,073
+     2017-09-03     129,025     129,025     126,172
+     2018-09-02     141,576     141,576           -
+     2019-09-01     152,703     152,703           -
+   A query for Delta&#x27;s &#x27;Revenues&#x27; alone ends at 2017-12-31; the later years are filed under another name.</pre>
+
+  <p>The output answers five questions. First, size: the files are large because they are complete, not because companies report many numbers. Second, Costco's net income for the year to 29 August 2010 appears three times, in the 10-Ks filed in 2010, 2011 and 2012, tagged fy 2010, 2011 and 2012. Third, this is systematic: in all eight files each annual net-income figure appears in 10-Ks about 2.4 to 2.7 times, and 245 of 367 records (67%) carry a fiscal year that is not the period's. A filter such as "fy = 2011 and fp = FY" returns three different years. Fourth, quarters dominate: 1,267 quarterly records against 399 annual ones, plus 256 half-year and 254 nine-month year-to-date figures. Fifth, names change. Delta reported revenue as <code>Revenues</code> up to 2017 and as <code>RevenueFromContractWithCustomerExcludingAssessedTax</code> from 2018, when the new revenue standard (ASC 606) took effect, so a query on the old name simply stops. Costco's <code>SalesRevenueNet</code> is a different number from its <code>Revenues</code>: $113,666m against $116,199m in fiscal 2015, the gap being membership fees. That is why the revenue chain in this chapter leaves it out.</p>
+  <p>Costco also shows why period lengths need care. Its quarters are 12, 12, 12 and 16 weeks long (17 in a 53-week year), so its "nine months" is 36 weeks, 251 days from start to end date. The first draft classified periods by fixed day ranges, nine months being 260 to 285 days. It treated every Costco nine-month and fourth-quarter figure as "other", and silently derived no Costco fourth quarter at all. Widening the ranges, and saying why in the code, fixed it.</p>
+
+  <div class="worked"><div class="w-head">Costco's fourth quarter of fiscal 2026</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>Find the year.</b> Net income for 1 September 2025 to 30 August 2026, 52 weeks (363 days from start to end date): $9,226m, from the 10-K.</li>
+      <li><b>Find the nine months.</b> 1 September 2025 to 10 May 2026, 36 weeks: $6,228m, from the third-quarter 10-Q.</li>
+      <li><b>Check the quarters.</b> The three 12-week quarters were $2,001m, $2,035m and $2,192m, which add up to $6,228m exactly.</li>
+      <li><b>Derive.</b> \(\text{Q4} = 9{,}226 - 6{,}228 = \$2{,}998\text{m}\), for the 16 weeks from 11 May to 30 August 2026.</li>
+      <li><b>Compare like with like.</b> Per week, Q4 earned \(2{,}998 / 16 = 187\) against Q3's \(2{,}192 / 12 = 183\). On raw quarterly totals, Q4 looks 37% larger than Q3. Per week, the difference is about 2%.</li>
+    </ol>
+    <div class="answer">A quarterly series built from these numbers must carry each quarter's length, or Costco will appear to have a strong fourth quarter every year. The same care applies to any company with a 52/53-week calendar: count weeks, not quarters.</div>
+  </div></div>
+
+  <details class="deep"><summary>Frames: a convenient shortcut, and its limits</summary><div class="deep-body">
+    <p>Some records carry a <code>frame</code> field such as <code>CY2025</code> or <code>CY2025Q1</code>. The SEC assigns each calendar period's frame to exactly one record per company, the one it uses for its cross-company "frames" service, and in Costco's file each of 68 frames is used once. Frames therefore remove duplicates for you, but read what they choose. The framed record is the latest filed, so frames give today's numbers, not what was known at the time. For Costco's fiscal 2025 net income, the framed record comes from a proxy statement filed in December 2026. The mapping to calendar periods is approximate: Costco's quarter from 17 February to 11 May 2025 is framed as CY2025Q1. Frames are good for a quick cross-section of recent values; they are not a substitute for the choices in this chapter.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE1.2</span>
+    <ol>
+      <li>Write in words the rule that turns Costco's three records for the year to 29 August 2010 into one value for "net income, fiscal 2010, as in today's file". Then change one step to give "as first reported".</li>
+      <li>Delta's net income was $3,457m for 2024 and $2,614m for the nine months to 30 September 2024. Find the fourth quarter. Delta uses calendar quarters: does the per-week adjustment matter here?</li>
+      <li>A screen ranks companies by revenue growth using the concept <code>Revenues</code> only. What happens to Delta from 2018, and to Costco if <code>SalesRevenueNet</code> is used as a fallback in the years it exists?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Keep records whose start and end dates span 52 or 53 weeks and end on 29 August 2010, from 10-K or 10-K/A forms; ignore <code>fy</code> and <code>fp</code>. Order them by filing date and keep one per filing. "Today's file" takes the last; "as first reported" takes the first. Here both are $1,303m.</p>
+      <p><b>2.</b> \(3{,}457 - 2{,}614 = \$843\text{m}\). Calendar quarters are all about 13 weeks (89 to 92 days), so per-week scaling changes little; it matters for companies with 12- and 16-week quarters.</p>
+      <p><b>3.</b> Delta's revenue disappears from 2018 onward, so it either drops out of the screen or shows no growth. With the fallback, Costco's revenue switches from net sales to total revenue (or the reverse) at the boundary, creating a false jump of about 2% (the membership fees) in the year the concept changes.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Company facts">
+    <div class="q" data-answer="2">
+      <div class="q-text">In a 10-K for fiscal 2012, the record for fiscal 2010 net income is tagged…</div>
+      <div class="q-opts"><button class="q-opt">fy 2010</button><button class="q-opt">fy 2011</button><button class="q-opt">fy 2012</button><button class="q-opt">no fiscal year</button></div>
+      <div class="q-explain">The tag belongs to the filing. In these files 67% of annual net-income records carry another year's tag.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The fourth quarter of a year is usually obtained by…</div>
+      <div class="q-opts"><button class="q-opt">Subtracting the nine months to date from the full year</button><button class="q-opt">Reading the fourth 10-Q</button><button class="q-opt">Averaging the first three quarters</button><button class="q-opt">Reading the frame CYQ4</button></div>
+      <div class="q-explain">Companies file 10-Qs for three quarters; the 10-K covers the year.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Costco's nine-month figures were missed by a first draft because…</div>
+      <div class="q-opts"><button class="q-opt">They were filed late</button><button class="q-opt">They used a different unit</button><button class="q-opt">They were tagged fp Q4</button><button class="q-opt">36-week periods (251 days) fell outside a fixed 260–285-day range</button></div>
+      <div class="q-explain">Costco's quarters are 12, 12, 12 and 16 or 17 weeks.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Delta's revenue under the concept <code>Revenues</code> ends in 2017 because…</div>
+      <div class="q-opts"><button class="q-opt">Delta stopped reporting revenue</button><button class="q-opt">From 2018 it was filed under a new concept name with the new revenue standard</button><button class="q-opt">The SEC removed old data</button><button class="q-opt">Delta changed its fiscal year</button></div>
+      <div class="q-explain">One idea can have several concept names over time; a pipeline needs a chain of names, chosen with care.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="point-in-time">
+  <div class="section-head">
+    <span class="section-num">RE1.3</span>
+    <div><h2>Point-in-Time Data</h2><p>What was known, and when: restatements, filing lags and the as-of lookup.</p></div>
+  </div>
+
+  <p class="lead-p">Today's file answers "what is the best current estimate of AT&amp;T's 2021 revenue?" A backtest needs a different question answered: "what could an investor have known about it on a given date?" The two answers differ in two ways. A number does not exist until it is filed, weeks after the period ends. And a number, once filed, can later be <b>restated</b>, for an accounting change, a business sold, or an error. A test that uses today's file at past dates gives its strategy information from the future. The result can look excellent and be worthless. Point-in-time data keep every version with the date it became public, so each question gets the answer that was available then.</p>
+
+  <div class="defn"><span class="defn-term">Restatement</span><p>A later filing that reports a different value for a period already reported. Not every difference is one. Adobe switched from reporting in thousands to millions in 2021, which changed 2018 revenue from $9,030,008,000 to $9,030,000,000. This chapter treats changes under 0.1% as rounding.</p></div>
+  <div class="defn"><span class="defn-term">Filing lag</span><p>The number of days from the end of a period to the first filing that reports it. Until then, the figure cannot be used in a test. The filing date is a conservative choice: companies usually announce headline results in an earnings release some days before the full report.</p></div>
+
+  <div class="eq"><span class="eq-label">The as-of lookup</span>
+    $$\begin{aligned} k^{*}(t) &amp;= \max\{\,k : \text{filed}_k \le t\,\} \\ x(t) &amp;= x_{k^{*}(t)} \\ x(t) &amp;= \text{unknown if no such } k \end{aligned}$$
+    <dl class="eq-legend"><dt>\(k\)</dt><dd>versions of one period, in filing order</dd><dt>\(\text{filed}_k\)</dt><dd>the date version \(k\) became public</dd><dt>\(t\)</dt><dd>the date of the question</dd><dt>\(x(t)\)</dt><dd>the value as known on that date</dd></dl>
+    <p class="eq-plain">Take the most recent version filed on or before the date. The filter is on the <b>filing</b> date, never on the period's end date: a period that ended before \(t\) may not have been reported yet. If nothing had been filed, the honest answer is "unknown", not the latest value and not zero.</p>
+  </div>
+
+  <pre data-lang="python" data-title="pit.py: restatements, filing lags and as-of lookups">&quot;&quot;&quot;Point-in-time data: what was known, and when. Counts restatements of annual figures, measures how long
+after a period ends its numbers become public, and shows the difference between &#x27;latest&#x27; and &#x27;as of&#x27;.
+Run: python pit.py re.json&quot;&quot;&quot;
+import sys, statistics as st
+from xbrl import *
+
+ITEMS = [(&quot;revenue&quot;, REVENUE, &quot;A&quot;), (&quot;net income&quot;, &quot;NetIncomeLoss&quot;, &quot;A&quot;), (&quot;total assets&quot;, &quot;Assets&quot;, &quot;I&quot;),
+         (&quot;equity&quot;, &quot;StockholdersEquity&quot;, &quot;I&quot;)]
+
+def annual(F, concepts, k):
+    &quot;&quot;&quot;{period end: versions} of full-year flows (k = &#x27;A&#x27;) or year-end balances (k = &#x27;I&#x27;), from 10-K filings.&quot;&quot;&quot;
+    own = own_period(F)
+    out = {}
+    for (s, e), vs in versions(F, concepts, k, forms=ANNUAL_FORMS).items():
+        if k == &quot;I&quot; and not any(own[r[ACCN]] == e for r in vs): continue   # keep only fiscal year-ends
+        out[e] = vs
+    return out
+
+def change(vs):
+    &quot;&quot;&quot;&#x27;same&#x27;, &#x27;rounding&#x27; (under 0.1%: e.g. a switch from reporting in thousands to millions) or &#x27;restated&#x27;.&quot;&quot;&quot;
+    a, b = vs[0][VAL], vs[-1][VAL]
+    if a == b: return &quot;same&quot;
+    return &quot;rounding&quot; if a and abs(b / a - 1) &lt; 0.001 else &quot;restated&quot;
+
+if __name__ == &quot;__main__&quot;:
+    D = load(sys.argv[1])
+    print(&quot;1. Restatements: annual figures whose latest value differs from the first one reported (restated / years)&quot;)
+    print(f&quot;   {&#x27;company&#x27;:24s}&quot; + &quot;&quot;.join(f&quot;{n:&gt;14s}&quot; for n, c, k in ITEMS))
+    changes, total = [], {&quot;same&quot;: 0, &quot;rounding&quot;: 0, &quot;restated&quot;: 0}
+    for name, v in D.items():
+        row = []
+        for item, concepts, k in ITEMS:
+            A = annual(v[&quot;facts&quot;], concepts, k)
+            for e, vs in A.items():
+                c = change(vs); total[c] += 1
+                if c == &quot;restated&quot;: changes.append((abs(vs[-1][VAL] / vs[0][VAL] - 1), name, item, e, vs))
+            n = sum(1 for vs in A.values() if change(vs) == &quot;restated&quot;)
+            row.append(f&quot;{n:&gt;3d} / {len(A):&lt;3d}   &quot; if A else &quot;none filed   &quot;)
+        print(f&quot;   {name:24s}&quot; + &quot;&quot;.join(f&quot;{x:&gt;14s}&quot; for x in row))
+    n = sum(total.values())
+    print(f&quot;   in all {n} company-years: {total[&#x27;restated&#x27;]} restated ({total[&#x27;restated&#x27;] / n:.1%}), &quot;
+          f&quot;{total[&#x27;rounding&#x27;]} changed only by rounding, {total[&#x27;same&#x27;]} unchanged&quot;)
+    print(&quot;   largest changes:&quot;)
+    for ch, name, item, e, vs in sorted(changes, reverse=True)[:6]:
+        print(f&quot;   {name:10.10s} {item:12s} {e}: first {money(vs[0][VAL])} (filed {vs[0][FILED]}), latest {money(vs[-1][VAL])} &quot;
+              f&quot;(filed {vs[-1][FILED]}), {vs[-1][VAL] / vs[0][VAL] - 1:+.1%}&quot;)
+
+    print(&quot;\n2. Filing lag: days from the end of a period to the first filing that reports it&quot;)
+    print(f&quot;   {&#x27;company&#x27;:24s}{&#x27;10-K median&#x27;:&gt;12s}{&#x27;min&#x27;:&gt;6s}{&#x27;max&#x27;:&gt;6s}{&#x27;10-Q median&#x27;:&gt;13s}{&#x27;min&#x27;:&gt;6s}{&#x27;max&#x27;:&gt;6s}&quot;)
+    allk, allq = [], []
+    for name, v in D.items():
+        own, first = own_period(v[&quot;facts&quot;]), {}
+        for c in v[&quot;facts&quot;]:
+            for u in v[&quot;facts&quot;][c]:
+                for r in v[&quot;facts&quot;][c][u]:
+                    f = r[FORM].split(&quot;/&quot;)[0]
+                    if f in (&quot;10-K&quot;, &quot;10-Q&quot;) and own[r[ACCN]] == r[END]:
+                        key = (f, r[END])
+                        if key not in first or r[FILED] &lt; first[key]: first[key] = r[FILED]
+        lk = [(day(d) - day(e)).days for (f, e), d in first.items() if f == &quot;10-K&quot;]
+        lq = [(day(d) - day(e)).days for (f, e), d in first.items() if f == &quot;10-Q&quot;]
+        allk += lk; allq += lq
+        print(f&quot;   {name:24s}{st.median(lk):&gt;12.0f}{min(lk):&gt;6d}{max(lk):&gt;6d}{st.median(lq):&gt;13.0f}{min(lq):&gt;6d}{max(lq):&gt;6d}&quot;)
+    q = lambda x, p: sorted(x)[int(p * (len(x) - 1))]
+    print(f&quot;   all 10-Ks ({len(allk)}): median {st.median(allk):.0f} days, 90th percentile {q(allk, .9)}, max {max(allk)}&quot;)
+    print(f&quot;   all 10-Qs ({len(allq)}): median {st.median(allq):.0f} days, 90th percentile {q(allq, .9)}, max {max(allq)}&quot;)
+
+    print(&quot;\n3. As of a date: Delta&#x27;s revenue for 2016 and net income for 2017&quot;)
+    F = D[&quot;delta&quot;][&quot;facts&quot;]
+    for item, concepts, e in ((&quot;revenue 2016&quot;, REVENUE, &quot;2016-12-31&quot;), (&quot;net income 2017&quot;, &quot;NetIncomeLoss&quot;, &quot;2017-12-31&quot;)):
+        vs = annual(F, concepts, &quot;A&quot;)[e]
+        for d in (&quot;2017-01-31&quot;, &quot;2017-06-30&quot;, &quot;2018-06-30&quot;, &quot;2019-06-30&quot;, &quot;2026-12-01&quot;):
+            r = as_of(vs, d)
+            print(f&quot;   {item:16s} as of {d}: &quot; + (&quot;not yet public&quot; if r is None else f&quot;{money(r[VAL])} (filed {r[FILED]}, {r[FORM]})&quot;))
+
+    print(&quot;\n4. A screen run on 2021-06-30 with today&#x27;s file instead of what was known then (all eight companies)&quot;)
+    for name, v in D.items():
+        for item, concepts, k in ITEMS[:2]:
+            A = annual(v[&quot;facts&quot;], concepts, k)
+            for e in sorted(A):
+                vs = A[e]; r = as_of(vs, &quot;2021-06-30&quot;)
+                if r is not None and r[VAL] != vs[-1][VAL]:
+                    print(f&quot;   {name:9s} {item:11s} {e}: known then {money(r[VAL])}, today&#x27;s file {money(vs[-1][VAL])} ({vs[-1][VAL] / r[VAL] - 1:+.2%})&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python pit.py re.json">1. Restatements: annual figures whose latest value differs from the first one reported (restated / years)
+   company                        revenue    net income  total assets        equity
+   costco                      0 / 19        0 / 19        2 / 17        0 / 17    
+   adobe                       0 / 19        0 / 19        1 / 17        0 / 17    
+   jpmorgan                    6 / 19        1 / 19        1 / 17        2 / 17    
+   cme                         0 / 19        0 / 19        0 / 17        0 / 17    
+   at_t                        4 / 19        4 / 19        3 / 17     none filed   
+   charter_communications      0 / 16        0 / 16        1 / 14        0 / 13    
+   delta                       2 / 17        2 / 18        4 / 16        2 / 16    
+   hertz                       0 / 12        0 / 10        0 / 10        0 / 7     
+   in all 508 company-years: 35 restated (6.9%), 21 changed only by rounding, 452 unchanged
+   largest changes:
+   at_t       net income   2008-12-31: first 12,867m (filed 2010-02-25), latest -2,625m (filed 2011-03-01), -120.4%
+   at_t       revenue      2021-12-31: first 168,864m (filed 2022-02-16), latest 134,038m (filed 2024-02-23), -20.6%
+   at_t       revenue      2020-12-31: first 171,760m (filed 2021-02-25), latest 143,050m (filed 2023-02-13), -16.7%
+   delta      net income   2017-12-31: first 3,577m (filed 2018-02-23), latest 3,205m (filed 2020-02-13), -10.4%
+   delta      equity       2017-12-31: first 13,910m (filed 2018-02-23), latest 12,530m (filed 2021-02-12), -9.9%
+   delta      equity       2016-12-31: first 12,287m (filed 2017-02-13), latest 11,279m (filed 2020-02-13), -8.2%
+
+2. Filing lag: days from the end of a period to the first filing that reports it
+   company                  10-K median   min   max  10-Q median   min   max
+   costco                            45    38    54           25    24    39
+   adobe                             53    45    56           26    17    35
+   jpmorgan                          55    44    60           34    29    41
+   cme                               58    56    62           35    23    66
+   at_t                              51    40    60           34    21    41
+   charter_communications            32    27    55           30    24    40
+   delta                             43    36    63           13     8    35
+   hertz                             56    38    65           37    25    43
+   all 10-Ks (125): median 51 days, 90th percentile 59, max 65
+   all 10-Qs (393): median 31 days, 90th percentile 38, max 66
+
+3. As of a date: Delta&#x27;s revenue for 2016 and net income for 2017
+   revenue 2016     as of 2017-01-31: not yet public
+   revenue 2016     as of 2017-06-30: 39,639m (filed 2017-02-13, 10-K)
+   revenue 2016     as of 2018-06-30: 39,639m (filed 2018-02-23, 10-K)
+   revenue 2016     as of 2019-06-30: 39,450m (filed 2019-02-15, 10-K)
+   revenue 2016     as of 2026-12-01: 39,450m (filed 2019-02-15, 10-K)
+   net income 2017  as of 2017-01-31: not yet public
+   net income 2017  as of 2017-06-30: not yet public
+   net income 2017  as of 2018-06-30: 3,577m (filed 2018-02-23, 10-K)
+   net income 2017  as of 2019-06-30: 3,205m (filed 2019-02-15, 10-K)
+   net income 2017  as of 2026-12-01: 3,205m (filed 2020-02-13, 10-K)
+
+4. A screen run on 2021-06-30 with today&#x27;s file instead of what was known then (all eight companies)
+   jpmorgan  revenue     2019-12-31: known then 115,399m, today&#x27;s file 115,720m (+0.28%)
+   jpmorgan  revenue     2020-12-31: known then 119,543m, today&#x27;s file 119,951m (+0.34%)
+   cme       net income  2020-12-31: known then 2,105m, today&#x27;s file 2,106m (+0.04%)
+   at_t      revenue     2020-12-31: known then 171,760m, today&#x27;s file 143,050m (-16.72%)</pre>
+
+  <p>In these files, 35 of 508 company-years of the four items were later restated (6.9%), and another 21 changed only by rounding. The restatements cluster: AT&amp;T accounts for 11 and JPMorgan and Delta for 10 each. Its 2008 net income was first reported at +$12,867m and later at −$2,625m, after a 10-K filed in 2011 applied a change in its accounting for pension gains and losses to earlier years. Its revenue for 2020 and 2021 fell by 17% and 21% when later reports excluded businesses it had since separated. Delta's 2017 net income went from $3,577m to $3,205m when new accounting standards adopted in 2018 were applied to earlier years. Costco, CME and Hertz restated almost nothing. A data set whose errors concentrate in a few companies at a few dates is exactly what can make a strategy look clever: it is the companies with big accounting events that move.</p>
+  <p>Filing lags are short but not zero. Across 125 10-Ks the median lag is 51 days and the longest 65; across 393 10-Qs the median is 31 days and the longest 66. Delta is fast: its quarterly reports come a median 13 days after the quarter ends. A test that forms portfolios on 31 December using that year's annual figures is using numbers that, for these companies, were filed between late January and early March. One subtlety is that "first reported" here means first reported <i>in this file</i>. Structured XBRL data began in 2009–2011, so a company's earlier years first appear as comparatives in a later 10-K. Costco's fiscal 2008 net income first appears in a filing of October 2010, two years after it was announced. For years before the structured data, point-in-time research needs the original filings or a commercial database built from them.</p>
+
+  <div class="worked"><div class="w-head">Delta's 2016 revenue, as of five dates</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The versions.</b> Fiscal 2016 ended on 31 December 2016. The 10-K filed on 13 February 2017 reported $39,639m, as did the 10-K filed on 23 February 2018. The 10-K filed on 15 February 2019, under the new revenue standard and a new concept name, reported $39,450m.</li>
+      <li><b>31 January 2017.</b> No version filed: unknown.</li>
+      <li><b>30 June 2017 and 30 June 2018.</b> $39,639m.</li>
+      <li><b>30 June 2019 and today.</b> $39,450m.</li>
+      <li><b>The concept chain matters.</b> A lookup on <code>Revenues</code> alone would never see the restated value. One on the new concept alone would have no value before 2019 and would report $39,450m as if it had always been known.</li>
+    </ol>
+    <div class="answer">A screen run on 30 June 2017 must use $39,639m. Using today's $39,450m is a small error here, 0.5%, but the same lookup on AT&amp;T's 2020 revenue on 30 June 2021 would use $143,050m instead of the $171,760m then known: a 16.7% error, in the direction that makes a later spin-off look predictable.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🗂️</span><h4>Fact Explorer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-facts"></div></div>
+
+  <details class="deep"><summary>How much lag to assume when you have no filing dates</summary><div class="deep-body">
+    <p>Many data sets give a fiscal period but no filing date. The safe approach is a lag at least as long as the slowest legal deadline for the companies in the sample. U.S. rules give the largest companies 60 days after the year-end to file a 10-K and smaller ones 75 or 90, with shorter deadlines for 10-Qs. Academic studies often go further: a classic convention is to use accounting data for a fiscal year ending in calendar year \(t\) only from the end of June of year \(t+1\), which covers almost every filer and leaves no doubt. A long lag makes data a little stale, which costs a little performance. A short one risks look-ahead, which can invalidate the whole result. When in doubt, be stale. Then test how sensitive the result is: if it disappears when the lag goes from three months to six, it probably depended on information not yet public.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE1.3</span>
+    <ol>
+      <li>In the Fact Explorer, select AT&amp;T, revenue, fiscal 2021. What was known in June 2022, in June 2023 and today, and when did the change appear?</li>
+      <li>A backtest ranks the eight companies on 31 March each year using the previous year's annual net income from today's file. Name the two separate errors, and give one company-year from this chapter where each matters.</li>
+      <li>Why does "first reported" for Costco's fiscal 2008 not mean "known in 2008", and what does that imply for a test starting in 2005 built only from these files?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> June 2022: $168,864m (filed 2022-02-16). June 2023 and today: $134,038m, first filed in the 10-K of 2023-02-13 and repeated in 2024. The restated figure excludes businesses AT&amp;T had separated by then.</p>
+      <p><b>2.</b> Restatement: today's values replace what was known, for example Delta's 2017 net income: a ranking on 31 March 2018 should use $3,577m (filed 2018-02-23), but today's file gives $3,205m, restated in February 2019. Timing: on 31 March, a 10-K filed later is not yet public. The longest 10-K lag here is 65 days, so for a December year-end every annual report was out by 31 March, but a March ranking based on a fiscal year ending in late January or February would not be safe.</p>
+      <p><b>3.</b> Costco's fiscal 2008 figures first appear in these files in October 2010, as comparatives in a later 10-K: the structured data began then. The figure was public in 2008 in the original filing, which is not in this file. A test from 2005 has no point-in-time data for those years and would need the original filings, or must start once the structured data begin.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Point-in-time data">
+    <div class="q" data-answer="1">
+      <div class="q-text">An as-of lookup must filter versions on…</div>
+      <div class="q-opts"><button class="q-opt">The period's end date</button><button class="q-opt">The filing date</button><button class="q-opt">The fy tag</button><button class="q-opt">The frame</button></div>
+      <div class="q-explain">A period can end long before anyone reports it.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Of 508 company-years of revenue, net income, total assets and equity, how many were later restated (beyond rounding)?</div>
+      <div class="q-opts"><button class="q-opt">0</button><button class="q-opt">5</button><button class="q-opt">152</button><button class="q-opt">35</button></div>
+      <div class="q-explain">35 restated (6.9%), 21 changed only by rounding.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The median lag from year-end to 10-K filing across the eight companies is about…</div>
+      <div class="q-opts"><button class="q-opt">51 days</button><button class="q-opt">5 days</button><button class="q-opt">120 days</button><button class="q-opt">365 days</button></div>
+      <div class="q-explain">Median 51 days, longest 65.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">AT&amp;T's 2008 net income changed from +$12.9bn to −$2.6bn because…</div>
+      <div class="q-opts"><button class="q-opt">A typing error</button><button class="q-opt">A currency conversion</button><button class="q-opt">A change in pension accounting applied to earlier years</button><button class="q-opt">The SEC corrected it</button></div>
+      <div class="q-explain">A change of accounting method applied to earlier years can reverse the sign of a year's profit.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="checks">
+  <div class="section-head">
+    <span class="section-num">RE1.4</span>
+    <div><h2>Validation Checks</h2><p>Accounting identities, quarters that must add up, signs, jumps, and the quirks of rate files.</p></div>
+  </div>
+
+  <p class="lead-p">Data can be wrong in ways no parser notices. A value may be tagged with the wrong date. A total may leave out an item classed between liabilities and equity. A later filing may overwrite good numbers with bad ones. Validation checks turn what must be true into code: assets equal liabilities plus equity; three quarters add up to nine months; a loss means negative earnings per share. Two rules make checks useful rather than dangerous. A check <b>reports</b> and never repairs: the fix, if any, is a decision for a person who has read the filing. And a check states its <b>tolerance</b>: figures rounded to the nearest million cannot be expected to add up to the dollar.</p>
+
+  <div class="defn"><span class="defn-term">Hard and soft checks</span><p>A <b>hard</b> check tests something that must hold, such as the balance-sheet identity; a failure is an error in the data or in your reading of it. A <b>soft</b> check flags something unusual, such as revenue falling by half; a flag is a question, often with a real answer (a pandemic, an acquisition), not an error.</p></div>
+  <div class="defn"><span class="defn-term">Temporary (mezzanine) equity</span><p>Shares that the holder can force the company to buy back, such as some preferred stock or redeemable minority stakes, are shown between liabilities and equity. Then liabilities plus equity is less than the total, and a two-part identity fails for a good reason.</p></div>
+
+  <div class="eq"><span class="eq-label">Checks with tolerances</span>
+    $$\begin{aligned} \big|\,A - (L + M + E)\,\big| &amp;\le \tau \\ \big|\,N_9 - (Q_1 + Q_2 + Q_3)\,\big| &amp;\le \tau \\ \text{flag if } \left|\frac{x_t}{x_{t-1}} - 1\right| &amp;&gt; \theta \end{aligned}$$
+    <dl class="eq-legend"><dt>\(A, L, E\)</dt><dd>total assets, liabilities, equity</dd><dt>\(M\)</dt><dd>temporary (mezzanine) equity, if any</dd><dt>\(N_9, Q_i\)</dt><dd>nine months to date and the three quarters</dd><dt>\(\tau, \theta\)</dt><dd>a tolerance in dollars and a jump threshold</dd></dl>
+    <p class="eq-plain">The tolerance should match how the numbers were rounded: a company reporting in millions can differ by a million or two from rounding alone. The jump threshold sets how much a person reviews; it does not decide what is wrong.</p>
+  </div>
+
+  <pre data-lang="python" data-title="checks.py: identities, quarters, signs, jumps and rate-file checks">&quot;&quot;&quot;Validation checks on the company facts and on three rate files. A check never fixes data: it reports
+what it found so that a person can decide. Run: python checks.py re.json AAA10Y.csv BAMLH0A3HYC.csv par2026.csv&quot;&quot;&quot;
+import sys, csv, datetime as dt
+from xbrl import *
+
+def balances(F, c):
+    &quot;&quot;&quot;{(accession, date): value} for a balance-sheet concept.&quot;&quot;&quot;
+    return {(r[ACCN], r[END]): r[VAL] for r in F.get(c, {}).get(&quot;USD&quot;, []) if r[START] is None}
+
+def balance_check(F):
+    &quot;&quot;&quot;Assets = LiabilitiesAndStockholdersEquity for every filing and date that has both.&quot;&quot;&quot;
+    a, le = balances(F, &quot;Assets&quot;), balances(F, &quot;LiabilitiesAndStockholdersEquity&quot;)
+    both = sorted(k for k in a if k in le)
+    return len(both), [(k[1], k[0], a[k], le[k]) for k in both if a[k] != le[k]]
+
+def component_check(F):
+    &quot;&quot;&quot;Liabilities + equity (with non-controlling interests if filed) = the total. None if it cannot run.&quot;&quot;&quot;
+    L, le = balances(F, &quot;Liabilities&quot;), balances(F, &quot;LiabilitiesAndStockholdersEquity&quot;)
+    E = balances(F, &quot;StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest&quot;) or balances(F, &quot;StockholdersEquity&quot;)
+    if not L or not E: return None, &quot;no total liabilities filed&quot; if not L else &quot;no equity total filed&quot;
+    keys = sorted(k for k in le if k in L and k in E)
+    gaps = sorted({k[1]: le[k] - L[k] - E[k] for k in keys}.items())
+    return len(keys), [(d, g) for d, g in gaps if g != 0]
+
+def quarter_groups(F, concepts):
+    &quot;&quot;&quot;[(nine-month end, nine months, [Q1, Q2, Q3])] using the latest value of each.&quot;&quot;&quot;
+    Q, N = versions(F, concepts, &quot;Q&quot;), versions(F, concepts, &quot;N&quot;)
+    out = []
+    for (s, e), vn in sorted(N.items()):
+        qs = sorted((k, vq[-1][VAL]) for k, vq in Q.items() if s &lt;= k[0] and k[1] &lt;= e)
+        if len(qs) == 3 and qs[0][0][0] == s and qs[-1][0][1] == e: out.append((e, vn[-1][VAL], [x for k, x in qs]))
+    return out
+
+def quarter_check(groups, tol=0):
+    &quot;&quot;&quot;Groups where nine months differs from Q1 + Q2 + Q3 by more than tol dollars.&quot;&quot;&quot;
+    return [(e, n9 - sum(qs)) for e, n9, qs in groups if abs(n9 - sum(qs)) &gt; tol]
+
+def sign_check(F):
+    ni = {e: vs[-1][VAL] for (s, e), vs in versions(F, &quot;NetIncomeLoss&quot;, &quot;A&quot;).items()}
+    eps = {e: vs[-1][VAL] for (s, e), vs in versions(F, &quot;EarningsPerShareDiluted&quot;, &quot;A&quot;, unit=&quot;USD/shares&quot;).items()}
+    keys = sorted(e for e in ni if e in eps)
+    return len(keys), [(e, ni[e], eps[e]) for e in keys if (ni[e] &lt; 0) != (eps[e] &lt; 0)]
+
+def annual_revenue(F):
+    return sorted((e, vs[-1][VAL]) for (s, e), vs in versions(F, REVENUE, &quot;A&quot;, forms=ANNUAL_FORMS).items())
+
+def jump_check(A, thr=0.4):
+    &quot;&quot;&quot;Years whose value is more than thr above or below the year before: for a person to review.&quot;&quot;&quot;
+    return [(e, b / a - 1) for (d, a), (e, b) in zip(A, A[1:]) if abs(b / a - 1) &gt; thr]
+
+def read_fred(path):
+    rows = list(csv.reader(open(path, encoding=&quot;utf-8&quot;, newline=&quot;&quot;)))
+    vals = [(d, None if x.strip() in (&quot;&quot;, &quot;.&quot;) else float(x)) for d, x in rows[1:]]   # FRED: &#x27;&#x27; here, &#x27;.&#x27; in the API
+    return rows[0], vals
+
+if __name__ == &quot;__main__&quot;:
+    D = load(sys.argv[1])
+    print(&quot;1. Assets = liabilities and equity, in every filing and at every balance-sheet date&quot;)
+    for name, v in D.items():
+        n, bad = balance_check(v[&quot;facts&quot;])
+        print(f&quot;   {name:24s}{n:&gt;5d} pairs, {len(bad)} differ&quot; +
+              &quot;&quot;.join(f&quot;; {d} in {a}: assets {money(x)}, total {money(y)}&quot; for d, a, x, y in bad))
+
+    print(&quot;\n2. Liabilities + equity (including non-controlling interests) = the total, where all three are filed&quot;)
+    for name, v in D.items():
+        n, gaps = component_check(v[&quot;facts&quot;])
+        if n is None: print(f&quot;   {name:24s}cannot check: {gaps}&quot;); continue
+        print(f&quot;   {name:24s}{n:&gt;5d} pairs, {len(gaps)} with a gap&quot; + (f&quot;; latest {money(gaps[-1][1])} on {gaps[-1][0]}&quot; if gaps else &quot;&quot;))
+
+    print(&quot;\n3. Quarters add up: Q1 + Q2 + Q3 = nine months to date (latest values), exactly and within $1m&quot;)
+    for name, v in D.items():
+        out = []
+        for item, concepts in ((&quot;net income&quot;, &quot;NetIncomeLoss&quot;), (&quot;revenue&quot;, REVENUE)):
+            g = quarter_groups(v[&quot;facts&quot;], concepts); b0, b1 = quarter_check(g), quarter_check(g, 1e6)
+            out.append(f&quot;{item} {len(b0)}/{len(g)}, {len(b1)} beyond $1m&quot; +
+                       &quot;&quot;.join(f&quot; ({money(x)} to {e})&quot; for e, x in b1))
+        print(f&quot;   {name:24s}&quot; + &quot;; &quot;.join(out))
+
+    print(&quot;\n4. Signs: diluted EPS has the same sign as net income (full years)&quot;)
+    for name, v in D.items():
+        n, bad = sign_check(v[&quot;facts&quot;])
+        print(f&quot;   {name:24s}{n:&gt;4d} years, {len(bad)} disagree&quot; +
+              &quot;&quot;.join(f&quot;: {e} net income {money(x)}, EPS {y:.2f}&quot; for e, x, y in bad))
+
+    print(&quot;\n5. Jumps for a person to review: annual revenue more than 40% above or below the year before&quot;)
+    for name, v in D.items():
+        flags = jump_check(annual_revenue(v[&quot;facts&quot;]))
+        if flags: print(f&quot;   {name:24s}&quot; + &quot;, &quot;.join(f&quot;{e[:4]} {x:+.0%}&quot; for e, x in flags))
+
+    print(&quot;\n6. Rate files&quot;)
+    series = {}
+    for path in sys.argv[2:4]:
+        head, vals = read_fred(path)
+        dates = [d for d, x in vals]; miss = [d for d, x in vals if x is None]
+        ok = all(a &lt; b for a, b in zip(dates, dates[1:])); xs = [x for d, x in vals if x is not None]
+        print(f&quot;   {head[1]:12s}{len(vals):&gt;6,} rows {dates[0]} to {dates[-1]}, dates increasing: {ok}, &quot;
+              f&quot;empty {len(miss)} (e.g. {&#x27;, &#x27;.join(miss[-3:])}), range {min(xs):.2f} to {max(xs):.2f}&quot;)
+        series[head[1]] = dict(vals)
+    a, b = series[&quot;AAA10Y&quot;], series[&quot;BAMLH0A3HYC&quot;]
+    lo = max(min(a), min(b)); common = [d for d in a if d &gt;= lo and d in b]
+    only_b = [d for d in b if d &gt;= lo and d not in a]
+    wk = sum(1 for d in only_b if dt.date.fromisoformat(d).weekday() &gt;= 5)
+    both = [d for d in common if a[d] is not None and b[d] is not None]
+    print(f&quot;   from {lo}: {len(common)} dates in both, {len([d for d in a if d &gt;= lo and d not in b])} only in AAA10Y, &quot;
+          f&quot;{len(only_b)} only in the high-yield file ({wk} of them weekends: {&#x27;, &#x27;.join(only_b[:3])}...); {len(both)} with both values&quot;)
+    rows = list(csv.reader(open(sys.argv[4], encoding=&quot;utf-8&quot;, newline=&quot;&quot;)))
+    d0 = [dt.datetime.strptime(r[0], &quot;%m/%d/%Y&quot;).date() for r in rows[1:]]
+    print(f&quot;   Treasury par curve: {len(rows) - 1} rows, dates written month/day/year, newest first: &quot;
+          f&quot;{all(x &gt; y for x, y in zip(d0, d0[1:]))}; {len(rows[0]) - 1} maturities: {&#x27;, &#x27;.join(rows[0][1:])}&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python checks.py re.json AAA10Y.csv BAMLH0A3HYC.csv par2026.csv">1. Assets = liabilities and equity, in every filing and at every balance-sheet date
+   costco                    138 pairs, 0 differ
+   adobe                     140 pairs, 0 differ
+   jpmorgan                  145 pairs, 1 differ; 2009-12-31 in 0000950123-10-074254: assets 2,119,673m, total 2,031,989m
+   cme                       142 pairs, 0 differ
+   at_t                      148 pairs, 0 differ
+   charter_communications    126 pairs, 0 differ
+   delta                     132 pairs, 0 differ
+   hertz                      85 pairs, 0 differ
+
+2. Liabilities + equity (including non-controlling interests) = the total, where all three are filed
+   costco                    122 pairs, 0 with a gap
+   adobe                     140 pairs, 0 with a gap
+   jpmorgan                   36 pairs, 0 with a gap
+   cme                        51 pairs, 3 with a gap; latest 82m on 2013-03-31
+   at_t                        2 pairs, 0 with a gap
+   charter_communications  cannot check: no total liabilities filed
+   delta                   cannot check: no total liabilities filed
+   hertz                      52 pairs, 2 with a gap; latest 1,433m on 2021-09-30
+
+3. Quarters add up: Q1 + Q2 + Q3 = nine months to date (latest values), exactly and within $1m
+   costco                  net income 0/16, 0 beyond $1m; revenue 0/16, 0 beyond $1m
+   adobe                   net income 0/16, 0 beyond $1m; revenue 0/16, 0 beyond $1m
+   jpmorgan                net income 0/18, 0 beyond $1m; revenue 1/18, 1 beyond $1m (-47m to 2019-09-30)
+   cme                     net income 0/14, 0 beyond $1m; revenue 0/18, 0 beyond $1m
+   at_t                    net income 2/18, 2 beyond $1m (108m to 2009-09-30) (-4,099m to 2017-09-30); revenue 1/18, 1 beyond $1m (-3,893m to 2017-09-30)
+   charter_communications  net income 0/12, 0 beyond $1m; revenue 0/17, 0 beyond $1m
+   delta                   net income 7/18, 0 beyond $1m; revenue 3/17, 0 beyond $1m
+   hertz                   net income 2/9, 0 beyond $1m; revenue 5/11, 0 beyond $1m
+
+4. Signs: diluted EPS has the same sign as net income (full years)
+   costco                    18 years, 0 disagree
+   adobe                     19 years, 0 disagree
+   jpmorgan                  19 years, 0 disagree
+   cme                       19 years, 0 disagree
+   at_t                      19 years, 0 disagree
+   charter_communications    12 years, 0 disagree
+   delta                     18 years, 0 disagree
+   hertz                     10 years, 1 disagree: 2021-12-31 net income 365m, EPS -0.27
+
+5. Jumps for a person to review: annual revenue more than 40% above or below the year before
+   jpmorgan                2009 +49%
+   cme                     2008 +46%
+   charter_communications  2016 +197%, 2017 +43%
+   delta                   2020 -64%, 2021 +75%, 2022 +69%
+   hertz                   2020 -46%
+
+6. Rate files
+   AAA10Y      11,469 rows 1983-01-03 to 2026-12-17, dates increasing: True, empty 482 (e.g. 2026-10-12, 2026-11-11, 2026-11-26), range -0.44 to 3.20
+   BAMLH0A3HYC    794 rows 2023-12-19 to 2026-12-17, dates increasing: True, empty 8 (e.g. 2025-04-18, 2025-12-25, 2026-01-01), range 6.90 to 14.17
+   from 2023-12-19: 783 dates in both, 0 only in AAA10Y, 11 only in the high-yield file (11 of them weekends: 2023-12-31, 2024-03-31, 2024-06-30...); 747 with both values
+   Treasury par curve: 242 rows, dates written month/day/year, newest first: True; 14 maturities: 1 Mo, 1.5 Month, 2 Mo, 3 Mo, 4 Mo, 6 Mo, 1 Yr, 2 Yr, 3 Yr, 5 Yr, 7 Yr, 10 Yr, 20 Yr, 30 Yr</pre>
+
+  <p>The checks found real problems, and each has a cause that can be traced in the file.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Finding</th><th>Cause</th></tr></thead>
+    <tbody>
+      <tr><td>JPMorgan, 2009 year-end: assets $2,119,673m vs total $2,031,989m</td><td>One 10-Q (filed 2010-08-06) mis-tagged assets</td></tr>
+      <tr><td>AT&amp;T, 2017 nine months: quarters $4.1bn too large</td><td>The 10-K of 2020-02-20 tagged 2017's quarters with 2018's figures</td></tr>
+      <tr><td>AT&amp;T, 2009 nine months: gap $108m</td><td>Quarters restated in 2011, nine-month total never refiled</td></tr>
+      <tr><td>Hertz, 2021-09-30: gap $1,433m</td><td>Temporary equity: preferred stock</td></tr>
+      <tr><td>CME, 2012–2013: gaps of about $82m</td><td>Redeemable non-controlling interest</td></tr>
+      <tr><td>Hertz, 2021: profit but negative EPS</td><td>Income to common shareholders was −$84m</td></tr>
+      <tr><td>Delta, Hertz: differences of $1m</td><td>Rounding to the nearest million</td></tr>
+      <tr><td>Charter, Delta: component check cannot run</td><td>No total-liabilities figure filed</td></tr>
+    </tbody>
+  </table></div>
+  <p>The AT&amp;T case deserves a second look, because it defeats the most common cleaning rule. The 10-K filed in February 2020 reported quarterly net income for 2017 as $4,662m, $5,132m and $4,718m, which are exactly 2018's quarters. Because "take the latest filing" is the usual way to choose among versions, this one mistake replaced three correct values that had been repeated in five earlier filings. Only the check that quarters add up to the nine months, whose own latest version was correct, revealed it. The 2009 gap has a different cause: the 2011 restatement changed the three quarters (to $3,091m, $3,162m and $3,155m) but no later filing repeated the nine-month total, so the "latest" values belong to two different vintages. Rate files have their own checks. AAA10Y has 482 empty rows, all on holidays when no value was published; older FRED downloads and the FRED API mark these with "." instead. The CCC spread file has 11 dates the Aaa file lacks, all month-ends falling on weekends. The Treasury file writes dates month first, lists the newest first, and mixes styles in its column names ("1 Mo", "1.5 Month"), so code should find maturities by name, never by position.</p>
+
+  <div class="worked"><div class="w-head">Hertz's balance sheet on 30 September 2021</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The identity holds.</b> Total assets $19,593m; liabilities and equity $19,593m.</li>
+      <li><b>The parts do not.</b> Liabilities $13,942m, equity including non-controlling interests $4,218m: \(19{,}593 - 13{,}942 - 4{,}218 = \$1{,}433\text{m}\) unaccounted for.</li>
+      <li><b>Look in the same filing.</b> It also reports <code>TemporaryEquityCarryingAmountAttributableToParent</code> of $1,433m at that date, with 1,500,000 shares of liquidation value $1,000 each: preferred stock classed outside equity.</li>
+      <li><b>Write the check properly.</b> \(A = L + M + E\), where \(M\) is temporary equity, defaulting to zero only when the company files none.</li>
+    </ol>
+    <div class="answer">The failed check was right to fail, and the data were right too: the check was incomplete. Many check failures end this way, and the fix belongs in the check, written down with the reason, not in the data.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🧪</span><h4>Data Checks Workbench</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-checks"></div></div>
+
+  <details class="deep"><summary>Joining series with different calendars</summary><div class="deep-body">
+    <p>To study the CCC spread against the Aaa spread, the two series must be matched by date, and there are three common mistakes. Forward-filling holidays creates days with a change of exactly zero, which lowers measured volatility and biases correlations. Keeping weekend month-ends from one file and not the other gives a few "daily" changes that span three days. And an outer join that silently fills gaps hides the problem. The careful approach is to keep only dates with a value in both files (747 here from December 2023), compute changes between consecutive kept dates, and record how many days each change spans. If the analysis needs a regular calendar, say so and build it explicitly, with the rule for empty days written down.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE1.4</span>
+    <ol>
+      <li>CME on 31 March 2013: total assets $42,421.8m, liabilities $20,783.8m, equity including non-controlling interests $21,555.8m. Find the gap and suggest what it is, given that the 2012 year-end filing reports a redeemable non-controlling interest of $80.8m.</li>
+      <li>In the Workbench, choose Delta and raise the tolerance from $0m to $1m. How many quarterly flags disappear? Then choose AT&amp;T and raise it to $100m: which flags remain, and why should they?</li>
+      <li>Set the jump threshold to 25%. Which companies are flagged, and for which ones can you name the real event without opening a filing?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(42{,}421.8 - 20{,}783.8 - 21{,}555.8 = \$82.2\text{m}\). Most likely the redeemable non-controlling interest, about $81m a quarter earlier, classed as temporary equity. Confirm in the filing.</p>
+      <p><b>2.</b> All ten flags (seven for net income, three for revenue) disappear: they are $1m rounding differences. At $100m, AT&amp;T's three flags remain: the 2017 gaps of −$4,099m and −$3,893m (the mis-tagged quarters) and the 2009 gap of $108m (mixed vintages). They are genuine data problems, which a sensible tolerance should not hide.</p>
+      <p><b>3.</b> Adobe 2010 (+29%), JPMorgan 2009 (+49%), CME 2008 (+46%), Charter 2016 (+197%) and 2017 (+43%), Delta 2020 (−64%), 2021 (+75%) and 2022 (+69%), and Hertz 2020 (−46%) and 2021 (+40%). Costco and AT&amp;T are not flagged. Delta's and Hertz's moves are the pandemic and the recovery from it. The others are candidates for acquisitions or accounting changes, which a person should confirm in the filings rather than assume. AT&amp;T's restated revenue does not trip the check at all, because today's file restates the neighbouring years consistently: a check on the latest values cannot see a restatement.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Validation checks">
+    <div class="q" data-answer="2">
+      <div class="q-text">A check finds that a company's quarters do not add up to the nine months. The right response is to…</div>
+      <div class="q-opts"><button class="q-opt">Replace the nine-month value with the sum</button><button class="q-opt">Drop the company</button><button class="q-opt">Report it, read the filings, and decide with the reason recorded</button><button class="q-opt">Increase the tolerance until it passes</button></div>
+      <div class="q-explain">Checks report; people decide, and write down why.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">AT&amp;T's 2017 quarters were wrong in today's file because…</div>
+      <div class="q-opts"><button class="q-opt">A later filing tagged them with 2018's figures, and the latest version wins</button><button class="q-opt">They were restated for pensions</button><button class="q-opt">They were in thousands</button><button class="q-opt">The fourth quarter was missing</button></div>
+      <div class="q-explain">"Take the latest" let one tagging error overwrite five correct earlier versions.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Hertz's liabilities plus equity fell $1,433m short of its total because…</div>
+      <div class="q-opts"><button class="q-opt">Of rounding</button><button class="q-opt">Of a tagging error</button><button class="q-opt">Assets were overstated</button><button class="q-opt">Preferred stock was classed as temporary equity, between the two</button></div>
+      <div class="q-explain">The check was incomplete; the data were right.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">The 11 dates in the CCC spread file but not in the Aaa file are…</div>
+      <div class="q-opts"><button class="q-opt">Holidays</button><button class="q-opt">Month-ends falling on weekends</button><button class="q-opt">Errors</button><button class="q-opt">Days with missing values</button></div>
+      <div class="q-explain">The index publishes month-end values even on weekends.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="fetching">
+  <div class="section-head">
+    <span class="section-num">RE1.5</span>
+    <div><h2>Polite, Repeatable Fetching</h2><p>Rate limits, a declared User-Agent, back-off with jitter, caching, and testing pipeline code written with AI.</p></div>
+  </div>
+
+  <p class="lead-p">Public data servers are shared, and they protect themselves. The SEC's published fair-access policy for EDGAR asks automated clients to send no more than 10 requests a second, and to declare who they are in a User-Agent header with a name and a contact address. Clients that ignore this are refused or blocked. A research pipeline will be run many times: once to build the data, again when it crashes halfway, and again whenever new data are published. So the fetcher must be <b>polite</b>, staying below the limit and backing off when refused. It must be <b>resilient</b>, retrying transient errors and reporting what it could not get. And it must be <b>idempotent</b>: running it twice gives the same files as running it once, without downloading them twice.</p>
+
+  <div class="defn"><span class="defn-term">Exponential back-off with jitter</span><p>After a failed attempt, wait before retrying, doubling the wait each time and adding a random amount. Doubling gives a struggling server time to recover; the random part stops many clients that failed together from retrying together. If the server says how long to wait (a Retry-After header), wait that long.</p></div>
+  <div class="defn"><span class="defn-term">Idempotent step</span><p>A step that leaves the same result however many times it runs. A fetcher is idempotent if it skips files already in its cache and writes each new file completely or not at all: write to a temporary name, then rename, so that a crash never leaves half a file that looks complete.</p></div>
+
+  <div class="eq"><span class="eq-label">The limit and the wait</span>
+    $$\begin{aligned} n(t) &amp;= \#\{\text{requests in } (t - 1\,\text{s},\ t\,]\} \le 10 \\ d_k &amp;= b \cdot 2^{k} \cdot (1 + U_k),\quad U_k \sim \text{Uniform}[0, 1) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(n(t)\)</dt><dd>requests the server has received in the last second</dd><dt>\(d_k\)</dt><dd>wait before retry \(k + 1\), after \(k\) failed retries</dd><dt>\(b\)</dt><dd>base wait, here 0.5 seconds</dd></dl>
+    <p class="eq-plain">The limit applies to any rolling second, not to each clock second, so a client that sends 10 requests at the end of one second and 10 at the start of the next is over it. With \(b = 0.5\) s the waits are 0.5–1, 1–2, 2–4 and 4–8 seconds, so a request that fails five times has waited between 7.5 and 15 seconds before the client gives up and records the failure.</p>
+  </div>
+
+  <p>The simulation below runs a client against a mock server inside the program, with no network. The server's rules are assumptions of the simulation: at most 10 requests in any rolling second, a refusal (429, with Retry-After of 1 second) above that, a 10-minute block after more than 20 refusals in a minute, 403 without a User-Agent, and a set chance of a transient error (503). The client sends at a fixed rate and has a retry policy and a cache. A seeded random generator makes every run repeatable.</p>
+
+  <pre data-lang="python" data-title="fetcher.py: a client and a rate-limited mock server, simulated in process">&quot;&quot;&quot;A simulated download of many files from a rate-limited server: an in-process mock server and a client
+with a rate, a retry policy, a cache and a User-Agent. No network is used. The server&#x27;s rules are this
+simulation&#x27;s assumptions: at most 10 requests in any rolling second (the limit the SEC publishes for EDGAR),
+a 429 with Retry-After of 1 s above it, a 10-minute block after more than 20 refusals in a minute, 403
+without a User-Agent, and a chance of a transient 503. Run: python fetcher.py&quot;&quot;&quot;
+import heapq
+from collections import deque
+
+LIMIT, WINDOW, BLOCK_AFTER, BLOCK_MS, LATENCY, MAX_TRIES, BASE = 10, 1000, 20, 600_000, 120, 5, 500
+
+def mulberry32(seed):
+    &quot;&quot;&quot;A small seeded random generator, chosen because it is easy to reproduce exactly in JavaScript.&quot;&quot;&quot;
+    a = seed &amp; 0xFFFFFFFF
+    def r():
+        nonlocal a
+        a = (a + 0x6D2B79F5) &amp; 0xFFFFFFFF
+        t = ((a ^ (a &gt;&gt; 15)) * (a | 1)) &amp; 0xFFFFFFFF
+        t = ((t + (((t ^ (t &gt;&gt; 7)) * (t | 61)) &amp; 0xFFFFFFFF)) &amp; 0xFFFFFFFF) ^ t
+        return ((t ^ (t &gt;&gt; 14)) &amp; 0xFFFFFFFF) / 4294967296
+    return r
+
+class MockServer:
+    def __init__(self, p_fail, rng):
+        self.p_fail, self.rng, self.recent, self.refused, self.blocked_until = p_fail, rng, deque(), deque(), -1
+    def get(self, t, user_agent):
+        if not user_agent or t &lt; self.blocked_until: return 403
+        while self.recent and self.recent[0] &lt;= t - WINDOW: self.recent.popleft()
+        if len(self.recent) &gt;= LIMIT:
+            self.refused.append(t)
+            while self.refused[0] &lt;= t - 60_000: self.refused.popleft()
+            if len(self.refused) &gt; BLOCK_AFTER: self.blocked_until = t + BLOCK_MS
+            return 429
+        self.recent.append(t)
+        return 503 if self.rng() &lt; self.p_fail else 200
+
+def simulate(n, rate, policy, p_fail, user_agent=True, cached=0, seed=7):
+    &quot;&quot;&quot;n files, of which `cached` are already on disk; the client sends at most `rate` requests a second.
+    policy: &#x27;none&#x27; (give up on any error), &#x27;immediate&#x27; (retry at once) or &#x27;backoff&#x27; (wait Retry-After, or
+    500 ms x 2^attempt x (1 + a random fraction), up to 5 tries). Returns counts and the time of each request.&quot;&quot;&quot;
+    rng = mulberry32(seed); server = MockServer(p_fail, rng)
+    gap = 1000 / rate; queue = [(0.0, i, 0) for i in range(cached, n)]; heapq.heapify(queue)
+    send_at, log = 0.0, []
+    got = gave_up = 0
+    while queue:
+        ready, f, tries = heapq.heappop(queue)
+        t = max(ready, send_at); send_at = t + gap
+        status = server.get(t, user_agent); log.append((t, status))
+        if status == 200: got += 1; continue
+        if policy == &quot;none&quot; or status == 403 or tries + 1 &gt;= MAX_TRIES: gave_up += 1; continue
+        wait = 0 if policy == &quot;immediate&quot; else (1000 if status == 429 else BASE * 2 ** tries * (1 + rng()))
+        heapq.heappush(queue, (t + LATENCY + wait, f, tries + 1))
+    end = (log[-1][0] + LATENCY) if log else 0
+    count = lambda s: sum(1 for x in log if x[1] == s)
+    return dict(requests=len(log), ok=got, failed=gave_up, s429=count(429), s503=count(503), s403=count(403),
+                seconds=end / 1000, busiest=busiest(log), log=log)
+
+def busiest(log):
+    &quot;&quot;&quot;Most requests the server received (accepted or not) in any rolling second.&quot;&quot;&quot;
+    ts, best, j = [t for t, s in log], 0, 0
+    for i, t in enumerate(ts):
+        while ts[j] &lt;= t - WINDOW: j += 1
+        best = max(best, i - j + 1)
+    return best
+
+if __name__ == &quot;__main__&quot;:
+    N = 200
+    runs = [(&quot;No User-Agent, 8 a second, back-off&quot;, dict(rate=8, policy=&quot;backoff&quot;, p_fail=0.02, user_agent=False)),
+            (&quot;50 a second, no retries&quot;, dict(rate=50, policy=&quot;none&quot;, p_fail=0.02)),
+            (&quot;50 a second, retry at once&quot;, dict(rate=50, policy=&quot;immediate&quot;, p_fail=0.02)),
+            (&quot;12 a second, back-off&quot;, dict(rate=12, policy=&quot;backoff&quot;, p_fail=0.02)),
+            (&quot;8 a second, back-off&quot;, dict(rate=8, policy=&quot;backoff&quot;, p_fail=0.02)),
+            (&quot;8 a second, no retries, 10% errors&quot;, dict(rate=8, policy=&quot;none&quot;, p_fail=0.10)),
+            (&quot;8 a second, back-off, 10% errors&quot;, dict(rate=8, policy=&quot;backoff&quot;, p_fail=0.10)),
+            (&quot;Re-run, all 200 in the cache&quot;, dict(rate=8, policy=&quot;backoff&quot;, p_fail=0.02, cached=N))]
+    print(f&quot;Downloading {N} files from the mock server (limit {LIMIT} requests in any second)&quot;)
+    print(f&quot;{&#x27;client&#x27;:38s}{&#x27;requests&#x27;:&gt;9s}{&#x27;got&#x27;:&gt;5s}{&#x27;failed&#x27;:&gt;7s}{&#x27;429&#x27;:&gt;5s}{&#x27;503&#x27;:&gt;5s}{&#x27;403&#x27;:&gt;5s}{&#x27;busiest s&#x27;:&gt;10s}{&#x27;time s&#x27;:&gt;8s}&quot;)
+    for name, kw in runs:
+        o = simulate(N, **kw)
+        print(f&quot;{name:38s}{o[&#x27;requests&#x27;]:&gt;9d}{o[&#x27;ok&#x27;]:&gt;5d}{o[&#x27;failed&#x27;]:&gt;7d}{o[&#x27;s429&#x27;]:&gt;5d}{o[&#x27;s503&#x27;]:&gt;5d}{o[&#x27;s403&#x27;]:&gt;5d}&quot;
+              f&quot;{o[&#x27;busiest&#x27;]:&gt;10d}{o[&#x27;seconds&#x27;]:&gt;8.1f}&quot;)
+    print(&quot;\nSame settings, five seeds: &#x27;8 a second, back-off, 10% errors&#x27; always gets every file?&quot;)
+    print(&quot;   &quot; + &quot;, &quot;.join(f&quot;seed {s}: {simulate(N, 8, &#x27;backoff&#x27;, 0.10, seed=s)[&#x27;ok&#x27;]}&quot; for s in range(1, 6)))</pre>
+  <pre data-lang="text" data-title="Output: python fetcher.py">Downloading 200 files from the mock server (limit 10 requests in any second)
+client                                 requests  got failed  429  503  403 busiest s  time s
+No User-Agent, 8 a second, back-off         200    0    200    0    0  200         8    25.0
+50 a second, no retries                     200    9    191   21    1  169        50     4.1
+50 a second, retry at once                  222    9    191   21    1  191        50     4.5
+12 a second, back-off                       223   78    122   21    2  122        13    18.6
+8 a second, back-off                        205  200      0    0    5    0         8    25.6
+8 a second, no retries, 10% errors          200  184     16    0   16    0         8    25.0
+8 a second, back-off, 10% errors            214  200      0    0   14    0         8    26.7
+Re-run, all 200 in the cache                  0    0      0    0    0    0         0     0.0
+
+Same settings, five seeds: &#x27;8 a second, back-off, 10% errors&#x27; always gets every file?
+   seed 1: 200, seed 2: 200, seed 3: 200, seed 4: 200, seed 5: 200</pre>
+
+  <p>Each line teaches something. Without a User-Agent, every request is refused, however slow. At 50 a second with no retries, the client got 9 files out of 200 in four seconds: it was refused at once, refused 21 times, blocked, and then failed everything else. Retrying immediately only adds requests to a server that is already refusing. At 12 a second, even with polite back-off, refusals accumulate (about two a second) until the block, and 122 files fail. At 8 a second with back-off, all 200 arrive in 25.6 seconds, with 5 retries after transient errors and a busiest second of 8. With 10% transient errors and no retries, 16 files are simply missing, a silent hole in the data unless the pipeline counts it. With back-off, the same error rate costs 14 extra requests and 1.7 seconds. A re-run with every file in the cache sends nothing. In this simulation exactly 10 a second also works, with no margin at all, and 11 a second fails. Real servers measure time less exactly than a simulation, so leave a margin.</p>
+
+  <div class="worked"><div class="w-head">Planning a larger download (illustrative)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The job.</b> 3,000 company files, a limit of 10 requests a second, and an expected 3% of requests failing transiently.</li>
+      <li><b>Choose the rate.</b> 8 a second, 20% below the limit.</li>
+      <li><b>Expected requests.</b> Each file needs on average \(1 / (1 - 0.03) = 1.031\) attempts, so about \(3{,}000 \times 1.031 = 3{,}093\) requests.</li>
+      <li><b>Expected time.</b> \(3{,}093 / 8 = 387\) seconds, about 6.5 minutes. Retries wait in the queue while other files are fetched, so back-off adds little to the total.</li>
+      <li><b>Files lost.</b> A file fails all five attempts with probability \(0.03^5 \approx 2.4 \times 10^{-8}\): expect none, but count them anyway.</li>
+      <li><b>The cost of rushing.</b> At 50 a second the job would take a minute if the server allowed it. It does not, and a 10-minute block costs ten times what was saved.</li>
+    </ol>
+    <div class="answer">Politeness is cheap. Below the limit, the download is limited by the rate you choose, not by errors. Above it, the download is limited by the server's patience. The cache turns every later run into a check of what is missing, which is the run you will do most often.</div>
+  </div></div>
+
+  <div class="demo"><div class="demo-head"><span>🛰️</span><h4>Fetcher Simulator</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-fetch"></div></div>
+
+  <details class="deep"><summary>A pipeline as steps with declared inputs and outputs</summary><div class="deep-body">
+    <p>The chapter's pipeline has five steps: fetch (raw files), extract (<code>re.json</code>), manifest, check (a report), and analyse. Write each step as a script that reads named inputs and writes named outputs, and never reads anything else. Then the whole pipeline can be described as a graph, and a step needs re-running only when one of its inputs, or its own code, has changed. Build tools such as <code>make</code> do this with file times; hashes from the manifest do it more reliably, because a file can be touched without changing. Keep settings (dates, thresholds, the list of companies) in one configuration file that is itself an input. A reviewer can then rebuild any result from the raw files with one command, and you can change one threshold without rerunning the downloads.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE1.5</span>
+    <ol>
+      <li>With the back-off rule above (base 0.5 s, doubling, a random extra between 0 and 100%), what is the expected total wait before a request is abandoned after five failed attempts?</li>
+      <li>In the Fetcher Simulator, with 200 files and 2% errors, find the highest rate at which back-off still gets every file. Then raise the error rate to 30%. Does the same rate still work?</li>
+      <li>A run crashes after 120 of 200 files. List what has to be true of the fetcher for the re-run to be both safe and cheap.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Waits after attempts 1 to 4 are \(0.5 \times (1, 2, 4, 8)\) seconds times \(1 + U\), whose mean is 1.5: \(0.75 + 1.5 + 3 + 6 = 11.25\) seconds expected, between 7.5 and 15.</p>
+      <p><b>2.</b> 10 a second exactly; at 11, refusals pile up and the client is blocked (135 files arrive). At 30% errors the rate still respects the limit, because retries take later slots in the same queue rather than being sent on top of it: back-off works and all 200 files arrive, after 270 requests and 34.4 seconds instead of about 20.</p>
+      <p><b>3.</b> Files already saved must be complete (written under a temporary name and renamed), the fetcher must skip files in its cache, and the 80 missing files must be identified by comparing the list of wanted files with the cache. Then the re-run fetches only the 80, and a further run fetches nothing.</p>
+    </div></details>
+  </div>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>This chapter's code was written with an AI assistant. The lessons are five real errors in first drafts, found because every step printed counts and was checked against the data, and one deliberately planted error to show what the tests catch.</p>
+  <p><b>Five real errors in first drafts.</b> First, the extractor's check on form names rejected the space in "DEF 14A", so 140 proxy-statement records were counted as malformed; the printed count gave it away. Second, the period-length rules used fixed day ranges that missed Costco's 36-week nine months and 16-week fourth quarters, so no Costco fourth quarter was derived. Third, the first filing-lag table showed every company taking about 780 days to file its 10-K. The code used <code>own.setdefault(accession, max(...))</code> to record the latest period each filing reports, but <code>setdefault</code> never updates a key once it exists, so each filing was assigned the first period it happened to list, often two years earlier. A median lag of 780 days was absurd, and that is why it was investigated. Fourth, the first restatement count was 56; 21 of those were rounding, mostly Adobe's switch from thousands to millions, and the true count is 35. Fifth, a test asserted that every 10-K record tagged fp "FY" covers a full year. It failed on correct data: 206 quarterly records in 10-Ks carry that tag, because, like fy, fp describes the filing. The test was wrong, not the data, and it was rewritten to check that each 10-K reports a full year ending on its own period.</p>
+  <p>The tests check the data and properties that must hold whatever the data: nothing is silently dropped, versions are in filing order with one per filing, an as-of lookup never returns a value filed after the date and returns nothing before the first filing, and the simulated client never exceeds the limit, sends nothing when the cache is full, and repeats exactly with the same seed.</p>
+  <pre data-lang="python" data-title="test_re1.py: data checks and properties of the lookup and the client">&quot;&quot;&quot;Tests for the RE1 pipeline: the data, the point-in-time lookup and the polite client.
+Run: python test_re1.py re.json [module]   (module defaults to xbrl; pass pit_v1 to test the broken version)&quot;&quot;&quot;
+import sys, random, importlib, datetime as dt
+from xbrl import load, versions, kind, fiscal_year, own_period, REVENUE, VAL, FILED, END, ACCN, FORM
+import fetcher
+
+D = load(sys.argv[1])
+as_of = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;xbrl&quot;).as_of
+results = []
+def check(name, failures):
+    results.append((name, failures))
+    print(f&quot;{&#x27;PASS&#x27; if not failures else &#x27;FAIL&#x27;}  {name}&quot; + (&quot;&quot; if not failures else f&quot;  ({len(failures)} failures)&quot;))
+    for f in failures[:3]: print(&quot;      e.g.&quot;, f)
+
+# ---- data ----
+check(&quot;eight companies, nothing malformed or dropped&quot;,
+      [k for k, v in D.items() if v[&quot;stats&quot;][&quot;bad&quot;]] + ([] if len(D) == 8 else [f&quot;{len(D)} companies&quot;]))
+own = {k: own_period(v[&quot;facts&quot;]) for k, v in D.items()}
+check(&quot;every 10-K reports net income for a 52- or 53-week year ending on its own period&quot;,
+      [(k, a) for k, v in D.items() for a in {r[ACCN] for r in v[&quot;facts&quot;][&quot;NetIncomeLoss&quot;][&quot;USD&quot;] if r[FORM] == &quot;10-K&quot;}
+       if not any(r[ACCN] == a and r[END] == own[k][a] and kind(r) == &quot;A&quot; for r in v[&quot;facts&quot;][&quot;NetIncomeLoss&quot;][&quot;USD&quot;])])
+check(&quot;fiscal years of 52/53-week calendars&quot;,
+      [d for d, y in ((&quot;2017-09-03&quot;, 2017), (&quot;2021-01-02&quot;, 2020), (&quot;2020-12-31&quot;, 2020), (&quot;2019-11-29&quot;, 2019))
+       if fiscal_year(d) != y])
+bad = []
+for k, v in D.items():
+    for c in (REVENUE, &quot;NetIncomeLoss&quot;, &quot;Assets&quot;):
+        for key, vs in versions(v[&quot;facts&quot;], c, &quot;A&quot; if c != &quot;Assets&quot; else &quot;I&quot;).items():
+            if [r[FILED] for r in vs] != sorted(r[FILED] for r in vs) or len({r[ACCN] for r in vs}) != len(vs):
+                bad.append((k, key))
+check(&quot;versions are in filing order, one per filing&quot;, bad)
+
+# ---- point in time: properties that hold whatever the data ----
+rnd = random.Random(1); after, before, latest, n = [], [], [], 0
+for k, v in D.items():
+    for c in (REVENUE, &quot;NetIncomeLoss&quot;):
+        for key, vs in versions(v[&quot;facts&quot;], c, &quot;A&quot;).items():
+            first = vs[0][FILED]
+            for _ in range(5):
+                d = (dt.date.fromisoformat(key[1]) + dt.timedelta(days=rnd.randint(-30, 3000))).isoformat()
+                r = as_of(vs, d); n += 1
+                if r is not None and r[FILED] &gt; d: after.append((k, key[1], d, r[FILED]))
+                if d &lt; first and r is not None: before.append((k, key[1], d, first))
+            if as_of(vs, &quot;2099-12-31&quot;)[VAL] != vs[-1][VAL]: latest.append((k, key[1]))
+check(f&quot;as_of never returns a value filed after the date ({n} random lookups)&quot;, after)
+check(&quot;as_of before the first filing returns nothing&quot;, before)
+check(&quot;as_of far in the future returns the latest value&quot;, latest)
+
+# ---- the polite client ----
+o = fetcher.simulate(200, 8, &quot;backoff&quot;, 0.05)
+check(&quot;8 a second never exceeds the limit and gets every file&quot;,
+      ([] if o[&quot;busiest&quot;] &lt;= fetcher.LIMIT else [f&quot;busiest second {o[&#x27;busiest&#x27;]}&quot;]) + ([] if o[&quot;ok&quot;] == 200 else [f&quot;got {o[&#x27;ok&#x27;]}&quot;]))
+check(&quot;a full cache sends no requests&quot;, [] if fetcher.simulate(200, 8, &quot;backoff&quot;, 0.05, cached=200)[&quot;requests&quot;] == 0 else [&quot;requests sent&quot;])
+check(&quot;same seed, same run&quot;, [] if fetcher.simulate(50, 20, &quot;backoff&quot;, 0.1)[&quot;log&quot;] == fetcher.simulate(50, 20, &quot;backoff&quot;, 0.1)[&quot;log&quot;] else [&quot;differs&quot;])
+check(&quot;no User-Agent: refused, and not retried&quot;, [] if fetcher.simulate(20, 8, &quot;backoff&quot;, 0)[&quot;requests&quot;] == 20 and
+      fetcher.simulate(20, 8, &quot;backoff&quot;, 0, user_agent=False)[&quot;s403&quot;] == 20 else [&quot;wrong&quot;])
+print(f&quot;\n{sum(1 for x, f in results if not f)} of {len(results)} tests passed&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python test_re1.py re.json">PASS  eight companies, nothing malformed or dropped
+PASS  every 10-K reports net income for a 52- or 53-week year ending on its own period
+PASS  fiscal years of 52/53-week calendars
+PASS  versions are in filing order, one per filing
+PASS  as_of never returns a value filed after the date (1395 random lookups)
+PASS  as_of before the first filing returns nothing
+PASS  as_of far in the future returns the latest value
+PASS  8 a second never exceeds the limit and gets every file
+PASS  a full cache sends no requests
+PASS  same seed, same run
+PASS  no User-Agent: refused, and not retried
+
+11 of 11 tests passed</pre>
+  <p><b>The planted error: filtering on the wrong date.</b> To show what the point-in-time tests detect, we wrote a deliberately broken lookup, <code>pit_v1.py</code>. It was not a mistake in a real first draft, although it is one of the most common errors in financial research, because the line reads naturally: "versions for periods up to this date". The only change is that it filters on the end of the period instead of the filing date:</p>
+  <pre data-lang="python" data-title="pit_v1.py: the deliberately broken lookup, kept to show what the tests catch">&quot;&quot;&quot;A deliberately broken as_of, kept to show what the tests catch. It looks reasonable: it keeps the
+versions &#x27;for periods up to the date&#x27;. But it filters on the end of the period, not on the filing date.&quot;&quot;&quot;
+from xbrl import *
+
+def as_of(vs, date):
+    known = [r for r in vs if r[END] &lt;= date]      # wrong: should be r[FILED] &lt;= date
+    return known[-1] if known else None</pre>
+  <p>Every data test still passes. The two look-ahead tests fail: 330 of 1,395 random lookups return a value filed after the date asked about, and 44 return a value before anything had been filed.</p>
+  <pre data-lang="text" data-title="Output: python test_re1.py re.json pit_v1">PASS  eight companies, nothing malformed or dropped
+PASS  every 10-K reports net income for a 52- or 53-week year ending on its own period
+PASS  fiscal years of 52/53-week calendars
+PASS  versions are in filing order, one per filing
+FAIL  as_of never returns a value filed after the date (1395 random lookups)  (330 failures)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2010-02-02&#x27;, &#x27;2010-10-18&#x27;)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2009-04-16&#x27;, &#x27;2010-10-18&#x27;)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2009-11-26&#x27;, &#x27;2010-10-18&#x27;)
+FAIL  as_of before the first filing returns nothing  (44 failures)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2010-02-02&#x27;, &#x27;2010-10-18&#x27;)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2009-04-16&#x27;, &#x27;2010-10-18&#x27;)
+      e.g. (&#x27;costco&#x27;, &#x27;2008-08-31&#x27;, &#x27;2009-11-26&#x27;, &#x27;2010-10-18&#x27;)
+PASS  as_of far in the future returns the latest value
+PASS  8 a second never exceeds the limit and gets every file
+PASS  a full cache sends no requests
+PASS  same seed, same run
+PASS  no User-Agent: refused, and not retried
+
+9 of 11 tests passed</pre>
+  <p>On real data the broken lookup is wrong in exactly the way that flatters a backtest. Twenty days after each year-end, nothing had been filed for any of the 279 company-years, but it returns a value for every one. A year after the year-end, it returns 33 values that were not yet in the structured data and, for 31 that were, the later restated value instead of the one then known. The largest is AT&amp;T's 2021 revenue: $168,864m was known, and the lookup returns $134,038m from a filing two years later.</p>
+  <pre data-lang="text" data-title="Output: python v1_real.py re.json (correct and broken lookups on real data)">Screen 20 days after each year-end, 279 company-years: 0 values were public. The broken lookup also returns 279 values not yet filed, and 0 later restatements instead of what was known.
+Screen a year after each year-end, 279 company-years: 246 values were public. The broken lookup also returns 33 values not yet filed, and 31 later restatements instead of what was known.
+   largest: at_t 2021-12-31: known 168,864m, broken lookup 134,038m (filed 2024-02-23)</pre>
+  <p>Common errors to look for in data code an assistant writes:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>Filter on period end, not filing date</td><td>Look-ahead in every test</td></tr>
+      <tr><td>Trust the fy and fp tags</td><td>Wrong years, quarters taken as years</td></tr>
+      <tr><td>Take the latest version for a backtest</td><td>Restatements leak into the past</td></tr>
+      <tr><td>One concept name per idea</td><td>Series end or jump when names change</td></tr>
+      <tr><td>Fixed day ranges for quarters</td><td>52/53-week calendars missed</td></tr>
+      <tr><td>Skip bad records silently</td><td>Holes nobody sees</td></tr>
+      <tr><td>Forward-fill missing days</td><td>Zero changes, lower volatility</td></tr>
+      <tr><td>Retry at once, no limit</td><td>Refused, then blocked</td></tr>
+    </tbody>
+  </table></div>
+  <p>A prompt that asks an assistant to test, rather than to write, point-in-time code:</p>
+  <pre data-lang="text" data-title="A prompt for testing point-in-time code">Below is Python code that stores every version of company financial
+figures (period, value, filing, filing date) and answers &quot;what was the
+value of this figure, for this period, as known on this date?&quot;
+
+Do not rewrite it. Instead:
+
+1. Show the line that decides which versions were known on the date, and
+   confirm that it compares the FILING date with the date asked about,
+   not the end of the period. If it uses the period end, say so plainly.
+2. Explain what it returns when nothing had been filed by that date. It
+   should return nothing, not the latest value and not zero.
+3. Write tests that do not depend on the code&#x27;s own logic: over many
+   random dates, no returned value was filed after the date; before the
+   first filing nothing is returned; far in the future the latest value is
+   returned; and versions are in filing order with one per filing.
+4. Check how fiscal years are assigned. Say whether it trusts the fy or
+   fp tags in the data, which describe the filing rather than the period.
+Print each failing case with its inputs.</pre>
+
+  <div class="quiz" data-title="Quiz · Fetching and testing">
+    <div class="q" data-answer="1">
+      <div class="q-text">A client sends 12 requests a second with polite back-off to a server limited to 10. In the simulation it…</div>
+      <div class="q-opts"><button class="q-opt">Gets every file, slowly</button><button class="q-opt">Accumulates refusals until it is blocked, and most files fail</button><button class="q-opt">Is never refused</button><button class="q-opt">Is refused only once</button></div>
+      <div class="q-explain">Back-off cannot rescue a steady rate above the limit: 78 of 200 files arrived.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Jitter is added to back-off so that…</div>
+      <div class="q-opts"><button class="q-opt">Requests are encrypted</button><button class="q-opt">The wait is shorter</button><button class="q-opt">The server knows who is asking</button><button class="q-opt">Clients that failed together do not all retry together</button></div>
+      <div class="q-explain">Synchronised retries recreate the burst that caused the failure.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">The first draft's filing lags of about 780 days came from…</div>
+      <div class="q-opts"><button class="q-opt"><code>setdefault</code>, which never updates a key once set</button><button class="q-opt">Late filers</button><button class="q-opt">Time zones</button><button class="q-opt">Amended filings</button></div>
+      <div class="q-explain">Each filing was assigned the first period it listed, often a comparative two years back.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Which test catches the planted lookup that filters on the period's end date?</div>
+      <div class="q-opts"><button class="q-opt">Nothing malformed or dropped</button><button class="q-opt">Versions in filing order</button><button class="q-opt">as_of never returns a value filed after the date</button><button class="q-opt">A full cache sends no requests</button></div>
+      <div class="q-explain">330 of 1,395 random lookups fail it.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">RE1.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A company's file contains 15 annual reports, each giving net income for its own year and the two before. How many annual net-income records do the 10-Ks contribute, how many distinct years do they cover, and what share of the records has an fy tag different from the year of the period?</li>
+      <li><span class="lvl e">warm-up</span>Costco's net income was $8,099m for the 52 weeks to 31 August 2025 and $5,489m for the first 36 weeks. Find the fourth quarter, its length, and its earnings per week, and compare with the 36 weeks' average.</li>
+      <li><span class="lvl m">core</span>Illustrative versions of one company's 2023 operating income (year to 31 December 2023): $500m filed 2024-02-20, $470m filed 2025-02-18, $470m filed 2026-02-17. Give the correct as-of answer for 2024-01-31, 2024-12-31, 2025-03-01 and today, the answer the broken lookup of RE1.5 gives for each, and the change classification.</li>
+      <li><span class="lvl m">core</span>A pipeline fetches 3,000 files at 8 requests a second from a server limited to 10, with transient errors on 3% of requests and back-off up to five tries. Estimate the number of requests, the time taken, and the expected number of files lost. What would happen at 50 a second with immediate retries?</li>
+      <li><span class="lvl h">challenge</span>Design a check that would have caught AT&amp;T's mis-tagged 2017 quarters directly, without relying on the nine-month total. Say what it compares, what it flags, and one false alarm it might raise.</li>
+      <li><span class="lvl h">challenge</span>AT&amp;T's nine months to 30 September 2009 is $9,516m in every filing that reports it; the latest quarters are $3,091m, $3,162m and $3,155m, from the 10-K filed on 2011-03-01, and the earlier quarterly reports gave $3,126m, $3,198m and $3,192m. Explain the $108m gap, and propose a rule for combining parts that cannot produce it.</li>
+    </ol>
+    <details><summary>Show worked solutions</summary><div>
+      <p><b>1.</b> \(15 \times 3 = 45\) records covering \(15 + 2 = 17\) years. In each filing two of three records belong to earlier years: 30 of 45, 67%, exactly the share measured in the eight real files.</p>
+      <p><b>2.</b> \(8{,}099 - 5{,}489 = \$2{,}610\text{m}\) over 16 weeks (12 May to 31 August 2025): $163m a week, against \(5{,}489 / 36 = \$152\text{m}\) a week over the first 36. Per week the fourth quarter was 7% stronger; as a raw quarter it looks 43% larger than an average 12-week quarter (\(5{,}489/3 = 1{,}830\)).</p>
+      <p><b>3.</b> Correct: 2024-01-31 unknown (nothing filed); 2024-12-31 $500m; 2025-03-01 $470m; today $470m. The broken lookup keeps every version whose period ended by the date. All four dates are after 31 December 2023, so it returns the latest, $470m, every time: wrong on the first two dates, inventing a value before any filing and leaking the restatement into 2024. The change from $500m to $470m is −6%, beyond the 0.1% rounding band: restated.</p>
+      <p><b>4.</b> About \(3{,}000/0.97 \approx 3{,}093\) requests, \(3{,}093/8 \approx 387\) seconds (6.5 minutes); expected files lost \(3{,}000 \times 0.03^5 \approx 0.00007\), so none, but the run should still report the count. At 50 a second with immediate retries, refusals exceed 20 within the first second or two, the client is blocked for ten minutes, and everything sent in that time fails: worse than the polite run in both speed and completeness.</p>
+      <p><b>5.</b> For each filing, compare the values it reports for periods of the same length: flag any two different periods with an identical sequence of values, such as three consecutive 2017 quarters equal to three 2018 quarters, which genuine data almost never produce. A second check compares each new version with the previous version of the same period and flags changes in a filing that did not change the neighbouring periods or the year. A false alarm: a company whose results are flat to the dollar for two quarters, or a genuine restatement of a single quarter. Both are rare enough to review by hand.</p>
+      <p><b>6.</b> \(3{,}091 + 3{,}162 + 3{,}155 = 9{,}408\), and \(9{,}516 - 9{,}408 = 108\). The 2011 10-K restated the three quarters (the pension change of RE1.3) but no later filing restated the nine-month total, so "latest of each" mixes two vintages. The earlier figures are consistent: \(3{,}126 + 3{,}198 + 3{,}192 = 9{,}516\). Rule: when parts must add up to a whole, take all of them from the same filing, the latest one that reports the whole; or restate the whole from the parts and record that you did.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">U.S. Securities and Exchange Commission, "Accessing EDGAR Data"</span><span class="rl-meta">sec.gov, current page</span><span class="rl-why">The fair-access policy: request rate and User-Agent.</span></li>
+    <li><span class="rl-title">U.S. Securities and Exchange Commission, EDGAR application programming interfaces</span><span class="rl-meta">sec.gov, current page</span><span class="rl-why">The company-facts, company-concept and frames services used in this chapter.</span></li>
+    <li><span class="rl-title">XBRL US Data Quality Committee, validation rules</span><span class="rl-meta">xbrl.us, current rule set</span><span class="rl-why">Published checks for common tagging errors in filings.</span></li>
+    <li><span class="rl-title">H. Wickham, "Tidy Data"</span><span class="rl-meta">Journal of Statistical Software, 2014</span><span class="rl-why">How to lay out data so analysis code stays simple.</span></li>
+    <li><span class="rl-title">G. Wilson and others, "Good Enough Practices in Scientific Computing"</span><span class="rl-meta">PLOS Computational Biology, 2017</span><span class="rl-why">Raw data, provenance and reproducibility for working researchers.</span></li>
+    <li><span class="rl-title">M. Kleppmann, Designing Data-Intensive Applications</span><span class="rl-meta">O'Reilly, 2017</span><span class="rl-why">Idempotence, retries and data pipelines at any scale.</span></li>
+    <li><span class="rl-title">M. Brooker, "Exponential Backoff and Jitter"</span><span class="rl-meta">AWS Architecture Blog, 2015</span><span class="rl-why">Why random waits beat synchronised retries, with simulations.</span></li>
+    <li><span class="rl-title">Federal Reserve Bank of St. Louis, FRED API documentation</span><span class="rl-meta">fred.stlouisfed.org, current page</span><span class="rl-why">Series, vintages and how missing values are marked.</span></li>
+  </ul>
+</section>
+
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Provenance, company facts, point-in-time data, checks and polite fetching.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Three layers">Raw (never edited), interim (extracts), clean (ready for analysis). Each rebuilt from the one before.</div>
+    <div class="flash" data-front="Manifest">Name, size, date and SHA-256 of every input. One changed byte changes the hash.</div>
+    <div class="flash" data-front="Untrusted downloads">Separate folder, <code>python -I</code>, paths as arguments, every field checked, every reject counted.</div>
+    <div class="flash" data-front="fy and fp">Describe the filing, not the period. 67% of annual net-income records carry another year's fy.</div>
+    <div class="flash" data-front="One number, many records">A 10-K repeats two earlier years: each annual figure appears about 2.4 to 2.7 times.</div>
+    <div class="flash" data-front="Fourth quarter">Full year minus nine months to date. Costco FY2026: 9,226 − 6,228 = $2,998m over 16 weeks.</div>
+    <div class="flash" data-front="Concept names">Delta: Revenues to 2017, RevenueFromContract… from 2018. Costco's SalesRevenueNet excludes membership fees.</div>
+    <div class="flash" data-front="As-of rule">Latest version filed on or before the date; filter on filing date; otherwise unknown.</div>
+    <div class="flash" data-front="Restatements">35 of 508 company-years (6.9%), plus 21 rounding-only. AT&amp;T 2008 net income +$12.9bn → −$2.6bn.</div>
+    <div class="flash" data-front="Filing lags">10-K median 51 days (max 65); 10-Q median 31 (max 66).</div>
+    <div class="flash" data-front="Checks report">A check never repairs. Hard checks must hold; soft checks flag questions.</div>
+    <div class="flash" data-front="Latest can be wrong">AT&amp;T's 2020 10-K tagged 2017 quarters with 2018's figures, overwriting five correct versions.</div>
+    <div class="flash" data-front="Temporary equity">Hertz 2021: A − L − E = $1,433m of preferred stock between liabilities and equity.</div>
+    <div class="flash" data-front="Polite fetching">≤ 10 requests a second, User-Agent, back-off with jitter, cache. 8/s: 200 of 200; 12/s: blocked.</div>
+    <div class="flash" data-front="Planted error">Filtering on period end: 330 of 1,395 lookups see the future; AT&amp;T 2021 revenue $134.0bn instead of $168.9bn.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a research data pipeline</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 1 of 5</span>
+    <p><b>What to build.</b> The first folder of your research-engineering toolkit:</p>
+    <ol>
+      <li><b>An extractor</b> for company-facts files that runs in isolation on untrusted downloads, checks every field it uses, keeps only chosen concepts, and prints counts of records kept and rejected, by reason.</li>
+      <li><b>A manifest</b> of every raw input (name, size, download date, SHA-256), committed with the code, and a command that reports which inputs changed since the last run.</li>
+      <li><b>A point-in-time store</b> with one row per version (period, value, filing, filing date, form) for at least ten companies and four items, an <code>as_of(company, item, period, date)</code> lookup, a restatement report separating rounding from restatement, and a table of filing lags.</li>
+      <li><b>A check suite</b> covering the balance-sheet identity with temporary equity, quarters against year-to-date totals, signs, and jumps, with stated tolerances, writing a dated report that lists every flag with the filing it came from.</li>
+      <li><b>A polite fetcher</b> for your own downloads, with a declared User-Agent naming you and a contact address of your choice, a rate below the published limit, back-off with jitter, a cache, and complete-or-nothing writes, plus the simulation from this chapter to test its policy without touching a real server.</li>
+      <li><b>Tests</b>: nothing silently dropped; versions in filing order; as_of never returns a value filed after the date and returns nothing before the first filing; the client never exceeds the limit and sends nothing with a full cache. At least one test fails on a deliberately broken version kept in the repository.</li>
+    </ol>
+    <p><b>Quality bar.</b> Every number in your notes can be traced to a version, a filing and a manifest entry. Every check failure you investigated is written up with its cause. A reviewer can delete everything except the raw files and rebuild the rest with one command.</p>
+    <p><b>How to publish.</b> Create a <code>research-engineering-toolkit/</code> repository with a folder <code>01-pipelines/</code>. Commit code, manifest, tests and the check report, not the raw downloads; say in the README where to get them and how to verify them against the manifest. Write a one-page note on the three most interesting problems your checks found, each with the filing that explains it. That note, not the code, is what most readers will look at.</p>
+    <p><b>How to use it in an interview.</b> Expect questions such as: how do you avoid look-ahead with company fundamentals? What is the difference between the latest value and the point-in-time value? How would you find the fourth quarter? What happens when a company changes the name of a concept? Have one concrete story ready, such as the AT&amp;T quarters overwritten by a later filing, and explain how your checks found it.</p>
+    <p><b>Time.</b> About 10 to 14 hours, most of it reading what your checks flag.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Keep practising</span>
+    <ol>
+      <li>In the Fact Explorer, find the company and item whose first-reported and latest values differ most in any year. What does the filing say happened?</li>
+      <li>In the Data Checks Workbench, find the smallest tolerance at which every quarterly flag that remains is a real data problem, for all eight companies.</li>
+      <li>In the Fetcher Simulator, find the lowest error rate at which a client with no retries loses at least one of 200 files. How many would you lose at that rate in a download of 10,000, and would anyone notice without a count?</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-re-01.js"></script>
+</body>
+</html>

@@ -216,6 +216,7 @@
     if (id >= 47 && id <= 51) return "flow";                    // Equity Research guide: flows of money
     if (id >= 52 && id <= 56) return "lattice";                 // Fixed Income guide: a landscape of rates
     if (id >= 57 && id <= 61) return "graph";                   // Portfolio Management guide: a web of assets
+    if (id >= 62 && id <= 66) return "flow";                    // Research Engineering guide: data moving through a pipeline
     if (id <= 13 || id === 17 || id >= 22) return "graph";
     return "flow";
   }

@@ -136,7 +136,18 @@
     { id: 60, label: "PM4", guide: "pm", chapter: 4, file: "guide-pm-04-risk.html", title: "Portfolio Risk", short: "Portfolio risk", rgb: "99,102,241", icon: "🛡️", ready: true, sections: 5,
       blurb: "Fat tails and volatility clustering in a century of daily returns; VaR and expected shortfall with full backtests; factor risk models and tracking error; stress tests and crisis correlations; volatility targeting, drawdown rules and limits; testing AI-written risk code." },
     { id: 61, label: "PM5", guide: "pm", chapter: 5, file: "guide-pm-05-attribution.html", title: "Performance and Attribution", short: "Attribution", rgb: "99,102,241", icon: "🔍", ready: true, sections: 5,
-      blurb: "Time- and money-weighted returns, fees and GIPS; Sharpe to M-squared on six strategies since 1963; Brinson-Fachler attribution with Carino linking on real industries; factor attribution and skill versus luck; a capstone portfolio review." }
+      blurb: "Time- and money-weighted returns, fees and GIPS; Sharpe to M-squared on six strategies since 1963; Brinson-Fachler attribution with Carino linking on real industries; factor attribution and skill versus luck; a capstone portfolio review." },
+    // ---- Research Engineering with AI ----
+    { id: 62, label: "RE1", guide: "re", chapter: 1, file: "guide-re-01-pipelines.html", title: "Data Pipelines for Research", short: "Data pipelines", rgb: "14,165,233", icon: "🗂️", ready: true, sections: 5,
+      blurb: "Real SEC company-facts files for eight companies: provenance and manifests, one number in many records, fiscal tags and 52/53-week calendars, point-in-time data with restatements and filing lags, validation checks, and polite fetching against a simulated server." },
+    { id: 63, label: "RE2", guide: "re", chapter: 2, file: "guide-re-02-backtests.html", title: "Honest Backtests", short: "Honest backtests", rgb: "14,165,233", icon: "🧭", ready: true, sections: 5,
+      blurb: "Look-ahead, survivorship and data snooping on a century of real market data; walk-forward testing, trading costs and an honest report." },
+    { id: 64, label: "RE3", guide: "re", chapter: 3, file: "guide-re-03-extraction.html", title: "Extracting Facts with Language Models", short: "LLM extraction", rgb: "14,165,233", icon: "📄", ready: false, sections: 5,
+      blurb: "Extracting figures from filings with a language model, run against a simulated API, and evaluating every answer against structured data." },
+    { id: 65, label: "RE4", guide: "re", chapter: 4, file: "guide-re-04-agent.html", title: "A Research Agent", short: "Research agent", rgb: "14,165,233", icon: "🤖", ready: false, sections: 5,
+      blurb: "An agent that plans, fetches, calculates and cites, tested against a simulated API with deliberate traps." },
+    { id: 66, label: "RE5", guide: "re", chapter: 5, file: "guide-re-05-capstone.html", title: "Capstone: A Research Repository", short: "Capstone", rgb: "14,165,233", icon: "🧰", ready: false, sections: 5,
+      blurb: "Putting the toolkit together: a reproducible research project from raw data to published note." }
   ];
   var GUIDES = [
     { key: "sd", name: "System Design", icon: "🏛️", rgb: "96,165,250", chapters: [22, 23, 24, 25, 26],
@@ -154,7 +165,9 @@
     { key: "fi", name: "Fixed Income, Credit & Derivatives", icon: "📐", rgb: "20,184,166", chapters: [52, 53, 54, 55, 56],
       line: "Pricing and hedging bonds on the real Treasury curve, swaps and margin, credit analysis, spreads and CDS, and the collateral that holds markets together, with every formula in tested code." },
     { key: "pm", name: "Portfolio Management", icon: "💼", rgb: "99,102,241", chapters: [57, 58, 59, 60, 61],
-      line: "Building portfolios the way a buy-side team does: the investment policy, asset allocation on real long-run returns, factor models on a century of data, construction, risk and attribution, with every method in tested code." }
+      line: "Building portfolios the way a buy-side team does: the investment policy, asset allocation on real long-run returns, factor models on a century of data, construction, risk and attribution, with every method in tested code." },
+    { key: "re", name: "Research Engineering with AI", icon: "🛠️", rgb: "14,165,233", chapters: [62, 63, 64, 65, 66],
+      line: "The engineering under every research result: data pipelines you can trust, backtests that do not fool you, and AI tools checked as carefully as the numbers they produce." }
   ];
   function guideOf(p) { return p && p.guide ? GUIDES.filter(function (g) { return g.key === p.guide; })[0] : null; }
   // Reading order: the core road (0–13), the capstones (id 17, shown as Phase 14), then the electives.
