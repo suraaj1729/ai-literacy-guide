@@ -1,0 +1,1592 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Research Engineering 5 · Capstone: A Research Repository — The One Guide</title>
+<meta name="description" content="A capstone that puts the research-engineering toolkit together: a small repository that rebuilds a research note on incremental operating margins for six companies from a verified snapshot of SEC filings, with one command. Covers repository layout, a make-like runner with content-hash caching and early cutoff, reproducibility (hash seeds, floating-point order, environments, byte-identical builds), the analysis with bootstrap intervals and robustness checks on three accounting bases, a generated note with a number audit, tests that catch a planted caching bug, and releasing the work.">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/css/theme.css">
+<link rel="stylesheet" href="../assets/css/folio.css">
+<script src="../assets/js/core.js"></script>
+<script src="../assets/js/fields.js" defer></script>
+</head>
+<body data-root=".." data-phase="66" data-asof="2026-12">
+
+<header class="phase-hero">
+  <div class="phase-hero-inner">
+    <div>
+      <span class="phase-kicker">Research Engineering with AI · Chapter 5 · The One Guide Library</span>
+      <h1>Capstone: A Research <span class="accent">Repository</span></h1>
+      <p class="lede">The first four chapters built tools: a verified data snapshot, a document store, a model that extracts figures, and an agent that answers questions. This chapter puts them to work on one small research question, end to end. The question: when a company's revenue moves by a dollar, how much of that dollar reaches operating income? The answer comes as a research note that a single command rebuilds from the raw snapshot. The command checks the snapshot against its recorded hash, rebuilds the filings, runs the analysis with bootstrap intervals and robustness checks, writes the note and its figure, and audits every number in the note before the build succeeds. On the way you will see why "it worked on my machine" is not enough: a rerun rule that leaves stale results without a warning, a set whose order changes from one process to the next, and sums that depend on the order of their terms. The numbers in the note are real, and so are the mistakes.</p>
+      <div class="phase-meta">
+        <span class="meta-chip">⏱ <b>~7 hrs</b> reading</span>
+        <span class="meta-chip">📚 <b>5</b> sections</span>
+        <span class="meta-chip">🎮 <b>3</b> interactive labs</span>
+        <span class="meta-chip">🧪 <b>5</b> quizzes</span>
+        <span class="meta-chip">🧩 Builds on: <b>RE1 to RE4</b></span>
+      </div>
+    </div>
+    <div class="phase-emblem" aria-hidden="true">
+      <svg viewBox="0 0 220 220"><circle cx="110" cy="110" r="100" fill="none" stroke="rgba(var(--phase-rgb),.35)" stroke-width="1" stroke-dasharray="2 6"/><circle cx="110" cy="110" r="84" fill="none" stroke="rgba(var(--phase-rgb),.2)" stroke-width="14"/><rect x="58" y="58" width="34" height="26" rx="5" fill="rgba(var(--phase-rgb),.25)" stroke="rgba(var(--phase-rgb),.95)" stroke-width="3"/><rect x="128" y="58" width="34" height="26" rx="5" fill="none" stroke="rgba(var(--phase-rgb),.7)" stroke-width="3"/><rect x="93" y="104" width="34" height="26" rx="5" fill="none" stroke="rgba(var(--phase-rgb),.7)" stroke-width="3"/><rect x="93" y="146" width="34" height="26" rx="5" fill="rgba(var(--phase-rgb),.25)" stroke="rgba(var(--phase-rgb),.95)" stroke-width="3"/><path d="M75 84 L104 104 M145 84 L116 104 M110 130 V146" fill="none" stroke="rgba(var(--phase-rgb),.95)" stroke-width="3" stroke-linecap="round"/><path d="M101 159 L107 165 L119 153" fill="none" stroke="rgba(var(--phase-rgb),.95)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="num">RE5</span>
+    </div>
+  </div>
+  <div class="objectives">
+    <h4>By the end of this chapter you will be able to</h4>
+    <ul>
+      <li>Lay out a research repository so that one command rebuilds every result from a verified raw snapshot, and explain what each folder is for</li>
+      <li>Write a small runner that decides what to rebuild from hashes of code, parameters and inputs, and compare it with the file-time rule used by make</li>
+      <li>Find and remove the usual causes of results that differ from run to run: hash-seeded ordering, floating-point summation order, unrecorded environments and unverified data</li>
+      <li>Estimate an incremental operating margin with a bootstrap interval, check it for robustness on three accounting bases, and say what the numbers can and cannot support</li>
+      <li>Generate a research note from the results, audit every figure in it, test the whole pipeline, and release the work so that someone else can rebuild it</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc" aria-label="Table of contents"></aside>
+  <main class="content">
+
+<div class="callout tip"><span class="callout-title">Where the numbers come from</span>The financial figures are <b>real</b>. They are the revenue and operating income that six companies (Costco, Adobe, CME Group, AT&amp;T, Charter Communications and Delta Air Lines) reported in their 10-K filings. They come from the SEC XBRL company-facts files downloaded for RE1 in December 2026, rebuilt into filings with RE3's code. JPMorgan Chase and Hertz, also in the RE1 snapshot, are left out because their filings have no operating-income line. All the results, the note and the run logs on this page are the <b>real output</b> of this chapter's code, run with Python 3.9.6 and the standard library only, with no third-party packages. No language model was called for this chapter. Examples marked <b>illustrative</b> use made-up numbers. The analysis describes six companies over these years only. It is not a forecast, and nothing here is a recommendation to buy or sell any security.</div>
+
+<div class="callout key"><span class="callout-title">Your proof of work in this chapter</span>The last folder of your research-engineering toolkit, and the one that ties the other four together: a repository in which one command rebuilds a short research note from a verified snapshot of public data. Every step is cached by content hash, every figure in the note is audited against the results, two clean builds give identical bytes, and the tests catch a deliberately planted bug. A reader who opens this folder can rebuild your result and check it, which is the strongest claim a piece of research can make. The brief is at the <a href="#proof-of-work">end of the chapter</a>.</div>
+
+<!-- =============================================================== -->
+<section class="section" id="anatomy">
+  <div class="section-head">
+    <span class="section-num">RE5.1</span>
+    <div><h2>Anatomy of a Research Repository</h2><p>What goes where, the one command that rebuilds everything, and how a runner decides which steps to run again.</p></div>
+  </div>
+
+  <p class="lead-p">A piece of research is a chain: raw data, cleaning, analysis, tables and figures, and finally the text that states the findings. In most projects that chain lives in someone's head and in a folder of notebooks run in an order nobody wrote down. Then a number in the final draft cannot be traced back to the cell that produced it, and a rerun six months later gives a different answer. A research repository writes the chain down as code. Every result is a file, built by a named step from named inputs, and one command rebuilds the lot. This section lays out the capstone repository, defines its steps, and builds the small runner that decides which steps need to run again after a change.</p>
+
+  <div class="defn"><span class="defn-term">Pipeline</span><p>The research written as a set of <b>steps</b>. Each step reads input files, writes output files and declares both, along with the code it runs and the parameters it uses. Because every input is either raw data or another step's output, the steps form a <b>directed acyclic graph</b> (a DAG): arrows run from each file to the steps that read it, and there are no loops. Listing the steps so that every input is built before it is read gives a valid build order.</p></div>
+  <div class="defn"><span class="defn-term">Runner</span><p>The program that walks the pipeline in build order and decides, step by step, whether to <b>run</b> it or <b>skip</b> it because its outputs are already up to date. The decision rule is the runner's whole job. A rule that runs too much wastes time. A rule that runs too little leaves <b>stale</b> outputs, files that no longer match what their inputs would now produce, and usually gives no warning.</p></div>
+
+  <h3>The layout</h3>
+  <p>The capstone repository has five folders and two entry points. Raw data is kept apart from everything derived from it, and nothing in <code>build/</code> is ever edited by hand.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Path</th><th>What it holds</th><th>Edited by</th></tr></thead>
+    <tbody>
+      <tr><td><code>data/raw/re.json</code></td><td>The RE1 snapshot of company facts, 1,418,390 bytes, never changed after it was saved</td><td>Nobody</td></tr>
+      <tr><td><code>data/manifest.json</code></td><td>The snapshot's size, SHA-256 hash, source and date saved</td><td>You, once, when the snapshot is taken</td></tr>
+      <tr><td><code>src/</code></td><td>The steps: <code>data.py</code>, <code>analysis.py</code>, <code>report.py</code>, plus <code>xbrl.py</code> and <code>docs.py</code> from RE1 and RE3 and a small seeded generator, <code>rng.py</code></td><td>You</td></tr>
+      <tr><td><code>note/template.md</code></td><td>The note's words, with a placeholder for every number</td><td>You</td></tr>
+      <tr><td><code>build/</code></td><td>Every derived file, plus <code>state.json</code>, the runner's record of what it built from what</td><td>The runner only</td></tr>
+      <tr><td><code>tests/</code></td><td>Tests of the runner, the analysis and the audit</td><td>You</td></tr>
+      <tr><td><code>pipeline.py</code>, <code>project.py</code></td><td>The runner, and the list of steps with the command <code>python project.py run</code></td><td>You</td></tr>
+    </tbody>
+  </table></div>
+  <p>Seven steps turn the snapshot into a checked note. <b>verify</b> compares the snapshot's hash with the manifest and stops the build if they differ. <b>filings</b> rebuilds the 10-K filings with RE3's code and keeps revenue and operating income. <b>panel</b> turns the filings into year-on-year changes on three accounting bases. <b>analyze</b> estimates the incremental margins. <b>figure</b> draws them. <b>note</b> fills the template from the results. <b>audit</b> checks every figure in the note against the results. The runner, the steps and the tests come to 564 lines of Python, 480 without the tests.</p>
+
+  <pre data-lang="python" data-title="project.py: the seven steps, and the one command">&quot;&quot;&quot;The project: one command rebuilds everything from the raw snapshot.
+Run: python project.py run      build what is out of date
+     python project.py status   say what would run, and why&quot;&quot;&quot;
+import os, sys
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [ROOT, os.path.join(ROOT, &quot;src&quot;)]
+import pipeline
+from pipeline import Step
+import data, analysis, report
+
+STEPS = [
+    Step(&quot;verify&quot;, data.verify, [&quot;data/raw/re.json&quot;, &quot;data/manifest.json&quot;], [&quot;build/verified.json&quot;], code=[&quot;src/data.py&quot;]),
+    Step(&quot;filings&quot;, data.filings, [&quot;data/raw/re.json&quot;, &quot;build/verified.json&quot;], [&quot;build/filings.json&quot;], code=[&quot;src/data.py&quot;, &quot;src/docs.py&quot;, &quot;src/xbrl.py&quot;]),
+    Step(&quot;panel&quot;, data.panel, [&quot;build/filings.json&quot;], [&quot;build/panel.json&quot;], code=[&quot;src/data.py&quot;]),
+    Step(&quot;analyze&quot;, analysis.analyze, [&quot;build/panel.json&quot;], [&quot;build/results.json&quot;], params={&quot;draws&quot;: 2000, &quot;seed&quot;: 5, &quot;exclude&quot;: [2020, 2021]},
+         code=[&quot;src/analysis.py&quot;, &quot;src/rng.py&quot;]),
+    Step(&quot;figure&quot;, report.figure, [&quot;build/results.json&quot;], [&quot;build/figure.svg&quot;], code=[&quot;src/report.py&quot;]),
+    Step(&quot;note&quot;, report.note, [&quot;build/results.json&quot;, &quot;build/verified.json&quot;, &quot;note/template.md&quot;], [&quot;build/note.md&quot;], code=[&quot;src/report.py&quot;]),
+    Step(&quot;audit&quot;, report.audit, [&quot;build/note.md&quot;, &quot;build/results.json&quot;], [&quot;build/audit.json&quot;], code=[&quot;src/report.py&quot;]),
+]
+
+if __name__ == &quot;__main__&quot;:
+    cmd = sys.argv[1] if len(sys.argv) &gt; 1 else &quot;run&quot;
+    if cmd == &quot;status&quot;:
+        state = pipeline.load_state(ROOT)
+        for s in STEPS: print(f&quot;  {s.name:9s} {pipeline.stale(s, ROOT, state) or &#x27;up to date&#x27;}&quot;)
+    else:
+        pipeline.run(STEPS, ROOT)</pre>
+
+  <h3>When to run a step again</h3>
+  <p>The obvious rule is the one <code>make</code> has used since 1976: run a step if any of its outputs is missing, or if any of its inputs was modified more recently than its oldest output. It needs nothing but file times, and it is right surprisingly often. It fails in three ways. File times change without content changing: a file saved again, a fresh clone of the repository, a copy that resets the times. Content changes that are not files are invisible to it: a parameter set in code, such as a random seed, has no file time. And it cannot tell that a rebuilt output came out identical to the old one, so a change near the start of the chain reruns everything after it.</p>
+  <p>The capstone's runner uses content instead of times. Each step gets a <b>key</b>, a hash of everything that determines its output.</p>
+
+  <div class="eq"><span class="eq-label">The step key and the rerun rule</span>
+    $$\begin{aligned} D_s &amp;= H(I_1) \,\Vert\, \cdots \,\Vert\, H(I_m) \\ k_s &amp;= H\big(C_s \,\Vert\, P_s \,\Vert\, D_s\big) \\ \text{run } s &amp;\iff k_s \ne \hat{k}_s \ \text{ or} \\ &amp;\phantom{\iff}\ H(O_j) \ne \hat{h}_j \ \text{for some } j \end{aligned}$$
+    <dl class="eq-legend"><dt>\(H\)</dt><dd>SHA-256, applied to a file's bytes or to a string</dd><dt>\(I_1, \dots, I_m\)</dt><dd>the step's input files; \(D_s\) joins their hashes</dd><dt>\(C_s\)</dt><dd>the hashes of the step's code files</dd><dt>\(P_s\)</dt><dd>the step's parameters, written as sorted JSON</dd><dt>\(\Vert\)</dt><dd>joining into one string</dd><dt>\(\hat{k}_s,\ \hat{h}_j\)</dt><dd>the key, and the hash of each output \(O_j\), recorded when the step last ran (a step never run has no record and runs)</dd></dl>
+    <p class="eq-plain">A step runs again when what it does (code), how it does it (parameters) or what it reads (input contents) has changed since it last ran, or when one of its outputs is missing or no longer has the bytes it was built with. Because the key uses the <b>contents</b> of the inputs, a step whose input was rebuilt but came out identical is skipped. That is called <b>early cutoff</b>, and it is what stops a harmless change at the start of the chain from rebuilding everything after it.</p>
+  </div>
+
+  <pre data-lang="python" data-title="pipeline.py: the runner, with content-hash keys, recorded state and early cutoff">&quot;&quot;&quot;A small make-like runner. Each step declares its inputs, outputs, parameters and code files. A step runs again
+only when its key changes: a hash of its code, its parameters and the contents of its inputs. Outputs are hashed
+too, so an output edited by hand or deleted is rebuilt. State is kept in build/state.json. Standard library only.&quot;&quot;&quot;
+import hashlib, json, os, time
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, &quot;rb&quot;) as f:
+        for block in iter(lambda: f.read(1 &lt;&lt; 20), b&quot;&quot;): h.update(block)
+    return h.hexdigest()
+
+class Step:
+    def __init__(self, name, fn, inputs, outputs, params=None, code=()):
+        self.name, self.fn, self.inputs, self.outputs = name, fn, list(inputs), list(outputs)
+        self.params, self.code = dict(params or {}), list(code)
+
+def step_key(step, root):
+    &quot;&quot;&quot;The step&#x27;s identity: what it runs (code), how (parameters) and on what (input contents).&quot;&quot;&quot;
+    blob = {&quot;code&quot;: {c: sha256_file(os.path.join(root, c)) for c in step.code},
+            &quot;params&quot;: step.params,
+            &quot;inputs&quot;: {i: sha256_file(os.path.join(root, i)) for i in step.inputs}}
+    return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+
+def load_state(root):
+    p = os.path.join(root, &quot;build&quot;, &quot;state.json&quot;)
+    return json.load(open(p, encoding=&quot;utf-8&quot;)) if os.path.exists(p) else {}
+
+def save_state(root, state):
+    os.makedirs(os.path.join(root, &quot;build&quot;), exist_ok=True)
+    with open(os.path.join(root, &quot;build&quot;, &quot;state.json&quot;), &quot;w&quot;, encoding=&quot;utf-8&quot;, newline=&quot;\n&quot;) as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+
+def stale(step, root, state, key_fn=step_key):
+    &quot;&quot;&quot;Why the step must run, or None if it is up to date.&quot;&quot;&quot;
+    rec = state.get(step.name)
+    if rec is None: return &quot;never run&quot;
+    if rec[&quot;key&quot;] != key_fn(step, root): return &quot;code, parameters or inputs changed&quot;
+    for o in step.outputs:
+        p = os.path.join(root, o)
+        if not os.path.exists(p): return f&quot;output {o} missing&quot;
+        if sha256_file(p) != rec[&quot;outputs&quot;].get(o): return f&quot;output {o} changed since it was built&quot;
+    return None
+
+def run(steps, root, log=print, key_fn=step_key):
+    &quot;&quot;&quot;Run the steps in order (they are listed so that every input is built before it is used).&quot;&quot;&quot;
+    state, ran = load_state(root), []
+    for s in steps:
+        why = stale(s, root, state, key_fn)
+        if why is None:
+            log(f&quot;  skip  {s.name:9s} up to date&quot;); continue
+        t0 = time.perf_counter()
+        for o in s.outputs: os.makedirs(os.path.dirname(os.path.join(root, o)), exist_ok=True)
+        s.fn(*[os.path.join(root, p) for p in s.inputs], *[os.path.join(root, p) for p in s.outputs], **s.params)
+        state[s.name] = {&quot;key&quot;: key_fn(s, root), &quot;outputs&quot;: {o: sha256_file(os.path.join(root, o)) for o in s.outputs}}
+        save_state(root, state); ran.append(s.name)
+        log(f&quot;  run   {s.name:9s} ({why}; {time.perf_counter() - t0:.2f}s)&quot;)
+    return ran</pre>
+
+  <p>A first build runs all seven steps, and a second one runs none. <code>python project.py status</code> says what would run, and why, without running anything.</p>
+  <pre data-lang="text" data-title="Output: python project.py run (a fresh copy)">  run   verify    (never run; 0.01s)
+  run   filings   (never run; 0.06s)
+  run   panel     (never run; 0.03s)
+  run   analyze   (never run; 0.27s)
+  run   figure    (never run; 0.02s)
+  run   note      (never run; 0.01s)
+  run   audit     (never run; 0.01s)</pre>
+  <pre data-lang="text" data-title="Output: python project.py status (straight after)">  verify    up to date
+  filings   up to date
+  panel     up to date
+  analyze   up to date
+  figure    up to date
+  note      up to date
+  audit     up to date</pre>
+
+  <div class="worked"><div class="w-head">Three changes, two rules (real runs)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>A comment added to <code>src/data.py</code>.</b> Under the content rule, the file's hash changes, and so do the keys of the three steps that list it as code: verify, filings and panel. They run. Their outputs come out byte for byte the same as before, because a comment changes no behaviour. So the key of analyze, which hashes the contents of <code>panel.json</code>, is unchanged, and analyze, figure, note and audit are skipped. Three steps run. Under the file-time rule, <code>data.py</code> is newer than verify's output, so verify runs and writes a new <code>verified.json</code>. That file is now newer than everything downstream, so all seven steps run. The outputs are right either way; the file-time rule just does more than twice the work.</li>
+      <li><b>The bootstrap seed changed from 5 to 6.</b> The seed is a parameter written in <code>project.py</code>, not a file. Under the content rule, \(P_s\) for analyze changes, so its key changes. Analyze runs and writes different intervals, so figure, note and audit run too. Under the file-time rule, no file changed, so nothing runs. <code>results.json</code>, <code>figure.svg</code> and <code>note.md</code> still hold the seed-5 numbers, and nothing warns you.</li>
+      <li><b>A figure in <code>build/note.md</code> edited by hand</b> (Costco's 3.1 cents typed as 3.0). Under the content rule, the note's hash no longer matches \(\hat{h}_j\), so the note step runs and puts 3.1 back. The audit's key hashes the contents of its inputs, which are back to what they were, so the audit is skipped. Under the file-time rule, the note is newer than its inputs, so the note step is skipped. The audit's input is newer than its output, so the audit runs, finds 3.0, which no result supports, and stops the build. The hand edit is caught, but only by the last line of defence.</li>
+    </ol>
+    <div class="answer">The content rule ran 3, 4 and 1 steps and left nothing stale. The file-time rule ran 7, 0 and 1 (stopped) steps. It wasted work on the comment, left three stale outputs after the seed change, and needed the audit to catch the hand edit.</div>
+  </div></div>
+
+  <p>These are not thought experiments. The script below copies the project to a scratch folder, builds it, makes one change, runs a runner, and then compares the outputs with a clean build of the same sources made from scratch. Here is the content rule, then the file-time rule (<code>pipeline_mtime.py</code>, 26 lines, the same step declarations).</p>
+  <pre data-lang="python" data-title="demo_runs.py: seven changes, each on a fresh copy, checked against a clean build">&quot;&quot;&quot;What a runner does in eight situations. Each situation starts from a fresh copy of the project, built once; then
+one thing changes and the runner is called again. Afterwards the outputs are compared with a clean build of the same
+sources, made from scratch, to see whether any wrong output was left behind.
+Run: python demo_runs.py &lt;empty scratch folder&gt; [pipeline | pipeline_v1 | pipeline_mtime]&quot;&quot;&quot;
+import os, sys, shutil, time, hashlib, importlib
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, &quot;src&quot;)]
+import pipeline, project
+NAME = sys.argv[2] if len(sys.argv) &gt; 2 else &quot;pipeline&quot;
+RUNNER = importlib.import_module(NAME)
+OUT, n = sys.argv[1], [0]
+
+def copy():
+    n[0] += 1; root = os.path.join(OUT, f&quot;c{n[0]}&quot;)
+    shutil.copytree(HERE, root, ignore=shutil.ignore_patterns(&quot;build&quot;, &quot;__pycache__&quot;, &quot;tests&quot;))
+    return root
+def steps(seed=5):
+    return [pipeline.Step(s.name, s.fn, s.inputs, s.outputs, dict(s.params, seed=seed) if s.params else {}, s.code) for s in project.STEPS]
+def builds(root):
+    b = os.path.join(root, &quot;build&quot;)
+    return {f: hashlib.sha256(open(os.path.join(b, f), &quot;rb&quot;).read()).hexdigest() for f in os.listdir(b) if f != &quot;state.json&quot;}
+def append(root, rel, text):
+    with open(os.path.join(root, rel), &quot;a&quot;, encoding=&quot;utf-8&quot;) as f: f.write(text)
+def edit(root, rel, old, new):
+    p = os.path.join(root, rel); b = open(p, &quot;rb&quot;).read(); assert b.count(old) &gt;= 1
+    open(p, &quot;wb&quot;).write(b.replace(old, new, 1))
+
+# (title, change to the sources, change to the built outputs, seed afterwards)
+CASES = [
+    (&quot;nothing changed&quot;, None, None, 5),
+    (&quot;the raw file saved again, same bytes&quot;, lambda r: os.utime(os.path.join(r, &quot;data/raw/re.json&quot;)), None, 5),
+    (&quot;a comment added to src/data.py&quot;, lambda r: append(r, &quot;src/data.py&quot;, &quot;\n# a comment added to the data code\n&quot;), None, 5),
+    (&quot;the bootstrap seed changed from 5 to 6&quot;, None, None, 6),
+    (&quot;a number in build/note.md edited by hand&quot;, None, lambda r: edit(r, &quot;build/note.md&quot;, b&quot;| 17 | 3.1 |&quot;, b&quot;| 17 | 3.0 |&quot;), 5),
+    (&quot;build/figure.svg deleted&quot;, None, lambda r: os.remove(os.path.join(r, &quot;build/figure.svg&quot;)), 5),
+    (&quot;one figure in the raw snapshot changed&quot;, lambda r: edit(r, &quot;data/raw/re.json&quot;, b&quot;120741000000&quot;, b&quot;120742000000&quot;), None, 5),
+]
+print(f&quot;runner: {NAME}&quot;)
+for i, (title, src, out, seed) in enumerate(CASES, 1):
+    root = copy(); RUNNER.run(steps(), root, log=lambda s: None)     # the starting point: a clean build
+    time.sleep(0.05)                                                  # the change comes later than the build
+    if src: src(root)
+    if out: out(root)
+    print(f&quot;{i}. {title}&quot;)
+    try:
+        RUNNER.run(steps(seed), root, log=lambda s: print(&quot;   &quot; + s.split(&quot; (&quot;)[0].rstrip() + (&quot; (&quot; + s.split(&quot; (&quot;)[1].split(&quot;;&quot;)[0] + &quot;)&quot; if &quot; (&quot; in s else &quot;&quot;)))
+    except SystemExit as e:
+        print(&quot;   build stopped:&quot;, e); continue
+    clean = copy()
+    if src: src(clean)
+    try: pipeline.run(steps(seed), clean, log=lambda s: None)
+    except SystemExit: print(&quot;   (a clean build stops too)&quot;); continue
+    a, b = builds(root), builds(clean)
+    wrong = sorted(f for f in b if a.get(f) != b[f])
+    print(&quot;   wrong outputs left:&quot;, &quot;, &quot;.join(wrong) if wrong else &quot;none&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python demo_runs.py &lt;scratch folder&gt; pipeline">runner: pipeline
+1. nothing changed
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+2. the raw file saved again, same bytes
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+3. a comment added to src/data.py
+     run   verify (code, parameters or inputs changed)
+     run   filings (code, parameters or inputs changed)
+     run   panel (code, parameters or inputs changed)
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+4. the bootstrap seed changed from 5 to 6
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     run   analyze (code, parameters or inputs changed)
+     run   figure (code, parameters or inputs changed)
+     run   note (code, parameters or inputs changed)
+     run   audit (code, parameters or inputs changed)
+   wrong outputs left: none
+5. a number in build/note.md edited by hand
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     run   note (output build/note.md changed since it was built)
+     skip  audit     up to date
+   wrong outputs left: none
+6. build/figure.svg deleted
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     run   figure (output build/figure.svg missing)
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+7. one figure in the raw snapshot changed
+   build stopped: re.json does not match the manifest: sha256 90113b963abc..., expected e22a4ddda0fd...</pre>
+  <pre data-lang="python" data-title="pipeline_mtime.py: make&#x27;s file-time rule, for comparison">&quot;&quot;&quot;For comparison, the rule make uses: a step runs when an output is missing, or when an input or code file was
+modified more recently than its oldest output. File times only, no hashes and no record of parameters.&quot;&quot;&quot;
+import os, time
+from pipeline import Step  # same step declarations
+
+def stale(step, root):
+    outs = [os.path.join(root, o) for o in step.outputs]
+    for o, p in zip(step.outputs, outs):
+        if not os.path.exists(p): return f&quot;output {o} missing&quot;
+    oldest = min(os.path.getmtime(p) for p in outs)
+    for f in step.inputs + step.code:
+        if os.path.getmtime(os.path.join(root, f)) &gt; oldest: return f&quot;{f} is newer than the outputs&quot;
+    return None
+
+def run(steps, root, log=print, key_fn=None):
+    ran = []
+    for s in steps:
+        why = stale(s, root)
+        if why is None:
+            log(f&quot;  skip  {s.name:9s} up to date&quot;); continue
+        t0 = time.perf_counter()
+        for o in s.outputs: os.makedirs(os.path.dirname(os.path.join(root, o)), exist_ok=True)
+        s.fn(*[os.path.join(root, p) for p in s.inputs], *[os.path.join(root, p) for p in s.outputs], **s.params)
+        ran.append(s.name)
+        log(f&quot;  run   {s.name:9s} ({why}; {time.perf_counter() - t0:.2f}s)&quot;)
+    return ran</pre>
+  <pre data-lang="text" data-title="Output: python demo_runs.py &lt;scratch folder&gt; pipeline_mtime">runner: pipeline_mtime
+1. nothing changed
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+2. the raw file saved again, same bytes
+     run   verify (data/raw/re.json is newer than the outputs)
+     run   filings (data/raw/re.json is newer than the outputs)
+     run   panel (build/filings.json is newer than the outputs)
+     run   analyze (build/panel.json is newer than the outputs)
+     run   figure (build/results.json is newer than the outputs)
+     run   note (build/results.json is newer than the outputs)
+     run   audit (build/note.md is newer than the outputs)
+   wrong outputs left: none
+3. a comment added to src/data.py
+     run   verify (src/data.py is newer than the outputs)
+     run   filings (build/verified.json is newer than the outputs)
+     run   panel (build/filings.json is newer than the outputs)
+     run   analyze (build/panel.json is newer than the outputs)
+     run   figure (build/results.json is newer than the outputs)
+     run   note (build/results.json is newer than the outputs)
+     run   audit (build/note.md is newer than the outputs)
+   wrong outputs left: none
+4. the bootstrap seed changed from 5 to 6
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: figure.svg, note.md, results.json
+5. a number in build/note.md edited by hand
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+   build stopped: the note states numbers that no result supports: 3.0
+6. build/figure.svg deleted
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     run   figure (output build/figure.svg missing)
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+7. one figure in the raw snapshot changed
+   build stopped: re.json does not match the manifest: sha256 90113b963abc..., expected e22a4ddda0fd...</pre>
+
+  <div class="demo"><div class="demo-head"><span>⚙️</span><h4>Pipeline Cache Lab</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-pipe"></div></div>
+
+  <details class="deep"><summary>Why the build order is just a list here, and when you need more</summary><div class="deep-body">
+    <p>The capstone's seven steps are listed in an order where every input is built before it is read, and the runner walks the list. That is a <b>topological order</b> of the DAG, written by hand. For seven steps it is the clearest choice: anyone can read the order. Larger projects compute it. Kahn's algorithm repeatedly takes a step whose inputs are all raw or already built, and it reports a cycle if it gets stuck. Real build tools add more: running independent steps in parallel, rebuilding only what a requested output needs, and caches shared between machines, keyed by the same kind of hash.</p>
+    <p>Two details matter at any size. The runner saves its state after <b>every</b> step, not at the end, so a build that crashes halfway keeps the record of what did finish. And the key is computed after the step runs, from the files as they are then, so a step that changes its own inputs (it should not) is noticed on the next build.</p>
+  </div></details>
+
+  <details class="deep"><summary>What the content rule still cannot see</summary><div class="deep-body">
+    <p>The key covers what each step declares, and nothing else. If <code>report.py</code> imports a helper from <code>data.py</code> but the step lists only <code>report.py</code> as code, a change to that helper will not rerun the report. The capstone lists every file each step imports. Bigger tools trace imports or file reads automatically. The key also does not cover the Python version, the operating system or the system's locale. Those go in the environment record (RE5.2), and a change to them calls for a clean build, not a cached one. A good habit: before you publish, delete <code>build/</code> and build from scratch. The tests in RE5.5 do exactly that, twice.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE5.1</span>
+    <ol>
+      <li>The wording of <code>note/template.md</code> changes, and no number in it does. List the steps that run under the content rule and under the file-time rule, and say whether any output is left stale.</li>
+      <li>A colleague moves the bootstrap seed from <code>project.py</code> into a file <code>params.json</code>, listed as an input of analyze. Which of the three failures of the file-time rule does this fix, and which remain?</li>
+      <li>The runner hashes every input in full every time it decides. The snapshot is 1.4 MB. Estimate the cost of hashing it, and suggest a cheaper check that keeps the content rule's guarantees in almost every case.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Under both rules: note and audit run. The template is an input of note only, so the content rule reruns note. The new note has different bytes, so the audit's key changes and it runs. Under the file-time rule, the template is newer than <code>note.md</code>, so note runs and writes a new note, which is then newer than <code>audit.json</code>. Nothing is left stale either way.</p>
+      <p><b>2.</b> It fixes the invisible parameter: changing the seed now changes a file time, and analyze runs. It does not fix the other two. Saving a file again or cloning the repository still reruns steps whose content did not change, and a change near the start still reruns everything after it, because file times cannot show that a rebuilt output is identical.</p>
+      <p><b>3.</b> SHA-256 in Python runs at several hundred megabytes a second on a typical laptop, so 1.4 MB takes a few milliseconds: not worth optimising here. For large data, record each file's size and modification time with its hash, and rehash only when either has changed. That is what git does for its index. It can miss a change that keeps both the size and the time, which is rare; for a release, rehash everything.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Repositories and runners">
+    <div class="q" data-answer="1">
+      <div class="q-text">Why does the content rule skip analyze after a comment is added to <code>data.py</code>?</div>
+      <div class="q-opts"><button class="q-opt">Analyze does not read any output of the data steps</button><button class="q-opt">The data steps rebuilt <code>panel.json</code> with identical bytes, so analyze's key is unchanged</button><button class="q-opt">Comments are stripped before hashing</button><button class="q-opt">Analyze ran less than a minute ago</button></div>
+      <div class="q-explain">The key hashes input contents, not times. An identical rebuilt input means an identical key: early cutoff.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">Under the file-time rule, what happens when the bootstrap seed in <code>project.py</code> changes?</div>
+      <div class="q-opts"><button class="q-opt">Analyze and everything after it runs</button><button class="q-opt">Every step runs</button><button class="q-opt">Nothing runs, and the results, figure and note are left stale</button><button class="q-opt">The build stops with an error</button></div>
+      <div class="q-explain"><code>project.py</code> is not a declared input or code file of any step, and a parameter has no file time.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why does the runner record a hash of each output as well as the step key?</div>
+      <div class="q-opts"><button class="q-opt">So that an output edited by hand or deleted is rebuilt</button><button class="q-opt">To make the build faster</button><button class="q-opt">Because the key alone is not unique</button><button class="q-opt">To detect changes in the Python version</button></div>
+      <div class="q-explain">The key says whether the recipe changed. The output hash says whether the dish was tampered with after it was made.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which file in the repository should the runner never treat as an output?</div>
+      <div class="q-opts"><button class="q-opt"><code>build/panel.json</code></button><button class="q-opt"><code>build/note.md</code></button><button class="q-opt"><code>build/audit.json</code></button><button class="q-opt"><code>data/raw/re.json</code></button></div>
+      <div class="q-explain">Raw data is the one thing that cannot be rebuilt. It is verified, never written.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="reproducibility">
+  <div class="section-head">
+    <span class="section-num">RE5.2</span>
+    <div><h2>Reproducibility: Same Inputs, Same Bytes</h2><p>Hash-seeded ordering, floating-point order, the environment, and a snapshot that proves it is the one you analysed.</p></div>
+  </div>
+
+  <p class="lead-p">A result is <b>reproducible</b> when someone else, starting from the same data and code, gets the same result. The strictest useful version is <b>byte-identical outputs</b>: two clean builds, in different folders, on different days, write files with exactly the same bytes. That is stricter than "the same to two decimals", and it is worth the effort, because it turns the question "did anything change?" into a hash comparison. When the bytes differ, either something meaningful changed or something random leaked in. Either way you want to know. This section takes the usual leaks one at a time, with real demonstrations, and shows how the capstone closes each one.</p>
+
+  <div class="defn"><span class="defn-term">Determinism</span><p>A program is deterministic if the same inputs always produce the same outputs. Sources of non-determinism in research code include unseeded random numbers, the iteration order of sets and some dictionaries, the order of files returned by the operating system, parallel work finishing in a different order, the current date and time, and floating-point results that depend on the order of operations. Each can be fixed in code: seed it, sort it, or record it.</p></div>
+  <div class="defn"><span class="defn-term">Snapshot</span><p>A copy of the raw data, saved once and never changed, with a <b>manifest</b> that records its size, its cryptographic hash, where it came from and when. The hash identifies the snapshot exactly: change one byte and the hash changes completely. A result that quotes the snapshot's hash can be tied to the exact data it came from, even after the source has been revised.</p></div>
+
+  <h3>Leak one: hash-seeded ordering</h3>
+  <p>Python hashes strings with a random key chosen when each process starts, a defence against attacks that feed a server many keys with the same hash. The key decides the order in which a set of strings is iterated. So <code>[c for c in {'costco', 'adobe', ...}]</code> gives a different list in different processes. Write that list to a file and the file's bytes change from run to run, even though nothing about the data did. The environment variable <code>PYTHONHASHSEED</code> fixes the key. The demonstration runs the same line under seeds 1 to 4.</p>
+  <pre data-lang="python" data-title="repro.py: hash-seeded order, floating-point order, and the environment record">&quot;&quot;&quot;Three ways the same code on the same data can give different bytes. Run: python repro.py build/panel.json&quot;&quot;&quot;
+import sys, os, json, hashlib, subprocess, math, platform
+
+# 1. Iterating over a set of strings: the order depends on a per-process random hash seed
+code = (&quot;import json, hashlib; cos = {&#x27;costco&#x27;, &#x27;adobe&#x27;, &#x27;cme&#x27;, &#x27;at_t&#x27;, &#x27;charter_communications&#x27;, &#x27;delta&#x27;}; &quot;
+        &quot;s = json.dumps([c for c in cos]); print(s[:44] + &#x27;...&#x27;, hashlib.sha256(s.encode()).hexdigest()[:12])&quot;)
+print(&quot;1. The same line of code, run in four Python processes (PYTHONHASHSEED = 1, 2, 3, 4):&quot;)
+for seed in (1, 2, 3, 4):
+    env = {&quot;PYTHONHASHSEED&quot;: str(seed), &quot;SYSTEMROOT&quot;: os.environ.get(&quot;SYSTEMROOT&quot;, &quot;&quot;)}   # a minimal environment;
+    out = subprocess.run([sys.executable, &quot;-s&quot;, &quot;-c&quot;, code], env=env, capture_output=True, text=True).stdout.strip()  # not -E, which ignores it
+    print(&quot;   &quot;, out)
+print(&quot;    With PYTHONHASHSEED unset, Python picks a fresh seed for every process. The fix is in the code,&quot;)
+print(&quot;    not the environment: iterate over sorted(cos), so the order no longer depends on the seed.&quot;)
+
+# 2. Adding floating-point numbers in a different order
+rows = json.load(open(sys.argv[1], encoding=&quot;utf-8&quot;))
+m = [r[&quot;same&quot;][3] / r[&quot;same&quot;][1] for r in rows]
+ways = {&quot;in file order&quot;: sum(m), &quot;in reverse order&quot;: sum(reversed(m)), &quot;smallest first&quot;: sum(sorted(m)),
+        &quot;largest first&quot;: sum(sorted(m, reverse=True)), &quot;math.fsum (exactly rounded)&quot;: math.fsum(m)}
+print(f&quot;\n2. The sum of the {len(m)} operating margins, added in different orders:&quot;)
+for k, v in ways.items(): print(f&quot;    {k:28s} {v!r}&quot;)
+print(f&quot;    distinct results: {len(set(ways.values()))}; largest difference {max(ways.values()) - min(ways.values()):.1e}&quot;)
+print(&quot;    Printed to 6 decimals they agree; written to a file with full precision, they give different bytes.&quot;)
+
+# 3. What to record about the environment (nothing personal: no user names, no paths)
+print(&quot;\n3. Environment recorded with each build:&quot;)
+print(f&quot;    Python {platform.python_version()} ({platform.python_implementation()}), {platform.system()} {platform.release()}, &quot;
+      f&quot;float: {sys.float_info.mant_dig}-bit mantissa; third-party packages: none&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python repro.py build/panel.json">1. The same line of code, run in four Python processes (PYTHONHASHSEED = 1, 2, 3, 4):
+    [&quot;delta&quot;, &quot;at_t&quot;, &quot;costco&quot;, &quot;adobe&quot;, &quot;charte... 6f1e3cfa9251
+    [&quot;at_t&quot;, &quot;delta&quot;, &quot;adobe&quot;, &quot;cme&quot;, &quot;costco&quot;, ... 3838f2051347
+    [&quot;charter_communications&quot;, &quot;delta&quot;, &quot;cme&quot;, &quot;... 67c891590884
+    [&quot;at_t&quot;, &quot;charter_communications&quot;, &quot;adobe&quot;, ... 93c8c3f42471
+    With PYTHONHASHSEED unset, Python picks a fresh seed for every process. The fix is in the code,
+    not the environment: iterate over sorted(cos), so the order no longer depends on the seed.
+
+2. The sum of the 97 operating margins, added in different orders:
+    in file order                20.54317326515013
+    in reverse order             20.543173265150145
+    smallest first               20.543173265150145
+    largest first                20.54317326515014
+    math.fsum (exactly rounded)  20.54317326515014
+    distinct results: 3; largest difference 1.4e-14
+    Printed to 6 decimals they agree; written to a file with full precision, they give different bytes.
+
+3. Environment recorded with each build:
+    Python 3.9.6 (CPython), Windows 10, float: 53-bit mantissa; third-party packages: none</pre>
+  <p>The fix belongs in the code, not in the environment. Setting <code>PYTHONHASHSEED=0</code> hides the problem on your machine and leaves it for the next person who forgets the setting. Iterating over <code>sorted(cos)</code> removes it. The capstone keeps its companies in a dict, whose order is the order they were written in (guaranteed since Python 3.7). It writes every JSON file with <code>sort_keys=True</code> and builds every list in a fixed order. The test in RE5.5 builds the project twice, under two different hash seeds, and checks that every output has the same bytes.</p>
+
+  <h3>Leak two: floating-point order</h3>
+  <p>Computers store most decimals approximately, as binary fractions with 53 significant bits, and they round after every operation. The rounding means addition is not associative: \((a + b) + c\) need not equal \(a + (b + c)\). The best-known case is \((0.1 + 0.2) + 0.3 = 0.6000000000000001\) but \(0.1 + (0.2 + 0.3) = 0.6\). In a long sum, the order of the terms changes the last few bits of the result.</p>
+
+  <div class="eq"><span class="eq-label">Rounding in a floating-point sum</span>
+    $$\begin{aligned} \operatorname{fl}(a + b) &amp;= (a + b)(1 + \delta), \\ \lvert \delta \rvert &amp;\le u = 2^{-53} \\ \lvert \hat{s}_n - s_n \rvert &amp;\le (n - 1)\, u \sum_{i=1}^{n} \lvert x_i \rvert \\ &amp;\phantom{\le}\ + O(u^2) \end{aligned}$$
+    <dl class="eq-legend"><dt>\(\operatorname{fl}(\cdot)\)</dt><dd>the result as the computer stores it, rounded to the nearest representable number</dd><dt>\(u\)</dt><dd>the unit roundoff of 64-bit floats, about \(1.11 \times 10^{-16}\)</dd><dt>\(s_n\)</dt><dd>the exact sum of \(x_1, \dots, x_n\)</dd><dt>\(\hat{s}_n\)</dt><dd>the sum computed by adding the terms one at a time, in some order</dd></dl>
+    <p class="eq-plain">Each addition can be off by a relative error of at most \(u\). Over \(n - 1\) additions the errors can add up to the bound shown, whatever the order. Different orders make different errors inside that bound, so they can give results that differ in the last digits. The bound is a worst case; real errors are usually much smaller.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Adding 97 operating margins in five orders (real figures)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The terms.</b> The panel has 97 rows. Each has an operating margin for its year, operating income divided by revenue on the same-filing basis. Two are negative: AT&amp;T in fiscal 2022 and Delta in fiscal 2020. Their absolute values add up to \(\sum \lvert x_i \rvert = 22.08\).</li>
+      <li><b>The bound.</b> \((n - 1)\, u \sum \lvert x_i \rvert = 96 \times 1.11 \times 10^{-16} \times 22.08 = 2.35 \times 10^{-13}\). Any order of addition gives a sum within this distance of the exact one.</li>
+      <li><b>What happened.</b> In file order the sum is 20.54317326515013. In reverse order and smallest first it is 20.543173265150145; largest first, 20.54317326515014. That is three distinct results, the largest gap \(1.4 \times 10^{-14}\), about a sixteenth of the bound. <code>math.fsum</code>, which tracks the lost bits and returns the correctly rounded exact sum, gives 20.54317326515014.</li>
+      <li><b>Why it matters.</b> Printed to six decimals, all five agree: 20.543173. Written to JSON with full precision, as <code>results.json</code> is, they are different bytes, and a byte comparison of two builds would report a difference.</li>
+    </ol>
+    <div class="answer">Floating-point order cannot move a published figure, but it can make two honest builds differ in their bytes. The fix is to fix the order: always add in the same order (the capstone sums in file order, which it controls), or use <code>math.fsum</code> where order may vary, such as after parallel work.</div>
+  </div></div>
+
+  <p>In this project the order is always the same, so both builds make the same rounding errors and their bytes match. Order becomes a problem when it is not under your control: results gathered from parallel workers as they finish, rows from a database query with no <code>ORDER BY</code>, files listed by the operating system. The rule is the same as for sets: impose an order before you compute.</p>
+
+  <h3>Leak three: the environment</h3>
+  <p>Code also runs on something: a Python version, an operating system, a set of installed packages. Usually none of these changes a result. Sometimes one does: a new version of a library changes a default, a different operating system orders files differently, a newer Python changes how a float is printed. You cannot freeze the world, but you can record it. The capstone uses the standard library only, which removes the largest source of drift, and writes one line about its environment with each build. That line contains nothing personal: no user name, no paths, no host name.</p>
+  <p>For projects with dependencies, the record is a <b>lock file</b>: every package at its exact version, ideally with the hash of each package file, so that an install years later gets the same code. Pinning only the packages you import directly is not enough, because their own dependencies keep moving. And a container image fixes the operating system as well.</p>
+
+  <h3>Leak four: the data itself</h3>
+  <p>The first step of the build is the cheapest and the most important: check that the raw file is the snapshot the manifest describes. The SEC's company facts are revised as companies file amendments, and RE1 showed restatements that rewrite earlier years. A result is only reproducible against a fixed copy. If anything has changed that copy, by even one byte, the build must stop rather than quietly analyse different data.</p>
+  <pre data-lang="json" data-title="data/manifest.json: the snapshot&#x27;s identity">{
+ &quot;re.json&quot;: {
+  &quot;file&quot;: &quot;re.json&quot;,
+  &quot;bytes&quot;: 1418390,
+  &quot;sha256&quot;: &quot;e22a4ddda0fd89b8dfce9a414dc5cf1acf084f3754137185f792972151d86599&quot;,
+  &quot;source&quot;: &quot;SEC XBRL company-facts files for eight companies, downloaded December 2026, extracted by RE1 re_data.py&quot;,
+  &quot;saved&quot;: &quot;2026-12-20&quot;
+ }
+}</pre>
+  <pre data-lang="python" data-title="src/data.py: verify, filings and the panel on three bases">&quot;&quot;&quot;Data steps: check the raw snapshot against its manifest, rebuild the 10-K filings from it (docs.py, from RE3), and
+turn them into a panel of revenue and operating income on three bases.&quot;&quot;&quot;
+import json
+from xbrl import load
+from docs import build
+from pipeline import sha256_file
+
+CO_NAMES = {&quot;costco&quot;: &quot;Costco&quot;, &quot;adobe&quot;: &quot;Adobe&quot;, &quot;cme&quot;: &quot;CME Group&quot;, &quot;at_t&quot;: &quot;AT&amp;T&quot;,
+            &quot;charter_communications&quot;: &quot;Charter Communications&quot;, &quot;delta&quot;: &quot;Delta Air Lines&quot;}
+
+def write_json(obj, path):
+    with open(path, &quot;w&quot;, encoding=&quot;utf-8&quot;, newline=&quot;\n&quot;) as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+
+def verify(raw, manifest, out):
+    &quot;&quot;&quot;Stop the build if the raw file is not the snapshot the manifest describes.&quot;&quot;&quot;
+    entry = json.load(open(manifest, encoding=&quot;utf-8&quot;))[&quot;re.json&quot;]
+    got = sha256_file(raw)
+    if got != entry[&quot;sha256&quot;]:
+        raise SystemExit(f&quot;re.json does not match the manifest: sha256 {got[:12]}..., expected {entry[&#x27;sha256&#x27;][:12]}...&quot;)
+    write_json(dict(entry, verified=True), out)
+
+def filings(raw, verified, out):
+    &quot;&quot;&quot;One record per 10-K for the six companies that report an operating income line, in US$ millions.&quot;&quot;&quot;
+    recs = []
+    for d in build(load(raw)):
+        if d[&quot;co&quot;] not in CO_NAMES: continue
+        L = {l[&quot;field&quot;]: l[&quot;vals&quot;] for l in d[&quot;lines&quot;]}
+        div = 1000.0 if d[&quot;unit&quot;] == &quot;thousands&quot; else 1.0
+        conv = lambda v: None if v is None else v / div
+        recs.append({&quot;co&quot;: d[&quot;co&quot;], &quot;year&quot;: int(d[&quot;id&quot;].rsplit(&quot;-&quot;, 1)[1]), &quot;accn&quot;: d[&quot;accn&quot;], &quot;filed&quot;: d[&quot;filed&quot;],
+                     &quot;ends&quot;: d[&quot;is_ends&quot;], &quot;rev&quot;: [conv(v) for v in L[&quot;revenue&quot;]], &quot;oi&quot;: [conv(v) for v in L[&quot;operating_income&quot;]]})
+    write_json(sorted(recs, key=lambda r: (r[&quot;co&quot;], r[&quot;year&quot;])), out)
+
+def pick(f, col):
+    &quot;&quot;&quot;Revenue and operating income from one column of one filing, or None if either is missing.&quot;&quot;&quot;
+    if f is None or col &gt;= len(f[&quot;rev&quot;]) or f[&quot;rev&quot;][col] is None or f[&quot;oi&quot;][col] is None: return None
+    return f[&quot;rev&quot;][col], f[&quot;oi&quot;][col]
+
+def latest(by, y):
+    &quot;&quot;&quot;The value for fiscal year y as last reported: the newest filing that still shows that year.&quot;&quot;&quot;
+    for k in (2, 1, 0):
+        v = pick(by.get(y + k), k)
+        if v: return v
+    return None
+
+def panel(filings_path, out):
+    &quot;&quot;&quot;Year-on-year changes for each company on three bases:
+    same   - both years from the same 10-K (this year&#x27;s filing, current and prior columns): one accounting basis;
+    first  - each year as first reported, in its own 10-K: mixes bases when the prior year was later restated;
+    latest - each year as last reported: what a database of current values would give.&quot;&quot;&quot;
+    F = json.load(open(filings_path, encoding=&quot;utf-8&quot;)); rows = []
+    for co in CO_NAMES:
+        by = {f[&quot;year&quot;]: f for f in F if f[&quot;co&quot;] == co}
+        for y in sorted(by):
+            b = {&quot;same&quot;: (pick(by[y], 1), pick(by[y], 0)), &quot;first&quot;: (pick(by.get(y - 1), 0), pick(by[y], 0)),
+                 &quot;latest&quot;: (latest(by, y - 1), latest(by, y))}
+            row = {&quot;co&quot;: co, &quot;year&quot;: y}
+            for k, (a, c) in b.items():
+                if a and c: row[k] = [a[0], c[0], a[1], c[1]]      # revenue before, after; operating income before, after
+            if &quot;same&quot; in row: rows.append(row)
+    write_json(rows, out)</pre>
+  <p>In the demonstration in RE5.1, one figure in the snapshot was changed, AT&amp;T's fiscal 2022 revenue from 120,741,000,000 to 120,742,000,000 dollars: a change of one part in 120,000. The verify step stopped the build at once: "re.json does not match the manifest: sha256 90113b963abc..., expected e22a4ddda0fd...". Nothing downstream was computed from the altered file.</p>
+
+  <details class="deep"><summary>Why SHA-256 and not a simpler checksum</summary><div class="deep-body">
+    <p>A simple checksum, such as adding up the bytes, catches most accidental damage, but it misses some: swap two bytes and the sum is unchanged. A cryptographic hash like SHA-256 is designed so that no practical method is known for finding two different files with the same hash, deliberately or by accident. So the 64 hex digits in the manifest stand for the snapshot itself. That is also why the note can quote a 12-digit prefix, <code>e22a4ddda0fd</code>, as the data's identity: 48 bits are plenty to tell one snapshot from another when nobody is trying to forge one. The full hash stays in the manifest.</p>
+  </div></details>
+
+  <details class="deep"><summary>Dates, clocks and the build that changes every day</summary><div class="deep-body">
+    <p>A common way to break byte-identical builds is to write the current date into an output: "generated on 2026-12-23". Every build then differs from the last. The capstone's note carries no build date. It carries the snapshot's hash and the date the snapshot was saved, which are properties of the data, not of the build. If you need a build time for your own records, log it outside the outputs. The reproducible-builds community, which works on making software packages bit-for-bit reproducible, uses the same principle. Where a date must appear, it is taken from a fixed source, such as the time of the last commit, not from the clock.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE5.2</span>
+    <ol>
+      <li>A function builds a list of companies with <code>list(set(names))</code> and passes it to the bootstrap, which uses company \(i\)'s position as part of its seed. Explain why the intervals in the note would change from run to run, and fix it in one word.</li>
+      <li>Compute the summation bound for adding 2,000 bootstrap slopes, each of absolute value at most 2. To how many decimal places can you print the mean and be sure that two summation orders agree?</li>
+      <li>Give three things the environment line should record for a project that uses NumPy, and one thing it must never record on a public site.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> The order of a set of strings depends on the hash seed, which changes with every process. Each company's position, and so its bootstrap seed, changes, and so do its resamples and interval. Fix: <code>sorted(set(names))</code>. (The capstone keeps the order of the <code>CO_NAMES</code> dict instead.)</p>
+      <p><b>2.</b> \(\sum \lvert x_i \rvert \le 4{,}000\), so the bound on the sum is \(1{,}999 \times 1.11 \times 10^{-16} \times 4{,}000 \approx 8.9 \times 10^{-10}\), and on the mean, dividing by 2,000, about \(4.4 \times 10^{-13}\). Printed to 10 decimals, two orders differ by at most \(4.4 \times 10^{-13}\). That is far less than the rounding step of \(10^{-10}\). It can still flip the last digit if the true value lies within \(4.4 \times 10^{-13}\) of a rounding boundary, which is rare, but no number of decimals rules it out completely.</p>
+      <p><b>3.</b> The Python version, the NumPy version (and how it was built: which linear-algebra library, since BLAS libraries can sum in different orders), and the operating system and processor architecture. Never: user names, home-folder paths, host names or anything else that identifies a person or a machine.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Reproducibility">
+    <div class="q" data-answer="2">
+      <div class="q-text">Two builds of the same code on the same data write <code>results.json</code> files with different bytes. Which is the least likely cause?</div>
+      <div class="q-opts"><button class="q-opt">A set iterated in hash order</button><button class="q-opt">Results gathered from parallel workers in the order they finished</button><button class="q-opt">The two builds were run in different folders</button><button class="q-opt">The current time written into the file</button></div>
+      <div class="q-explain">The folder name never reaches the outputs, unless the code writes a path into them, which it should not.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why is setting <code>PYTHONHASHSEED=0</code> a weaker fix than sorting?</div>
+      <div class="q-opts"><button class="q-opt">The next person to run the code may not set it</button><button class="q-opt">It makes Python slower</button><button class="q-opt">It does not affect sets</button><button class="q-opt">It changes floating-point results</button></div>
+      <div class="q-explain">A fix in the environment depends on everyone remembering it. A fix in the code travels with the code.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">The 97 margins summed in five orders gave three distinct results. What does this mean for the note?</div>
+      <div class="q-opts"><button class="q-opt">The note's figures are unreliable</button><button class="q-opt">The margins should be rounded before adding</button><button class="q-opt">The note should report the largest sum</button><button class="q-opt">Nothing visible, but the order must be fixed for builds to be byte-identical</button></div>
+      <div class="q-explain">The differences are around \(10^{-14}\), far below the one decimal the note prints.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What does the verify step protect against?</div>
+      <div class="q-opts"><button class="q-opt">Bugs in the analysis code</button><button class="q-opt">Analysing a raw file that is not the snapshot the results claim to come from</button><button class="q-opt">A stale note</button><button class="q-opt">Hash-seeded ordering</button></div>
+      <div class="q-explain">It compares the raw file's SHA-256 with the manifest and stops the build on any difference.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="project">
+  <div class="section-head">
+    <span class="section-num">RE5.3</span>
+    <div><h2>The Project: Incremental Margins</h2><p>The question, three accounting bases, the estimate with a bootstrap interval, and what the results can and cannot support.</p></div>
+  </div>
+
+  <p class="lead-p">A research repository is only as good as the question it answers, so the capstone's question was chosen to be small, answerable from the snapshot, and useful to an analyst. When revenue moves by a dollar, how much does operating income move? An analyst asks this whenever sales are forecast to change. The answer separates businesses whose costs move with their sales, where a fall in revenue hurts profits in proportion, from businesses with large fixed costs, where it can wipe them out. This section defines the measure, shows why the accounting basis of each year-on-year change matters (the restatement lesson of RE1, now with consequences), estimates it for six companies with honest intervals, and reads the results with the care that fewer than twenty years per company demands.</p>
+
+  <div class="defn"><span class="defn-term">Incremental operating margin</span><p>The change in operating income per unit change in revenue, \(\Delta O / \Delta R\). The <b>average</b> operating margin, \(O / R\), says how much of all revenue reaches operating income. The <b>incremental</b> margin says how much of extra revenue does. For a business with fixed costs, the incremental margin is higher than the average one: once the fixed costs are covered, each extra dollar keeps more of itself.</p></div>
+  <div class="defn"><span class="defn-term">Operating leverage</span><p>How strongly operating income responds to revenue in proportional terms: the percentage change in operating income divided by the percentage change in revenue, often called the degree of operating leverage. A value of 1 means profits move in proportion to sales. A value of 3 means a 10% fall in revenue cuts operating income by about 30%. In this chapter it is estimated as the incremental margin divided by the average margin.</p></div>
+
+  <h3>Three bases for one change</h3>
+  <p>A year-on-year change needs two years of figures, and they can come from different places. RE1 showed that companies restate earlier years: after a disposal or a change in accounting, the next 10-K reprints last year's figures on the new basis, and they can differ a lot from the figures first filed. The panel step builds every change three ways.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Basis</th><th>Prior year from</th><th>Current year from</th><th>What it measures</th></tr></thead>
+    <tbody>
+      <tr><td>Same filing</td><td>This year's 10-K, prior-year column</td><td>This year's 10-K</td><td>A change on one accounting basis. The capstone's main measure.</td></tr>
+      <tr><td>First-reported</td><td>Last year's 10-K</td><td>This year's 10-K</td><td>What an analyst saw at each filing date. Mixes bases when last year was restated.</td></tr>
+      <tr><td>Latest</td><td>The newest 10-K that shows that year</td><td>The newest 10-K that shows this year</td><td>What a database of current values gives. Up to date, but not what anyone knew at the time.</td></tr>
+    </tbody>
+  </table></div>
+  <p>The largest disagreement between bases in the panel is AT&amp;T's fiscal 2022. Against fiscal 2021 as first reported, 168,864 US$ millions, revenue of 120,741 is a fall of 28.5%. Against fiscal 2021 as restated in the 2022 10-K, 134,038, it is a fall of 9.9%. The difference is not a business event. The restated 2021 figure leaves out the businesses AT&amp;T separated during 2022, so the first-reported basis compares two different companies. Measured that way, revenue appears to fall almost three times as far as it did on a like-for-like basis.</p>
+
+  <h3>The estimate</h3>
+  <p>For each company and year, divide both changes by the prior year's revenue, so that a large company and a small one are on the same scale, and fit a line through the points. The slope is the incremental margin.</p>
+
+  <div class="eq"><span class="eq-label">Incremental margin and operating leverage</span>
+    $$\begin{aligned} x_t &amp;= \frac{R_t - R_{t-1}}{R_{t-1}}, \quad y_t = \frac{O_t - O_{t-1}}{R_{t-1}} \\ \hat{\beta} &amp;= \frac{\sum_t (x_t - \bar{x})(y_t - \bar{y})}{\sum_t (x_t - \bar{x})^2} \\ \bar{m} &amp;= \frac{1}{n} \sum_t \frac{O_t}{R_t}, \quad L = \frac{\hat{\beta}}{\bar{m}} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(R_t,\ O_t\)</dt><dd>revenue and operating income for fiscal year \(t\), both years taken from the same 10-K</dd><dt>\(x_t,\ y_t\)</dt><dd>the revenue change and the operating-income change, each as a share of the prior year's revenue</dd><dt>\(\hat{\beta}\)</dt><dd>the least-squares slope: dollars of operating income per extra dollar of revenue, reported in cents</dd><dt>\(\bar{m}\)</dt><dd>the average operating margin over the same years</dd><dt>\(L\)</dt><dd>the ratio, a measure of operating leverage: above 1, profits move proportionally more than sales</dd></dl>
+    <p class="eq-plain">The slope answers "when revenue rose by 1% of last year's revenue, by what share of last year's revenue did operating income rise, on average?" Dividing it by the average margin turns it into a proportional sensitivity. If operating income were always the same fraction of revenue, the slope would equal that fraction and the ratio would be 1.</p>
+  </div>
+
+  <details class="deep"><summary>Where the ratio comes from: fixed costs</summary><div class="deep-body">
+    <p>Write operating income as revenue times a contribution margin, minus fixed costs: \(O = cR - F\). Then \(\Delta O = c\, \Delta R\), so the slope \(\hat{\beta}\) estimates \(c\), the share of each extra dollar that is not eaten by costs that vary with sales. The percentage sensitivity is</p>
+    <p>\[ \frac{\Delta O / O}{\Delta R / R} = \frac{c R}{O} = \frac{c R}{c R - F} = 1 + \frac{F}{O}. \]</p>
+    <p>So a ratio of 1 means no fixed costs to speak of, and a ratio of 2 means fixed costs about as large as operating income. The estimate \(L = \hat{\beta}/\bar{m}\) uses the average margin where the formula has the margin of the year in question, a simplification that is reasonable when margins are stable. A ratio below 1 has no reading in this simple model. It means something else moved costs, such as acquisitions, price changes or one-off charges, and the model does not describe the data.</p>
+  </div></details>
+
+  <p>The interval comes from the bootstrap of RE2, applied to years: draw \(n\) years with replacement from the company's \(n\), refit the slope, repeat 2,000 times, and take the 2.5th and 97.5th percentiles of the 2,000 slopes. In code these are the 51st and 1,950th values in sorted order. Each company's resampling uses its own seed, the project's seed plus the company's position, from the small generator of RE1, chosen because it gives the same numbers in Python and in JavaScript.</p>
+  <pre data-lang="python" data-title="src/analysis.py: slopes, bootstrap intervals and robustness checks">&quot;&quot;&quot;The analysis: incremental operating margin by company, with bootstrap intervals and robustness checks.&quot;&quot;&quot;
+import json
+from rng import mulberry32
+from data import CO_NAMES, write_json
+
+def xy(rows, basis):
+    &quot;&quot;&quot;x = revenue change / prior revenue, y = operating-income change / prior revenue.&quot;&quot;&quot;
+    out = []
+    for r in rows:
+        if basis not in r: continue
+        r0, r1, o0, o1 = r[basis]
+        out.append(((r1 - r0) / r0, (o1 - o0) / r0, r[&quot;year&quot;]))
+    return out
+
+def slope(pts):
+    n = len(pts); mx = sum(p[0] for p in pts) / n; my = sum(p[1] for p in pts) / n
+    sxx = sum((p[0] - mx) ** 2 for p in pts)
+    if sxx == 0: return None
+    return sum((p[0] - mx) * (p[1] - my) for p in pts) / sxx
+
+def bootstrap(pts, draws, seed):
+    &quot;&quot;&quot;Resample years with replacement; 2.5th and 97.5th percentiles of the slope.&quot;&quot;&quot;
+    rng, n, out = mulberry32(seed), len(pts), []
+    while len(out) &lt; draws:
+        b = slope([pts[int(rng() * n)] for _ in range(n)])
+        if b is not None: out.append(b)
+    out.sort()
+    return [out[int(0.025 * draws)], out[int(0.975 * draws) - 1]]
+
+def analyze(panel_path, out, draws=2000, seed=5, exclude=(2020, 2021)):
+    rows = json.load(open(panel_path, encoding=&quot;utf-8&quot;)); res = {}
+    for i, co in enumerate(CO_NAMES):
+        R = [r for r in rows if r[&quot;co&quot;] == co]; pts = xy(R, &quot;same&quot;)
+        margin = sum(r[&quot;same&quot;][3] / r[&quot;same&quot;][1] for r in R) / len(R)
+        b = slope(pts); ex = [p for p in pts if p[2] not in exclude]
+        first = {p[2]: p for p in xy(R, &quot;first&quot;)}
+        gaps = [(abs(first[y][0] - x), y) for x, _, y in pts if y in first]
+        res[co] = {&quot;name&quot;: CO_NAMES[co], &quot;first_year&quot;: R[0][&quot;year&quot;], &quot;last_year&quot;: R[-1][&quot;year&quot;], &quot;n&quot;: len(pts),
+                   &quot;beta&quot;: b, &quot;ci&quot;: bootstrap(pts, draws, seed + i), &quot;margin&quot;: margin, &quot;dol&quot;: b / margin,
+                   &quot;beta_ex&quot;: slope(ex), &quot;n_ex&quot;: len(ex), &quot;beta_first&quot;: slope(xy(R, &quot;first&quot;)), &quot;beta_latest&quot;: slope(xy(R, &quot;latest&quot;)),
+                   &quot;max_gap&quot;: max(gaps) if gaps else None}
+    worst = max(((co, r[&quot;max_gap&quot;]) for co, r in res.items() if r[&quot;max_gap&quot;]), key=lambda t: t[1][0])
+    row = next(r for r in rows if r[&quot;co&quot;] == worst[0] and r[&quot;year&quot;] == worst[1][1])
+    res_all = {&quot;params&quot;: {&quot;draws&quot;: draws, &quot;seed&quot;: seed, &quot;exclude&quot;: list(exclude), &quot;level&quot;: 0.95}, &quot;companies&quot;: res,
+               &quot;n_changes&quot;: sum(r[&quot;n&quot;] for r in res.values()),
+               &quot;largest_gap&quot;: {&quot;co&quot;: worst[0], &quot;year&quot;: row[&quot;year&quot;], &quot;same&quot;: (row[&quot;same&quot;][1] - row[&quot;same&quot;][0]) / row[&quot;same&quot;][0],
+                               &quot;first&quot;: (row[&quot;first&quot;][1] - row[&quot;first&quot;][0]) / row[&quot;first&quot;][0],
+                               &quot;prior_first&quot;: row[&quot;first&quot;][0], &quot;prior_same&quot;: row[&quot;same&quot;][0], &quot;rev&quot;: row[&quot;same&quot;][1]}}
+    write_json(res_all, out)</pre>
+  <pre data-lang="python" data-title="src/rng.py: the seeded generator">&quot;&quot;&quot;A small seeded random generator (from RE1), chosen because it is easy to reproduce exactly in JavaScript.&quot;&quot;&quot;
+
+def mulberry32(seed):
+    a = seed &amp; 0xFFFFFFFF
+    def r():
+        nonlocal a
+        a = (a + 0x6D2B79F5) &amp; 0xFFFFFFFF
+        t = ((a ^ (a &gt;&gt; 15)) * (a | 1)) &amp; 0xFFFFFFFF
+        t = ((t + (((t ^ (t &gt;&gt; 7)) * (t | 61)) &amp; 0xFFFFFFFF)) &amp; 0xFFFFFFFF) ^ t
+        return ((t ^ (t &gt;&gt; 14)) &amp; 0xFFFFFFFF) / 4294967296
+    return r</pre>
+
+  <div class="worked"><div class="w-head">A slope by hand from three years (real figures, Costco)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The data.</b> Costco's last three changes on the same-filing basis, in US$ millions: fiscal 2024 revenue 254,453 against 242,290, operating income 9,285 against 8,114; fiscal 2025, 275,235 against 254,453 and 10,383 against 9,285; fiscal 2026, 303,154 against 275,235 and 11,685 against 10,383.</li>
+      <li><b>The points.</b> \(x = (0.05020,\ 0.08167,\ 0.10144)\): revenue grew 5.0%, 8.2% and 10.1%. \(y = (0.004833,\ 0.004315,\ 0.004731)\): operating income grew by about 0.45% of the prior year's revenue each year.</li>
+      <li><b>Deviations from the means</b> \(\bar{x} = 0.07777,\ \bar{y} = 0.004626\): \(x - \bar{x} = (-0.02757,\ 0.00390,\ 0.02367)\), \(y - \bar{y} = (0.000207,\ -0.000311,\ 0.000104)\).</li>
+      <li><b>The sums.</b> Products: \(-5.702,\ -1.214,\ 2.468\), all \(\times 10^{-6}\), summing to \(-4.448 \times 10^{-6}\). Squares: \(0.000760 + 0.000015 + 0.000560 = 0.001335\).</li>
+      <li><b>The slope.</b> \(\hat{\beta} = -4.448 \times 10^{-6} / 0.001335 = -0.00333\): minus 0.3 cents per extra dollar.</li>
+    </ol>
+    <div class="answer">Three years give a slope of the wrong sign: the year with the fastest revenue growth did not have the largest gain in operating income. The full 17 years give 3.1 cents with an interval of 1.1 to 4.5. Slopes from a handful of points are noise, which is why the note reports intervals and the chapter never quotes a slope without one.</div>
+  </div></div>
+
+  <h3>The results</h3>
+  <p>The capstone's 97 year-on-year changes give the following estimates, sorted by incremental margin. These are the figures printed in the generated note.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Company</th><th>Years</th><th>Changes</th><th>Cents per dollar</th><th>95% interval</th><th>Average margin</th><th>Ratio</th></tr></thead>
+    <tbody>
+      <tr><td>AT&amp;T</td><td>2009–2025</td><td>17</td><td>90.8</td><td>−31.3 to 171.4</td><td>13.3%</td><td>6.8</td></tr>
+      <tr><td>Delta Air Lines</td><td>2011–2025</td><td>15</td><td>64.0</td><td>−5.0 to 115.8</td><td>4.8%</td><td>13.2</td></tr>
+      <tr><td>CME Group</td><td>2009–2025</td><td>17</td><td>57.2</td><td>22.9 to 80.0</td><td>59.6%</td><td>1.0</td></tr>
+      <tr><td>Adobe</td><td>2009–2025</td><td>17</td><td>56.8</td><td>36.1 to 82.4</td><td>27.3%</td><td>2.1</td></tr>
+      <tr><td>Charter Communications</td><td>2012–2025</td><td>14</td><td>11.1</td><td>1.1 to 22.3</td><td>16.0%</td><td>0.7</td></tr>
+      <tr><td>Costco</td><td>2010–2026</td><td>17</td><td>3.1</td><td>1.1 to 4.5</td><td>3.2%</td><td>1.0</td></tr>
+    </tbody>
+  </table></div>
+  <p>The robustness checks change one thing at a time: leave out fiscal 2020 and 2021, the pandemic years, or measure the changes on the first-reported or latest basis instead of the same-filing basis. One caution about the first-reported column: it always has one change fewer than the main result, because each company's first change needs the previous year's 10-K, which is not in the snapshot. So it differs from the main result for two reasons, restatements and one missing year, and the table alone cannot say which.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Company</th><th>Main</th><th>Without 2020 and 2021 (changes)</th><th>First-reported</th><th>Latest</th></tr></thead>
+    <tbody>
+      <tr><td>AT&amp;T</td><td>90.8</td><td>92.5 (15)</td><td>54.1</td><td>51.3</td></tr>
+      <tr><td>Delta Air Lines</td><td>64.0</td><td>6.2 (13)</td><td>64.1</td><td>64.0</td></tr>
+      <tr><td>CME Group</td><td>57.2</td><td>60.9 (15)</td><td>56.5</td><td>57.2</td></tr>
+      <tr><td>Adobe</td><td>56.8</td><td>55.4 (15)</td><td>64.4</td><td>56.8</td></tr>
+      <tr><td>Charter Communications</td><td>11.1</td><td>11.3 (12)</td><td>10.7</td><td>6.4</td></tr>
+      <tr><td>Costco</td><td>3.1</td><td>2.4 (15)</td><td>3.1</td><td>3.1</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Reading the results honestly</h3>
+  <p><b>Costco and CME</b> have ratios of about 1.0: their operating income moved roughly in proportion to revenue. For Costco, that is a slope of 3.1 cents against an average margin of 3.2%, with a tight interval and the same answer on every basis. CME keeps far more of each dollar, 57.2 cents, but that is about its average margin of 59.6% too. Neither shows operating leverage in these years.</p>
+  <p><b>Adobe</b> is the clearest case of operating leverage: 56.8 cents per extra dollar against an average margin of 27.3%, a ratio of 2.1. The whole interval, 36.1 to 82.4, lies above the average margin. The first-reported basis gives 64.4, and this is a lesson in reading robustness tables. Adobe's figures agree across all its filings, apart from rounding. The whole difference comes from the first-reported basis losing fiscal 2009: the same-filing slope without 2009 is also 64.4. Dropping one year out of seventeen moves the estimate by 7.6 cents, which is a fair picture of how uncertain it is. The leverage itself survives every check.</p>
+  <p><b>Delta</b> shows how one episode can make a slope. With every year, 64.0 cents and a ratio of 13.2. Without fiscal 2020 and 2021, 6.2 cents. In fiscal 2020 revenue fell from 47,007 to 17,095 and operating income from 6,618 to a loss of 12,469; in 2021 both recovered part of the way. Those two points sit far out on both axes and decide the line. The bootstrap shows the same thing from the inside. Of the 2,000 resamples, 263 happened to leave out both pandemic years. Their median slope was 6.0 cents, and they make up 77% of the resamples with slopes below 30 cents. The wide interval, −5.0 to 115.8, is the bootstrap reporting that the answer depends on whether those two years are in the sample.</p>
+  <p><b>AT&amp;T</b>'s 90.8 cents is not believable as a description of the business: nobody keeps 91 cents of each extra dollar at a 13% average margin. The points that drive it are years in which revenue fell and operating income collapsed. On the same-filing basis, fiscal 2022 revenue fell 9.9% and operating income went from 25,897 to a loss of 4,587, a fall equal to 22.7% of the prior year's revenue. Falls of that size, relative to revenue, are typical of one-off charges such as write-downs, which operating income includes. Before using this number you would read the notes to those filings, and probably measure operating income before such charges. The interval, −31.3 to 171.4, does not even settle the sign. The bases disagree too: 54.1 cents first-reported and 51.3 latest.</p>
+  <p><b>Charter</b>'s ratio of 0.7 has no fixed-cost reading, and one year explains why. In fiscal 2016, the year of its large acquisitions, revenue nearly tripled, from 9,754 to 29,003. That point lies far to the right of every other and largely decides the slope. It is a change in what the company is, not a response of costs to sales. Later filings restated 2016's operating income from 3,355 to 2,456, and that single restatement takes the latest-basis slope from 11.1 to 6.4 cents. The honest statement is that Charter's operating income rose with revenue by an uncertain amount (interval 1.1 to 22.3), and a better analysis would treat 2016 separately.</p>
+  <p>These are descriptions of how two reported figures moved together over particular years, at six companies picked because they were in the RE1 snapshot. They are not estimates of cost structure in any causal sense. They do not predict how the next year will go, and six companies are not a sample of anything. The note says so in its limitations section, which is as much a part of the result as the table.</p>
+
+  <div class="demo"><div class="demo-head"><span>📈</span><h4>Incremental Margin Explorer</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-lev"></div></div>
+
+  <div class="exercise"><span class="ex-title">Exercise RE5.3</span>
+    <ol>
+      <li>An illustrative company has revenue of 1,000 and operating income of 100, and its incremental margin is 40 cents. Revenue falls 10%. Estimate the new operating income and margin, the ratio \(L\), and the fixed costs implied by \(O = cR - F\).</li>
+      <li>Why does the capstone divide both changes by the prior year's revenue, instead of regressing \(\Delta O\) on \(\Delta R\) in dollars?</li>
+      <li>In the Incremental Margin Explorer, pick Delta and switch between all years and the years without 2020 and 2021. Then pick AT&amp;T and do the same. Explain why leaving out the pandemic years transforms one company's slope and barely moves the other's.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> \(\Delta R = -100\), so \(\Delta O = 0.40 \times (-100) = -40\). Operating income falls to 60, a fall of 40%, and the margin falls from 10% to \(60/900 = 6.7\%\). \(L = 0.40 / 0.10 = 4\), which matches the 40% fall from a 10% fall in sales. From \(O = cR - F\): \(100 = 0.4 \times 1{,}000 - F\), so \(F = 300\), and \(1 + F/O = 4\).</p>
+      <p><b>2.</b> Over 17 years a company's revenue can double or more, so a change of a given size in dollars means less in a later year. Dollar changes also give the largest years the most weight. Dividing by the prior year's revenue puts every year on the same scale. The slope is unchanged in meaning: a dollar of operating income per dollar of revenue, measured in units of last year's revenue.</p>
+      <p><b>3.</b> Delta's 2020 and 2021 points are extreme in both directions and lie on a steep line; without them the remaining years scatter around a nearly flat line, so the slope falls from 64.0 to 6.2 cents. AT&amp;T's slope is driven by fiscal 2022 and a few other years with large falls in operating income. Fiscal 2022 stays in when 2020 and 2021 are left out, so the slope barely moves: 92.5 cents.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Incremental margins">
+    <div class="q" data-answer="1">
+      <div class="q-text">Costco's incremental margin is 3.1 cents and its average margin 3.2%. What does a ratio of about 1.0 say?</div>
+      <div class="q-opts"><button class="q-opt">Costco has high fixed costs</button><button class="q-opt">Operating income moved roughly in proportion to revenue</button><button class="q-opt">Costco's profits do not depend on revenue</button><button class="q-opt">The estimate is not significant</button></div>
+      <div class="q-explain">A ratio of 1 means the slope equals the average margin: no operating leverage to see.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Why does the main analysis use the same-filing basis?</div>
+      <div class="q-opts"><button class="q-opt">It has the most observations</button><button class="q-opt">It is what analysts saw at the time</button><button class="q-opt">It is what databases report</button><button class="q-opt">Both years of each change are on one accounting basis</button></div>
+      <div class="q-explain">A restatement between filings can make the first-reported basis compare two different companies, as with AT&amp;T in fiscal 2022.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Delta's slope is 64.0 cents with every year and 6.2 cents without fiscal 2020 and 2021. Which statement is best supported?</div>
+      <div class="q-opts"><button class="q-opt">The estimate is driven by the pandemic years, and the interval reflects that</button><button class="q-opt">Delta's true incremental margin is 64.0 cents</button><button class="q-opt">The pandemic years should always be deleted</button><button class="q-opt">The bootstrap failed for Delta</button></div>
+      <div class="q-explain">Report both, say which years drive the result, and let the reader judge. Deleting years to get a nicer number is how analyses go wrong.</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">A slope from three years has the opposite sign to the slope from seventeen. What is the most likely explanation?</div>
+      <div class="q-opts"><button class="q-opt">The business changed completely</button><button class="q-opt">The seventeen-year slope is wrong</button><button class="q-opt">Three points give a very noisy slope</button><button class="q-opt">A coding error</button></div>
+      <div class="q-explain">With three points, one unusual year can tilt the line either way. That is why every slope comes with an interval.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="note">
+  <div class="section-head">
+    <span class="section-num">RE5.4</span>
+    <div><h2>From Results to a Published Note</h2><p>A note generated from the results, a figure drawn by code, and an audit that fails the build when a number in the text is not backed by a result.</p></div>
+  </div>
+
+  <p class="lead-p">The last mile is where reproducible research usually breaks. The analysis is scripted, then someone copies the numbers into a document by hand. The copy is right on the day. Then the data is updated or a parameter changes, the analysis reruns, and the document keeps the old numbers. Or a figure is retyped wrongly and nobody notices, because the document has no link to the results. The capstone closes this gap the same way it closes the others: the note is a build output. Its words live in a template, and its numbers are filled in from <code>results.json</code> by code. A final step reads the finished note and checks every number in it against the results before the build succeeds.</p>
+
+  <div class="defn"><span class="defn-term">Generated document</span><p>A document whose figures are inserted by code from the results file, never typed. The template holds the prose with a named placeholder for each figure or table. A step fills it and writes the finished text. To change a number, you change the data, the code or a parameter and rebuild; to change the words, you edit the template and rebuild.</p></div>
+  <div class="defn"><span class="defn-term">Number audit</span><p>A check that every number in a finished document is backed by a number in the results, at the precision it is printed to. Unlike a reviewer's spot check, it reads every number every time, and it costs nothing to run. It catches numbers that no result supports. It does not catch a number that happens to equal some other result, which is why the capstone also compares the note with a freshly generated one.</p></div>
+
+  <h3>The template and the note</h3>
+  <p>The template is Markdown with Python format placeholders: <code>{n_changes}</code>, <code>{draws}</code>, <code>{table}</code> and so on. The note step formats each figure exactly once, at a stated precision: cents to one decimal, percentages to one decimal, the ratio to one decimal, US$ millions with thousands separators, negative numbers with a true minus sign. A figure that appears twice is formatted by the same function both times, so it cannot disagree with itself.</p>
+  <pre data-lang="python" data-title="src/report.py: the figure, the note and the audit">&quot;&quot;&quot;Reporting steps: a figure (SVG, written directly), the research note (filled in from results.json), and an audit
+that fails the build if the note states a number that no result supports.&quot;&quot;&quot;
+import json, re
+from xml.sax.saxutils import escape
+from data import write_json
+
+MINUS = &quot;\u2212&quot;
+def num(v, dp): return (MINUS if v &lt; 0 else &quot;&quot;) + f&quot;{abs(v):,.{dp}f}&quot;
+def cents(b): return num(100 * b, 1)
+def pct(m): return num(100 * m, 1) + &quot;%&quot;
+
+def figure(results, out):
+    &quot;&quot;&quot;Incremental margin with its 95% interval, one row per company, sorted.&quot;&quot;&quot;
+    R = json.load(open(results, encoding=&quot;utf-8&quot;))[&quot;companies&quot;]
+    order = sorted(R, key=lambda c: R[c][&quot;beta&quot;])
+    lo = min(min(R[c][&quot;ci&quot;][0], R[c][&quot;beta&quot;]) for c in R); hi = max(max(R[c][&quot;ci&quot;][1], R[c][&quot;beta&quot;]) for c in R)
+    lo, hi = min(0.0, lo) * 100, hi * 105                       # in cents, with a little room on the right
+    step = 10 if hi - lo &lt;= 100 else 20 if hi - lo &lt;= 240 else 50
+    W, L, Rm, T, rowh = 600, 180, 20, 20, 34; H = 84 + rowh * len(order); base = H - 50
+    X = lambda v: L + (v - lo) / (hi - lo) * (W - L - Rm)        # v in cents
+    s = [f&#x27;&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; viewBox=&quot;0 0 {W} {H}&quot; font-family=&quot;sans-serif&quot; font-size=&quot;13&quot;&gt;&#x27;,
+         f&#x27;&lt;line x1=&quot;{X(0):.1f}&quot; x2=&quot;{X(0):.1f}&quot; y1=&quot;{T}&quot; y2=&quot;{base}&quot; stroke=&quot;#999&quot;/&gt;&#x27;,
+         f&#x27;&lt;line x1=&quot;{L}&quot; x2=&quot;{W - Rm}&quot; y1=&quot;{base}&quot; y2=&quot;{base}&quot; stroke=&quot;#999&quot;/&gt;&#x27;]
+    for t in range(-(-int(lo) // step) * step if lo &lt; 0 else 0, int(hi) + 1, step):
+        lab = (MINUS if t &lt; 0 else &quot;&quot;) + str(abs(t))
+        s.append(f&#x27;&lt;line x1=&quot;{X(t):.1f}&quot; x2=&quot;{X(t):.1f}&quot; y1=&quot;{base}&quot; y2=&quot;{base + 5}&quot; stroke=&quot;#999&quot;/&gt;&#x27;)
+        s.append(f&#x27;&lt;text x=&quot;{X(t):.1f}&quot; y=&quot;{base + 20}&quot; text-anchor=&quot;middle&quot; fill=&quot;#555&quot;&gt;{lab}&lt;/text&gt;&#x27;)
+    for i, c in enumerate(order):
+        y = T + 14 + i * rowh; r = R[c]
+        s.append(f&#x27;&lt;text x=&quot;{L - 10}&quot; y=&quot;{y + 4}&quot; text-anchor=&quot;end&quot; fill=&quot;#222&quot;&gt;{escape(r[&quot;name&quot;])}&lt;/text&gt;&#x27;)
+        s.append(f&#x27;&lt;line x1=&quot;{X(100 * r[&quot;ci&quot;][0]):.1f}&quot; x2=&quot;{X(100 * r[&quot;ci&quot;][1]):.1f}&quot; y1=&quot;{y}&quot; y2=&quot;{y}&quot; stroke=&quot;#0ea5e9&quot; stroke-width=&quot;3&quot;/&gt;&#x27;)
+        s.append(f&#x27;&lt;circle cx=&quot;{X(100 * r[&quot;beta&quot;]):.1f}&quot; cy=&quot;{y}&quot; r=&quot;5&quot; fill=&quot;#0369a1&quot;/&gt;&#x27;)
+    s.append(f&#x27;&lt;text x=&quot;{(L + W - Rm) / 2:.1f}&quot; y=&quot;{H - 8}&quot; text-anchor=&quot;middle&quot; fill=&quot;#555&quot;&gt;cents of operating income per extra dollar of revenue&lt;/text&gt;&lt;/svg&gt;&#x27;)
+    with open(out, &quot;w&quot;, encoding=&quot;utf-8&quot;, newline=&quot;\n&quot;) as f: f.write(&quot;\n&quot;.join(s) + &quot;\n&quot;)
+
+def fields(res, verified):
+    C = res[&quot;companies&quot;]; g = res[&quot;largest_gap&quot;]; P = res[&quot;params&quot;]
+    rows = []
+    for c in sorted(C, key=lambda k: -C[k][&quot;beta&quot;]):
+        r = C[c]
+        rows.append(f&quot;| {r[&#x27;name&#x27;]} | {r[&#x27;first_year&#x27;]}\u2013{r[&#x27;last_year&#x27;]} | {r[&#x27;n&#x27;]} | {cents(r[&#x27;beta&#x27;])} | &quot;
+                    f&quot;{cents(r[&#x27;ci&#x27;][0])} to {cents(r[&#x27;ci&#x27;][1])} | {pct(r[&#x27;margin&#x27;])} | {num(r[&#x27;dol&#x27;], 1)} |&quot;)
+    rob = []
+    for c in sorted(C, key=lambda k: -C[k][&quot;beta&quot;]):
+        r = C[c]
+        rob.append(f&quot;| {r[&#x27;name&#x27;]} | {cents(r[&#x27;beta&#x27;])} | {cents(r[&#x27;beta_ex&#x27;])} ({r[&#x27;n_ex&#x27;]}) | {cents(r[&#x27;beta_first&#x27;])} | {cents(r[&#x27;beta_latest&#x27;])} |&quot;)
+    years = [C[c][&quot;first_year&quot;] for c in C] + [C[c][&quot;last_year&quot;] for c in C]
+    return {&quot;first&quot;: min(years), &quot;last&quot;: max(years), &quot;n_changes&quot;: res[&quot;n_changes&quot;], &quot;draws&quot;: f&quot;{P[&#x27;draws&#x27;]:,}&quot;,
+            &quot;level&quot;: num(100 * P[&quot;level&quot;], 0), &quot;ex&quot;: &quot; and &quot;.join(str(y) for y in P[&quot;exclude&quot;]), &quot;sha&quot;: verified[&quot;sha256&quot;][:12],
+            &quot;table&quot;: &quot;\n&quot;.join(rows), &quot;robust&quot;: &quot;\n&quot;.join(rob),
+            &quot;gap_name&quot;: C[g[&quot;co&quot;]][&quot;name&quot;], &quot;gap_year&quot;: g[&quot;year&quot;], &quot;gap_first&quot;: pct(g[&quot;first&quot;]), &quot;gap_same&quot;: pct(g[&quot;same&quot;]),
+            &quot;gap_prior_first&quot;: num(g[&quot;prior_first&quot;], 0), &quot;gap_prior_same&quot;: num(g[&quot;prior_same&quot;], 0), &quot;gap_rev&quot;: num(g[&quot;rev&quot;], 0)}
+
+def note(results, verified, template, out):
+    res = json.load(open(results, encoding=&quot;utf-8&quot;)); ver = json.load(open(verified, encoding=&quot;utf-8&quot;))
+    text = open(template, encoding=&quot;utf-8&quot;).read().format(**fields(res, ver))
+    with open(out, &quot;w&quot;, encoding=&quot;utf-8&quot;, newline=&quot;\n&quot;) as f: f.write(text)
+
+NUM = re.compile(r&quot;(?&lt;![A-Za-z0-9_.])[\u2212-]?\d[\d,]*(?:\.\d+)?&quot;)   # not digits inside a word, such as sha256
+def flatten(o):
+    if isinstance(o, bool): return []
+    if isinstance(o, (int, float)): return [float(o)]
+    if isinstance(o, dict): return [x for v in o.values() for x in flatten(v)]
+    if isinstance(o, list): return [x for v in o for x in flatten(v)]
+    return []
+
+def check(text, res):
+    &quot;&quot;&quot;Every number in the note must equal a result, or 100 times a result, to the precision it is printed with.
+    Years and the snapshot&#x27;s hash are not figures and are left out.&quot;&quot;&quot;
+    G = flatten(res); bad = []
+    body = re.sub(r&quot;\b(?:19|20)\d\d\b|\b[0-9a-f]{12}\b|10-K&quot;, &quot; &quot;, text)
+    for m in NUM.finditer(body):
+        s = m.group().rstrip(&quot;,&quot;); x = float(s.replace(&quot;,&quot;, &quot;&quot;).replace(MINUS, &quot;-&quot;))
+        dp = len(s.split(&quot;.&quot;)[1]) if &quot;.&quot; in s else 0; tol = 0.5 * 10 ** -dp + 1e-9
+        if not any(abs(x - g) &lt;= tol or abs(x - 100 * g) &lt;= tol for g in G): bad.append(s)
+    return bad
+
+def audit(note_path, results, out):
+    text = open(note_path, encoding=&quot;utf-8&quot;).read(); res = json.load(open(results, encoding=&quot;utf-8&quot;))
+    bad = check(text, res)
+    write_json({&quot;numbers&quot;: len(NUM.findall(re.sub(r&quot;\b(?:19|20)\d\d\b|\b[0-9a-f]{12}\b|10-K&quot;, &quot; &quot;, text))), &quot;ungrounded&quot;: bad}, out)
+    if bad: raise SystemExit(&quot;the note states numbers that no result supports: &quot; + &quot;, &quot;.join(bad))</pre>
+  <pre data-lang="markdown" data-title="note/template.md: the words, with a placeholder for every figure"># How much of each extra dollar of revenue reaches operating income? Six companies, fiscal {first} to {last}
+
+*A research note generated by `python project.py run`. Every number below is filled in from `build/results.json`
+and checked against it before the build succeeds. Data: SEC XBRL company facts, snapshot sha256 {sha}.*
+
+## Question
+
+When a company&#x27;s revenue rises or falls by a dollar, how much does its operating income move? The answer, the
+incremental operating margin, says how exposed profits are to a change in sales: low for a retailer whose costs
+move with its sales, high for a business with large fixed costs.
+
+## Data
+
+Annual 10-K filings of Costco, Adobe, CME Group, AT&amp;T, Charter Communications and Delta Air Lines: {n_changes}
+year-on-year changes in total. Each change is measured within a single 10-K, from its current-year and prior-year
+columns, so both years are on the same accounting basis. JPMorgan Chase and Hertz are left out because their
+filings report no operating-income line.
+
+## Method
+
+For each company, the change in operating income is regressed on the change in revenue, both divided by the prior
+year&#x27;s revenue. The slope is the incremental margin, shown in cents of operating income per extra dollar of
+revenue. Intervals are {level}% percentile intervals from {draws} bootstrap resamples of years. The ratio of the
+incremental margin to the average operating margin is a measure of operating leverage: above one, profits move
+proportionally more than sales.
+
+| Company | Fiscal years | Changes | Cents per dollar | {level}% interval | Average operating margin | Ratio |
+|---|---|---|---|---|---|---|
+{table}
+
+## Robustness
+
+| Company | Main result | Without fiscal {ex} (changes) | First-reported figures | Latest figures |
+|---|---|---|---|---|
+{robust}
+
+The basis matters most where a later filing restated the prior year. For {gap_name} in fiscal {gap_year}, revenue
+of {gap_rev} US$ millions against the prior year as first reported ({gap_prior_first}) is a change of {gap_first};
+against the same prior year as restated in the fiscal {gap_year} filing ({gap_prior_same}) it is {gap_same}.
+
+## Limitations
+
+Each company contributes fewer than twenty changes, so the intervals are wide, and a single extreme year can move a
+slope a long way. Operating income includes impairments and other one-off items, which add noise unrelated to
+sales. The slope is a description of how the two figures moved together, not a cause. Six companies are not a
+sample of anything; the results describe these companies and these years only.</pre>
+  <p>The finished note, exactly as the build writes it to <code>build/note.md</code>:</p>
+  <pre data-lang="markdown" data-title="build/note.md: the generated note"># How much of each extra dollar of revenue reaches operating income? Six companies, fiscal 2009 to 2026
+
+*A research note generated by `python project.py run`. Every number below is filled in from `build/results.json`
+and checked against it before the build succeeds. Data: SEC XBRL company facts, snapshot sha256 e22a4ddda0fd.*
+
+## Question
+
+When a company&#x27;s revenue rises or falls by a dollar, how much does its operating income move? The answer, the
+incremental operating margin, says how exposed profits are to a change in sales: low for a retailer whose costs
+move with its sales, high for a business with large fixed costs.
+
+## Data
+
+Annual 10-K filings of Costco, Adobe, CME Group, AT&amp;T, Charter Communications and Delta Air Lines: 97
+year-on-year changes in total. Each change is measured within a single 10-K, from its current-year and prior-year
+columns, so both years are on the same accounting basis. JPMorgan Chase and Hertz are left out because their
+filings report no operating-income line.
+
+## Method
+
+For each company, the change in operating income is regressed on the change in revenue, both divided by the prior
+year&#x27;s revenue. The slope is the incremental margin, shown in cents of operating income per extra dollar of
+revenue. Intervals are 95% percentile intervals from 2,000 bootstrap resamples of years. The ratio of the
+incremental margin to the average operating margin is a measure of operating leverage: above one, profits move
+proportionally more than sales.
+
+| Company | Fiscal years | Changes | Cents per dollar | 95% interval | Average operating margin | Ratio |
+|---|---|---|---|---|---|---|
+| AT&amp;T | 2009–2025 | 17 | 90.8 | −31.3 to 171.4 | 13.3% | 6.8 |
+| Delta Air Lines | 2011–2025 | 15 | 64.0 | −5.0 to 115.8 | 4.8% | 13.2 |
+| CME Group | 2009–2025 | 17 | 57.2 | 22.9 to 80.0 | 59.6% | 1.0 |
+| Adobe | 2009–2025 | 17 | 56.8 | 36.1 to 82.4 | 27.3% | 2.1 |
+| Charter Communications | 2012–2025 | 14 | 11.1 | 1.1 to 22.3 | 16.0% | 0.7 |
+| Costco | 2010–2026 | 17 | 3.1 | 1.1 to 4.5 | 3.2% | 1.0 |
+
+## Robustness
+
+| Company | Main result | Without fiscal 2020 and 2021 (changes) | First-reported figures | Latest figures |
+|---|---|---|---|---|
+| AT&amp;T | 90.8 | 92.5 (15) | 54.1 | 51.3 |
+| Delta Air Lines | 64.0 | 6.2 (13) | 64.1 | 64.0 |
+| CME Group | 57.2 | 60.9 (15) | 56.5 | 57.2 |
+| Adobe | 56.8 | 55.4 (15) | 64.4 | 56.8 |
+| Charter Communications | 11.1 | 11.3 (12) | 10.7 | 6.4 |
+| Costco | 3.1 | 2.4 (15) | 3.1 | 3.1 |
+
+The basis matters most where a later filing restated the prior year. For AT&amp;T in fiscal 2022, revenue
+of 120,741 US$ millions against the prior year as first reported (168,864) is a change of −28.5%;
+against the same prior year as restated in the fiscal 2022 filing (134,038) it is −9.9%.
+
+## Limitations
+
+Each company contributes fewer than twenty changes, so the intervals are wide, and a single extreme year can move a
+slope a long way. Operating income includes impairments and other one-off items, which add noise unrelated to
+sales. The slope is a description of how the two figures moved together, not a cause. Six companies are not a
+sample of anything; the results describe these companies and these years only.</pre>
+  <p>And the figure, written as SVG by about twenty lines of code with no plotting library. Each dot is a company's incremental margin and the line through it its 95% interval, in cents per extra dollar of revenue. A hand-written figure is longer to write than a call to a plotting library, but it produces exactly the same bytes on every machine, which a library that embeds its version number or a timestamp may not.</p>
+  <figure class="re5-fig" style="margin:16px 0;padding:10px;background:#fff;border-radius:10px;border:1px solid var(--border);overflow-x:auto"><svg role="img" aria-label="incremental margin with 95% interval for six companies" style="display:block;width:100%;min-width:520px;height:auto" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 288" font-family="sans-serif" font-size="13">
+<line x1="239.3" x2="239.3" y1="20" y2="238" stroke="#999"/>
+<line x1="180" x2="580" y1="238" y2="238" stroke="#999"/>
+<line x1="201.4" x2="201.4" y1="238" y2="243" stroke="#999"/>
+<text x="201.4" y="258" text-anchor="middle" fill="#555">−20</text>
+<line x1="239.3" x2="239.3" y1="238" y2="243" stroke="#999"/>
+<text x="239.3" y="258" text-anchor="middle" fill="#555">0</text>
+<line x1="277.2" x2="277.2" y1="238" y2="243" stroke="#999"/>
+<text x="277.2" y="258" text-anchor="middle" fill="#555">20</text>
+<line x1="315.0" x2="315.0" y1="238" y2="243" stroke="#999"/>
+<text x="315.0" y="258" text-anchor="middle" fill="#555">40</text>
+<line x1="352.9" x2="352.9" y1="238" y2="243" stroke="#999"/>
+<text x="352.9" y="258" text-anchor="middle" fill="#555">60</text>
+<line x1="390.7" x2="390.7" y1="238" y2="243" stroke="#999"/>
+<text x="390.7" y="258" text-anchor="middle" fill="#555">80</text>
+<line x1="428.6" x2="428.6" y1="238" y2="243" stroke="#999"/>
+<text x="428.6" y="258" text-anchor="middle" fill="#555">100</text>
+<line x1="466.4" x2="466.4" y1="238" y2="243" stroke="#999"/>
+<text x="466.4" y="258" text-anchor="middle" fill="#555">120</text>
+<line x1="504.3" x2="504.3" y1="238" y2="243" stroke="#999"/>
+<text x="504.3" y="258" text-anchor="middle" fill="#555">140</text>
+<line x1="542.2" x2="542.2" y1="238" y2="243" stroke="#999"/>
+<text x="542.2" y="258" text-anchor="middle" fill="#555">160</text>
+<text x="170" y="38" text-anchor="end" fill="#222">Costco</text>
+<line x1="241.4" x2="247.9" y1="34" y2="34" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="245.1" cy="34" r="5" fill="#0369a1"/>
+<text x="170" y="72" text-anchor="end" fill="#222">Charter Communications</text>
+<line x1="241.3" x2="281.5" y1="68" y2="68" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="260.3" cy="68" r="5" fill="#0369a1"/>
+<text x="170" y="106" text-anchor="end" fill="#222">Adobe</text>
+<line x1="307.7" x2="395.3" y1="102" y2="102" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="346.8" cy="102" r="5" fill="#0369a1"/>
+<text x="170" y="140" text-anchor="end" fill="#222">CME Group</text>
+<line x1="282.7" x2="390.8" y1="136" y2="136" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="347.7" cy="136" r="5" fill="#0369a1"/>
+<text x="170" y="174" text-anchor="end" fill="#222">Delta Air Lines</text>
+<line x1="229.9" x2="458.5" y1="170" y2="170" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="360.5" cy="170" r="5" fill="#0369a1"/>
+<text x="170" y="208" text-anchor="end" fill="#222">AT&amp;T</text>
+<line x1="180.0" x2="563.8" y1="204" y2="204" stroke="#0ea5e9" stroke-width="3"/>
+<circle cx="411.1" cy="204" r="5" fill="#0369a1"/>
+<text x="380.0" y="280" text-anchor="middle" fill="#555">cents of operating income per extra dollar of revenue</text></svg></figure>
+
+  <h3>The audit</h3>
+  <p>The audit step finds every number in the note with a regular expression and checks each one. It leaves out what is not a figure: four-digit years, the 12-character snapshot hash and the "10" in "10-K". The pattern also refuses digits glued to letters, so the "256" in "sha256" is not read as a figure (that refusal was added after a real false alarm; see RE5.5).</p>
+
+  <div class="eq"><span class="eq-label">The audit rule</span>
+    $$\begin{aligned} G &amp;= \{\text{numbers in results.json}\} \\ \tau &amp;= \tfrac{1}{2} \cdot 10^{-d} \\ x \text{ passes} &amp;\iff \text{for some } g \in G: \\ &amp;\phantom{\iff}\ \lvert x - g \rvert \le \tau \ \text{ or} \\ &amp;\phantom{\iff}\ \lvert x - 100g \rvert \le \tau \end{aligned}$$
+    <dl class="eq-legend"><dt>\(G\)</dt><dd>every number anywhere in the results file, 96 numbers in this build, including the parameters (draws, seed, level)</dd><dt>\(x\)</dt><dd>a number printed in the note, with \(d\) decimal places</dd><dt>\(\tau\)</dt><dd>half a unit in the last printed place: the most that correct rounding can move a figure</dd><dt>\(100g\)</dt><dd>allows a fraction in the results (0.0308) to be printed as cents or a percentage (3.1)</dd></dl>
+    <p class="eq-plain">A printed figure passes if correctly rounding some result, or 100 times some result, could have produced it. Any other number stops the build and is named in the error message. The rule reads only the note and the results, never the template, so it checks what the reader will actually see.</p>
+  </div>
+
+  <div class="worked"><div class="w-head">Auditing one row by hand (real figures)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The row.</b> <code>| Costco | 2010–2026 | 17 | 3.1 | 1.1 to 4.5 | 3.2% | 1.0 |</code>. The years 2010 and 2026 are removed first. That leaves 17, 3.1, 1.1, 4.5, 3.2 and 1.0.</li>
+      <li><b>17</b> has no decimals, so \(\tau = 0.5\). Costco's \(n\) in the results is 17: it passes.</li>
+      <li><b>3.1</b>: \(\tau = 0.05\). Costco's \(\hat{\beta}\) is 0.030833, so \(100g = 3.0833\) and \(\lvert 3.1 - 3.0833 \rvert = 0.017\): it passes. <b>1.1</b> and <b>4.5</b> match the interval ends, 1.1193 and 4.5165, to within 0.019 and 0.017. <b>3.2</b> matches the margin, 3.1976, to within 0.003. <b>1.0</b> matches the ratio, 0.9643, to within 0.036.</li>
+      <li><b>A hand edit.</b> Change 3.1 to 3.0. The nearest candidate is still \(100\hat{\beta} = 3.0833\), now 0.083 away, more than 0.05. No other number in \(G\), or 100 times one, lies within 0.05 of 3.0. The audit stops the build with "the note states numbers that no result supports: 3.0".</li>
+    </ol>
+    <div class="answer">The generated note has 75 figures, and all 75 pass. One retyped digit is enough to stop the build.</div>
+  </div></div>
+
+  <p>The audit is a coarse net, and it is worth knowing how coarse. Take every one-decimal number from −40.0 to 180.0, which covers the range of the note's figures: 2,201 candidates. Only 68 of them, 3.1%, would pass against this build's results by luck. A wrong one-decimal figure is caught about 97 times in 100. Whole numbers are another story. Of the integers from 0 to 40, 19 pass, almost half, because with \(\tau = 0.5\) a whole number only has to be near one of 96 results. Counts like "14 changes" are poorly protected. That is why the build does not rely on the audit alone: the note is regenerated on every build and never edited, and the tests compare a fresh note with the stored one byte for byte.</p>
+
+  <div class="demo"><div class="demo-head"><span>🔎</span><h4>Note Audit</h4><span class="badge">Interactive</span></div><div class="demo-body" id="demo-audit"></div></div>
+
+  <details class="deep"><summary>Checking words, not just numbers</summary><div class="deep-body">
+    <p>The audit checks figures. It cannot check that "Adobe is the clearest case of operating leverage" still follows from the figures after a rebuild. The capstone's template is written so that its sentences stay true for any result: it describes the method and the data, and leaves the findings to the tables. The reading of the results, the paragraphs in RE5.3 that name companies, is written by hand, outside the build, and checked by a person against the current note. A middle way, for sentences that do depend on results, is to generate the claim as well: compute "the interval lies entirely above the average margin" as a true-or-false result, and let the template choose the sentence. Then the claim is tested like any other output.</p>
+    <p>RE4's audit was more elaborate, because an agent's answer could contain the output of calculations it chose itself. Here every figure is a direct result or 100 times one, so a simpler rule is enough. Keep the audit as simple as the document allows.</p>
+  </div></details>
+
+  <div class="exercise"><span class="ex-title">Exercise RE5.4</span>
+    <ol>
+      <li>The note prints AT&amp;T's ratio as 6.8. The result is 6.8145. Would 6.81 pass the audit? Would 7? Would 6.9?</li>
+      <li>In the Note Audit, choose "Re-rounded by hand". Explain why 92.5 rounded to 93 is flagged, though 93 is within 0.5 of 92.5, and say how to round correctly to whole numbers.</li>
+      <li>Design a check that would catch "Wrong count that matches another" (Charter's 14 changed to 15), without comparing the whole note to a fresh one.</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> 6.81: \(\tau = 0.005\), \(\lvert 6.81 - 6.8145 \rvert = 0.0045\), so it passes. 7: \(\tau = 0.5\), \(\lvert 7 - 6.8145 \rvert = 0.19\), so it passes. Rounding to fewer places is always consistent. 6.9: \(\tau = 0.05\), and 6.8145 is 0.086 away. No other result, or 100 times one, is within 0.05 of 6.9 either, so it is flagged.</p>
+      <p><b>2.</b> The audit compares with the result, not with the printed figure. The figure is AT&amp;T's slope without the pandemic years, 0.92477 in the results, printed as 92.5 cents. Rounded to a whole number it is 92, and 93 is 0.52 away, more than 0.5. Rounding the printed 92.5 instead of the result rounds twice, and the second rounding goes the wrong way. Round from the full-precision result, always.</p>
+      <p><b>3.</b> Bind each figure to its source. For example, have the note step also write a sidecar file listing, for every placeholder, the result key it came from and the text it produced (<code>companies.charter_communications.n → "14"</code>). The audit then checks, position by position, that the text in the note at that spot is the formatted value of that key. A 15 where Charter's count should be fails, even though 15 exists elsewhere.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Generated notes and audits">
+    <div class="q" data-answer="2">
+      <div class="q-text">The results are rebuilt with a new seed but the note is not. What does the audit find?</div>
+      <div class="q-opts"><button class="q-opt">Nothing: the audit only checks the template</button><button class="q-opt">Every figure in the note</button><button class="q-opt">Most of the changed figures, but not those that happen to be near some other result</button><button class="q-opt">Only the seed</button></div>
+      <div class="q-explain">With seed 6, nine of the twelve interval ends are flagged. Two are still right after rounding, and one stale figure passes because another result happens to be within rounding of it.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">Why are the years and the 12-character hash removed before the audit?</div>
+      <div class="q-opts"><button class="q-opt">They are labels, not figures computed from the data</button><button class="q-opt">They are always correct</button><button class="q-opt">The regular expression cannot read them</button><button class="q-opt">To make the audit faster</button></div>
+      <div class="q-explain">"Fiscal 2022" names a year; it is not a result. Checking it against the results would only produce false alarms.</div>
+    </div>
+    <div class="q" data-answer="3">
+      <div class="q-text">Which edit does the audit fail to catch?</div>
+      <div class="q-opts"><button class="q-opt">3.1 cents typed as 3.0</button><button class="q-opt">A stale interval from an old seed</button><button class="q-opt">AT&amp;T's 92.5 rounded by hand to 93</button><button class="q-opt">Charter's 14 changes typed as 15</button></div>
+      <div class="q-explain">15 is a real number in the results (other companies' counts), so the audit accepts it. Comparing with a freshly generated note catches it.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">What is the main reason to generate the note instead of writing it by hand?</div>
+      <div class="q-opts"><button class="q-opt">Generated text reads better</button><button class="q-opt">The figures cannot fall out of step with the results</button><button class="q-opt">It removes the need for a limitations section</button><button class="q-opt">It makes the build faster</button></div>
+      <div class="q-explain">Every rebuild rewrites every figure from the results, so a stale or retyped number cannot survive.</div>
+    </div>
+  </div>
+</section>
+<!-- =============================================================== -->
+<section class="section" id="release">
+  <div class="section-head">
+    <span class="section-num">RE5.5</span>
+    <div><h2>Review, Tests and Release</h2><p>Tests for a pipeline, what a reviewer can and cannot catch, releasing the work, and building all of this with an AI assistant.</p></div>
+  </div>
+
+  <p class="lead-p">A repository that builds is not yet one you can hand to someone else. Before release it needs tests that show the runner, the analysis and the audit do what this chapter claims. It needs a review by someone other than its author. And it needs the details that let a stranger use it: a README with the one command, a licence, a record of the data's source and terms, a version tag, and a way to cite it. This section covers each, and then shows how the capstone was built with an AI assistant: the real mistakes in its first drafts, and a bug planted on purpose to show what the tests catch.</p>
+
+  <div class="defn"><span class="defn-term">Pipeline test</span><p>A test of the build as a whole, not of a single function. It copies the project into an empty folder, builds it, changes one thing, builds again, and checks what ran and what came out. Pipeline tests catch the bugs that unit tests miss: a step that forgot to declare an input, a key that leaves out a parameter, a build that depends on the folder it runs in.</p></div>
+  <div class="defn"><span class="defn-term">Release</span><p>A fixed, named version of the repository, with a <b>tag</b> such as <code>v1.0</code> in version control, whose results anyone can rebuild. A release pins everything that determines its outputs: the code at that commit, the snapshot identified by its hash, and the environment recorded in the README. Later work goes into later versions. The released one never changes, so a citation of it always means the same thing.</p></div>
+
+  <h3>The tests</h3>
+  <p>Eleven tests cover what the chapter claims. The runner reruns exactly what it should. The build is reproducible. The figure is a valid SVG file. The analysis and the audit compute what they say. The slowest test, two clean builds under two hash seeds, takes about a second, so the whole suite runs on every change.</p>
+  <pre data-lang="python" data-title="tests/test_cap.py: the runner, reproducibility, the analysis and the audit">&quot;&quot;&quot;Tests for the capstone: the runner&#x27;s caching, reproducibility, the analysis and the note&#x27;s audit.
+Run: python tests/test_cap.py &lt;empty scratch folder&gt; [pipeline]   (pass pipeline_v1 for the runner with the planted bug)&quot;&quot;&quot;
+import os, sys, shutil, json, hashlib, subprocess, importlib, tempfile
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [HERE, os.path.join(HERE, &quot;src&quot;)]
+import project, analysis, data
+from report import check
+P = importlib.import_module(sys.argv[2] if len(sys.argv) &gt; 2 else &quot;pipeline&quot;)
+SCRATCH = sys.argv[1]
+results = []
+def test(name, failures):
+    results.append((name, failures))
+    print(f&quot;{&#x27;PASS&#x27; if not failures else &#x27;FAIL&#x27;}  {name}&quot; + (&quot;&quot; if not failures else f&quot;  ({len(failures)} failures)&quot;))
+    for f in failures[:3]: print(&quot;      e.g.&quot;, f)
+
+def fresh(tag):
+    root = os.path.join(SCRATCH, tag)
+    shutil.copytree(HERE, root, ignore=shutil.ignore_patterns(&quot;build&quot;, &quot;__pycache__&quot;, &quot;tests&quot;))
+    return root
+def run(root, steps=None):
+    try: return P.run(steps or project.STEPS, root, log=lambda s: None)
+    except SystemExit as e: return &quot;stopped: &quot; + str(e)
+def outputs(root):
+    b = os.path.join(root, &quot;build&quot;)
+    return {f: hashlib.sha256(open(os.path.join(b, f), &quot;rb&quot;).read()).hexdigest() for f in sorted(os.listdir(b))}
+ALL = [s.name for s in project.STEPS]
+
+# ---- the runner ----
+root = fresh(&quot;a&quot;); first, second = run(root), run(root)
+test(&quot;a fresh copy builds every step, and the audit passes&quot;, [] if first == ALL else [first])
+test(&quot;a second run with nothing changed runs nothing&quot;, [] if second == [] else [second])
+steps = [P.Step(s.name, s.fn, s.inputs, s.outputs, dict(s.params), s.code) for s in project.STEPS]
+steps[3].params[&quot;seed&quot;] = 6; got = run(root, steps)
+rp = json.load(open(os.path.join(root, &quot;build&quot;, &quot;results.json&quot;), encoding=&quot;utf-8&quot;))[&quot;params&quot;]
+test(&quot;changing a parameter reruns its step and everything after it, and the results record the new value&quot;,
+     [] if got == ALL[3:] and rp[&quot;seed&quot;] == 6 else [(got, rp[&quot;seed&quot;])])
+with open(os.path.join(root, &quot;src&quot;, &quot;data.py&quot;), &quot;a&quot;, encoding=&quot;utf-8&quot;) as f: f.write(&quot;\n# comment\n&quot;)
+got = run(root, steps)
+test(&quot;a code change that leaves the outputs unchanged stops at the steps that use that code&quot;, [] if got == [&quot;verify&quot;, &quot;filings&quot;, &quot;panel&quot;] else [got])
+p = os.path.join(root, &quot;build&quot;, &quot;figure.svg&quot;); open(p, &quot;a&quot;, encoding=&quot;utf-8&quot;).write(&quot;&lt;!-- edited --&gt;&quot;)
+os.remove(os.path.join(root, &quot;build&quot;, &quot;audit.json&quot;)); got = run(root, steps)
+test(&quot;an output edited by hand or deleted is rebuilt&quot;, [] if got == [&quot;figure&quot;, &quot;audit&quot;] else [got])
+raw = os.path.join(root, &quot;data&quot;, &quot;raw&quot;, &quot;re.json&quot;); b = open(raw, &quot;rb&quot;).read(); open(raw, &quot;wb&quot;).write(b.replace(b&quot;120741000000&quot;, b&quot;120742000000&quot;, 1))
+got = run(root, steps)
+test(&quot;a raw file that does not match the manifest stops the build at the first step&quot;, [] if isinstance(got, str) and &quot;does not match the manifest&quot; in got else [got])
+
+# ---- reproducibility ----
+outs = []
+for seed in (&quot;1&quot;, &quot;2&quot;):
+    r = fresh(&quot;h&quot; + seed)
+    subprocess.run([sys.executable, &quot;-s&quot;, os.path.join(r, &quot;project.py&quot;), &quot;run&quot;], capture_output=True, check=True,
+                   env={&quot;PYTHONHASHSEED&quot;: seed, &quot;SYSTEMROOT&quot;: os.environ.get(&quot;SYSTEMROOT&quot;, &quot;&quot;)})   # not -E: it would ignore the seed
+    outs.append(outputs(r))
+seen = [subprocess.run([sys.executable, &quot;-s&quot;, &quot;-c&quot;, &quot;print(hash(&#x27;costco&#x27;))&quot;], capture_output=True, text=True,
+                       env={&quot;PYTHONHASHSEED&quot;: x, &quot;SYSTEMROOT&quot;: os.environ.get(&quot;SYSTEMROOT&quot;, &quot;&quot;)}).stdout for x in (&quot;1&quot;, &quot;2&quot;)]
+test(&quot;the two hash seeds really differ (a string hashes differently under each)&quot;, [] if seen[0] != seen[1] else seen)
+test(&quot;two clean builds in different folders, with different hash seeds, give byte-identical outputs&quot;,
+     [f for f in outs[0] if outs[0][f] != outs[1].get(f)])
+
+import xml.etree.ElementTree as ET
+try: ET.parse(os.path.join(r, &quot;build&quot;, &quot;figure.svg&quot;)); bad = []
+except ET.ParseError as e: bad = [str(e)]
+test(&quot;the figure is well-formed SVG (company names are escaped: AT&amp;T)&quot;, bad)
+
+# ---- the analysis ----
+bad = []
+pts = [(x / 10, 0.3 * x / 10 + 0.01, 2000 + x) for x in range(-3, 6)]
+if abs(analysis.slope(pts) - 0.3) &gt; 1e-12: bad.append(&quot;slope&quot;)
+lo, hi = analysis.bootstrap(pts, 500, 1)
+if abs(lo - 0.3) &gt; 1e-12 or abs(hi - 0.3) &gt; 1e-12: bad.append((&quot;bootstrap on a perfect line&quot;, lo, hi))
+f = [{&quot;co&quot;: &quot;at_t&quot;, &quot;year&quot;: 2021, &quot;accn&quot;: &quot;&quot;, &quot;filed&quot;: &quot;&quot;, &quot;ends&quot;: [], &quot;rev&quot;: [168864.0, 143050.0, 181193.0], &quot;oi&quot;: [-3.0, 1.0, 2.0]},
+     {&quot;co&quot;: &quot;at_t&quot;, &quot;year&quot;: 2022, &quot;accn&quot;: &quot;&quot;, &quot;filed&quot;: &quot;&quot;, &quot;ends&quot;: [], &quot;rev&quot;: [120741.0, 134038.0, 138848.0], &quot;oi&quot;: [4.0, 5.0, 6.0]}]
+tmp = tempfile.mkdtemp(dir=SCRATCH); fp, pp = os.path.join(tmp, &quot;f.json&quot;), os.path.join(tmp, &quot;p.json&quot;)
+json.dump(f, open(fp, &quot;w&quot;)); data.panel(fp, pp); row = [r for r in json.load(open(pp)) if r[&quot;year&quot;] == 2022][0]
+if row[&quot;same&quot;][:2] != [134038.0, 120741.0] or row[&quot;first&quot;][:2] != [168864.0, 120741.0] or row[&quot;latest&quot;][:2] != [134038.0, 120741.0]: bad.append((&quot;bases&quot;, row))
+test(&quot;slope and bootstrap give known values, and the three bases pick the right columns (AT&amp;T 2022 restatement)&quot;, bad)
+
+# ---- the note&#x27;s audit ----
+res = {&quot;a&quot;: 0.0312, &quot;b&quot;: [0.25, 17], &quot;level&quot;: 0.95}
+cases = [(&quot;Costco keeps 3.1 cents (95% interval), 17 changes, margin 25.0%, fiscal 2020, sha256 e22a4ddda0fd, 10-K.&quot;, []),
+         (&quot;Costco keeps 3.2 cents.&quot;, [&quot;3.2&quot;]), (&quot;A hand-typed 18 changes.&quot;, [&quot;18&quot;]), (&quot;Rounded: 3 cents, 25%.&quot;, [])]
+test(&quot;the audit passes figures from the results at their printed precision and flags any other number&quot;,
+     [(t, check(t, res)) for t, want in cases if check(t, res) != want])
+print(f&quot;\n{sum(1 for x, f in results if not f)} of {len(results)} tests passed&quot;)</pre>
+  <pre data-lang="text" data-title="Output: python tests/test_cap.py &lt;scratch folder&gt; pipeline">PASS  a fresh copy builds every step, and the audit passes
+PASS  a second run with nothing changed runs nothing
+PASS  changing a parameter reruns its step and everything after it, and the results record the new value
+PASS  a code change that leaves the outputs unchanged stops at the steps that use that code
+PASS  an output edited by hand or deleted is rebuilt
+PASS  a raw file that does not match the manifest stops the build at the first step
+PASS  the two hash seeds really differ (a string hashes differently under each)
+PASS  two clean builds in different folders, with different hash seeds, give byte-identical outputs
+PASS  the figure is well-formed SVG (company names are escaped: AT&amp;T)
+PASS  slope and bootstrap give known values, and the three bases pick the right columns (AT&amp;T 2022 restatement)
+PASS  the audit passes figures from the results at their printed precision and flags any other number
+
+11 of 11 tests passed</pre>
+
+  <h3>What a reviewer can check</h3>
+  <p>Review by a second person catches what tests cannot: a question that does not match the method, a limitation left out, a sentence that overstates a result. Reviewers also spot-check numbers, and it is worth knowing how little a spot check can promise.</p>
+
+  <div class="eq"><span class="eq-label">The chance that a spot check finds an error</span>
+    $$\begin{aligned} P(\text{catch}) &amp;= 1 - \dfrac{\dbinom{N - e}{k}}{\dbinom{N}{k}} \\ &amp;\approx 1 - \Big(1 - \frac{e}{N}\Big)^{k} \end{aligned}$$
+    <dl class="eq-legend"><dt>\(N\)</dt><dd>the number of figures in the document</dd><dt>\(e\)</dt><dd>the number of them that are wrong</dd><dt>\(k\)</dt><dd>the number of figures the reviewer checks, chosen at random without repeats</dd><dt>\(\binom{a}{b}\)</dt><dd>the number of ways to choose \(b\) items from \(a\)</dd></dl>
+    <p class="eq-plain">The reviewer misses every error only if all \(k\) figures checked come from the \(N - e\) correct ones. The approximation treats the checks as independent draws, which is close when \(k\) is small compared with \(N\).</p>
+  </div>
+
+  <div class="worked"><div class="w-head">How many figures must a reviewer check? (illustrative error count)</div><div class="w-body">
+    <ol class="w-steps">
+      <li><b>The setting.</b> The note has \(N = 75\) figures. Suppose \(e = 2\) of them were wrong, for example two stale interval ends after a change nobody rebuilt.</li>
+      <li><b>Ten checks.</b> \(P = 1 - \binom{73}{10} / \binom{75}{10} = 1 - \frac{65 \times 64}{75 \times 74} = 1 - 0.7495 = 25.0\%\). The independent-draws approximation gives \(1 - (73/75)^{10} = 23.7\%\).</li>
+      <li><b>For a 95% chance</b> the reviewer needs \(\frac{(75 - k)(74 - k)}{75 \times 74} \le 0.05\), which first holds at \(k = 58\). That is checking more than three-quarters of the note.</li>
+    </ol>
+    <div class="answer">A reviewer who checks ten figures misses two errors in 75 three times out of four. The audit checks all 75 on every build in a few milliseconds. Leave the figures to the machine, and spend the reviewer's time on the question, the method and the words.</div>
+  </div></div>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Before release, check that</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td>A clean build works from a fresh clone</td><td>Clone into an empty folder, run the one command, compare output hashes with yours</td></tr>
+      <tr><td>The tests pass, including the planted-bug test</td><td>Run them against the real runner and the planted one; the second must fail</td></tr>
+      <tr><td>The note's claims follow from the results</td><td>A second person reads the note against <code>results.json</code></td></tr>
+      <tr><td>The limitations are stated</td><td>Sample size, what the measure includes, description versus cause, what the sample represents</td></tr>
+      <tr><td>Nothing personal or private is in the repository</td><td>Search for user names, home-folder paths, e-mail addresses, keys and tokens, in outputs and logs as well as code</td></tr>
+      <tr><td>The data's source and terms are recorded</td><td>Manifest and README: where it came from, when, and whether you may share it</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Releasing</h3>
+  <p>The README states the question in one sentence, the one command, the Python version, and the time a clean build takes. It names the snapshot by its hash and says where the data came from. Company filings on EDGAR are public records. The SEC asks automated clients to identify themselves and to keep their request rate low, which RE1's download script did. For any other source, read the terms before you put a copy of the data in a public repository; if you may not redistribute it, publish the manifest and the download script instead, so others can fetch the same snapshot and verify its hash. The code gets a licence (a permissive one such as MIT is common for research code). The release gets a tag, and a <code>CITATION.cff</code> file tells others how to cite it. Finally, put the tag in the note's header, filled in at build time from a version file like any other placeholder, so every copy of the note says exactly which version produced it.</p>
+
+  <details class="deep"><summary>When to use a real build tool</summary><div class="deep-body">
+    <p>The capstone's runner is 57 lines because writing one is the fastest way to learn what build tools do: keys, early cutoff, recorded state, stale outputs. For your own projects, established tools do the same job with more care. GNU Make is everywhere but uses file times. Snakemake and DVC are popular for data pipelines, and DVC also versions large data files by hash. Bazel and similar tools hash everything and can share caches across machines. Whichever you choose, the questions from this chapter still apply. Does a parameter change rerun its step? Does an identical rebuilt output stop the cascade? Does a fresh clone build to the same bytes? Test the tool on those three before you trust it.</p>
+  </div></details>
+
+  <h3 id="ai-check">Doing this with AI</h3>
+  <p>The capstone was written with an AI assistant. The first six paragraphs below describe seven real mistakes from the drafts of its code and of this page. The last describes a bug planted on purpose, to show what the tests catch.</p>
+  <p><b>A real error: the build crashed on a fresh copy.</b> The first draft of the runner wrote each output to <code>build/</code> without creating the folder. On the author's working copy, <code>build/</code> already existed, so every build worked. The first build from a fresh copy, with no <code>build/</code> folder, failed at the first step. The fix was one line: create each output's folder before running a step. The lesson is the one RE5.1 started with: "works on my machine" means the machine was carrying state the code did not create. The tests now always build from a fresh copy.</p>
+  <pre data-lang="text" data-title="Output of the first draft on a fresh copy: python project.py run">Traceback (most recent call last):
+  File &quot;project.py&quot;, line 28, in &lt;module&gt;
+  File &quot;pipeline.py&quot;, line 52, in run
+  File &quot;data.py&quot;, line 21, in verify
+  File &quot;data.py&quot;, line 12, in write_json
+FileNotFoundError: [Errno 2] No such file or directory: &#x27;...\cap\build/verified.json&#x27;</pre>
+  <p><b>A real error: the audit raised a false alarm on its own header.</b> The first version of the audit read every run of digits as a figure, and the note's header mentions the "sha256" of the snapshot. The audit flagged "256" as a number that no result supports and stopped a correct build. The fix was a lookbehind in the pattern, so that digits glued to a letter, a digit, an underscore or a decimal point are not read as a figure. A check that cries wolf gets switched off, so false alarms matter as much as misses.</p>
+  <pre data-lang="text" data-title="Output of the first audit on a correct build: python project.py run">  skip  verify    up to date
+  skip  filings   up to date
+  skip  panel     up to date
+  skip  analyze   up to date
+  skip  figure    up to date
+  skip  note      up to date
+the note states numbers that no result supports: 256</pre>
+  <p><b>A real error: the reproducibility demonstration was not reproducible.</b> The demonstration of hash-seeded ordering ran four Python processes with <code>PYTHONHASHSEED</code> set to 1, 2, 3 and 4. It printed four different orders, as intended. Run a second time, it printed four different orders again, but not the same four. The subprocesses were started with Python's <code>-E</code> option, which tells Python to ignore every <code>PYTHON*</code> environment variable, including the seed. So each process had drawn a random seed, and the printout's claim to show seeds 1 to 4 was false. The same flaw was in the test of byte-identical builds: it passed, but under random seeds, not the ones it named. The fix starts the subprocesses without <code>-E</code>, with a small explicit environment. A new test also checks that the two seeds really give different string hashes, so the test of byte-identical builds cannot pass by accident again.</p>
+  <pre data-lang="text" data-title="Output of the draft demonstration, run twice: python repro.py build/panel.json (first part only)">First run:
+    [&quot;costco&quot;, &quot;cme&quot;, &quot;charter_communications&quot;, ... 2e7eed5914df
+    [&quot;at_t&quot;, &quot;delta&quot;, &quot;charter_communications&quot;, ... cf2dcf4d0aec
+    [&quot;delta&quot;, &quot;cme&quot;, &quot;charter_communications&quot;, &quot;... 835379c997cc
+    [&quot;charter_communications&quot;, &quot;adobe&quot;, &quot;delta&quot;,... 65fbe3eeab21
+Second run, same command:
+    [&quot;adobe&quot;, &quot;delta&quot;, &quot;at_t&quot;, &quot;costco&quot;, &quot;cme&quot;, ... 7286c45fabfe
+    [&quot;cme&quot;, &quot;at_t&quot;, &quot;costco&quot;, &quot;delta&quot;, &quot;charter_... 1524eed4dfb4
+    [&quot;adobe&quot;, &quot;at_t&quot;, &quot;charter_communications&quot;, ... cdc0eec19d46
+    [&quot;delta&quot;, &quot;cme&quot;, &quot;charter_communications&quot;, &quot;... fe6f5788a998</pre>
+  <p><b>A real error: the comparison invented a difference.</b> The script that compares runners first built each copy of the project, then made a change and called the runner under test. The first version made the starting build with the correct runner, whatever runner was under test. The planted runner then reran all seven steps in every case, because its keys never matched the state the other runner had recorded. That looked like a dramatic bug, but it was a flaw in the comparison. The fix builds the starting copy with the runner under test. The planted runner then misbehaves in exactly one case out of seven, the one it was built to fail.</p>
+  <p><b>A real error: a figure that was not a valid file.</b> The figure step wrote each company's name straight into the SVG. In XML, which SVG is, an ampersand starts an escape code, so "AT&amp;T" made the file malformed. Embedded in this page, the figure displayed normally, because HTML parsers forgive a stray ampersand. Opened on its own, as a reader of the repository would open <code>build/figure.svg</code>, it fails to parse. Nothing in the build checked it. The error was found while reviewing the figure for an unrelated problem (crowded axis labels), and confirmed with Python's XML parser. The fix escapes the names, and a new test parses the figure from a fresh build.</p>
+  <pre data-lang="text" data-title="Output of a check on the draft figure: xml.etree.ElementTree.parse(&#x27;build/figure.svg&#x27;)">ParseError: not well-formed (invalid token): line 39, column 56</pre>
+  <p><b>Two real errors caught by reading, not by running.</b> In the analysis, the draft matched each first-reported change to a same-filing change by position in two lists, which silently pairs the wrong years whenever one list is missing a year (and the first-reported list always is). It now matches by fiscal year. And a draft of RE5.3 explained Adobe's higher first-reported slope as the effect of restatements. A check of the panel showed that Adobe's figures agree across filings, and the whole difference comes from the first-reported basis losing fiscal 2009. Both mistakes were plausible, neither would have raised an error, and each was caught by asking "how do I know?" before publishing.</p>
+  <p><b>A planted error: a step key without the parameters.</b> The runner below is the real one with one change: the step key leaves out the parameters. Every test still passes but one. A parameter change runs nothing, and the results, the figure and the note keep the old seed's numbers with no warning. This is the most dangerous kind of bug in a build system: one that makes the build faster and wrong.</p>
+  <pre data-lang="diff" data-title="pipeline_v1.py: the deliberately broken runner, as a difference from pipeline.py">--- pipeline.py
++++ pipeline_v1.py
+@@ -1,5 +1,3 @@
+-&quot;&quot;&quot;A small make-like runner. Each step declares its inputs, outputs, parameters and code files. A step runs again
+-only when its key changes: a hash of its code, its parameters and the contents of its inputs. Outputs are hashed
+-too, so an output edited by hand or deleted is rebuilt. State is kept in build/state.json. Standard library only.&quot;&quot;&quot;
++&quot;&quot;&quot;A deliberately planted bug, for the chapter: the step key leaves out the parameters. Otherwise pipeline.py unchanged.&quot;&quot;&quot;
+ import hashlib, json, os, time
+ 
+@@ -18,5 +16,4 @@
+     &quot;&quot;&quot;The step&#x27;s identity: what it runs (code), how (parameters) and on what (input contents).&quot;&quot;&quot;
+     blob = {&quot;code&quot;: {c: sha256_file(os.path.join(root, c)) for c in step.code},
+-            &quot;params&quot;: step.params,
+             &quot;inputs&quot;: {i: sha256_file(os.path.join(root, i)) for i in step.inputs}}
+     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()</pre>
+  <pre data-lang="text" data-title="Output: python tests/test_cap.py &lt;scratch folder&gt; pipeline_v1">PASS  a fresh copy builds every step, and the audit passes
+PASS  a second run with nothing changed runs nothing
+FAIL  changing a parameter reruns its step and everything after it, and the results record the new value  (1 failures)
+      e.g. ([], 5)
+PASS  a code change that leaves the outputs unchanged stops at the steps that use that code
+PASS  an output edited by hand or deleted is rebuilt
+PASS  a raw file that does not match the manifest stops the build at the first step
+PASS  the two hash seeds really differ (a string hashes differently under each)
+PASS  two clean builds in different folders, with different hash seeds, give byte-identical outputs
+PASS  the figure is well-formed SVG (company names are escaped: AT&amp;T)
+PASS  slope and bootstrap give known values, and the three bases pick the right columns (AT&amp;T 2022 restatement)
+PASS  the audit passes figures from the results at their printed precision and flags any other number
+
+10 of 11 tests passed</pre>
+  <pre data-lang="text" data-title="Output: python demo_runs.py &lt;scratch folder&gt; pipeline_v1">runner: pipeline_v1
+1. nothing changed
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+2. the raw file saved again, same bytes
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+3. a comment added to src/data.py
+     run   verify (code, parameters or inputs changed)
+     run   filings (code, parameters or inputs changed)
+     run   panel (code, parameters or inputs changed)
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+4. the bootstrap seed changed from 5 to 6
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: figure.svg, note.md, results.json
+5. a number in build/note.md edited by hand
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     skip  figure    up to date
+     run   note (output build/note.md changed since it was built)
+     skip  audit     up to date
+   wrong outputs left: none
+6. build/figure.svg deleted
+     skip  verify    up to date
+     skip  filings   up to date
+     skip  panel     up to date
+     skip  analyze   up to date
+     run   figure (output build/figure.svg missing)
+     skip  note      up to date
+     skip  audit     up to date
+   wrong outputs left: none
+7. one figure in the raw snapshot changed
+   build stopped: re.json does not match the manifest: sha256 90113b963abc..., expected e22a4ddda0fd...</pre>
+
+  <div class="table-wrap"><table>
+    <thead><tr><th>Mistake</th><th>How it shows up</th><th>What catches it</th></tr></thead>
+    <tbody>
+      <tr><td>Outputs written to a folder the code never creates</td><td>Works on your copy, fails on a fresh clone</td><td>Tests that always build from a fresh copy</td></tr>
+      <tr><td>A parameter left out of the step key</td><td>A changed setting runs nothing; stale results, no warning</td><td>A test that changes a parameter and checks the results record it</td></tr>
+      <tr><td>An undeclared input or code file</td><td>A change to it is ignored by the runner</td><td>Review of each step's declarations; a clean build before release</td></tr>
+      <tr><td>Iterating a set, or files in directory order</td><td>Outputs differ from run to run or machine to machine</td><td>Two clean builds under different hash seeds, compared byte for byte</td></tr>
+      <tr><td>An environment option that silently disables a setting</td><td>A test passes for the wrong reason</td><td>A test that checks the setting took effect</td></tr>
+      <tr><td>Figures typed into the document by hand</td><td>Stale or mistyped numbers after a rebuild</td><td>A generated note, the audit, and a comparison with a fresh note</td></tr>
+      <tr><td>An audit that flags things that are not figures</td><td>False alarms, then the audit is switched off</td><td>Tests with known passing and failing text</td></tr>
+      <tr><td>A plausible explanation never checked</td><td>A wrong claim in the text, with no error anywhere</td><td>Asking for the evidence behind each sentence, from the data</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>A prompt for reviewing a research repository with an AI assistant. It asks for evidence rather than reassurance. Each item has to be answered with a test, a command and its output, or a line of code, so a confident answer with nothing behind it is easy to spot.</p>
+  <pre data-lang="text" data-title="A prompt for reviewing a research repository">You are reviewing a research repository before release. It should rebuild a short research
+note from a raw data snapshot with one command. The code, tests and README are attached.
+
+For each question, answer with evidence: the name of a test, a command and its real output,
+or the lines of code involved. If you cannot point to evidence, write &quot;not shown&quot; and say
+what test or command would show it. Do not say a property holds because the code looks right.
+
+1. Raw data: is the snapshot verified against a recorded hash before anything else runs?
+2. Rebuilds: for each step, list its declared inputs, outputs, parameters and code files.
+   Name any file the step reads or imports that is not declared.
+3. Staleness: if one parameter changes, which steps rerun? Show the test that proves it,
+   including a check that the results record the new value.
+4. Reproducibility: do two clean builds in different folders, under different hash seeds,
+   give byte-identical outputs? Show how the test confirms the seeds really differed.
+5. Order: list every place the code iterates over a set, a directory listing or results
+   from parallel work, and how the order is fixed.
+6. The note: is every figure generated from the results? Which check would catch a figure
+   typed by hand, and which kind of wrong figure would it miss?
+7. Claims: list each sentence in the note that states a finding, and the result it rests on.
+   Flag any sentence that implies a cause, a forecast or a recommendation.
+8. Privacy: search code, outputs and logs for user names, home-folder paths, e-mail
+   addresses, keys and tokens. Report what you searched for and what you found.
+
+End with the three changes that would most improve the repository&#x27;s trustworthiness,
+most important first.</pre>
+
+  <div class="exercise"><span class="ex-title">Exercise RE5.5</span>
+    <ol>
+      <li>Write a test that would have caught the folder bug before anyone built from a fresh copy. What exactly must the test set up?</li>
+      <li>The planted runner passes ten of the eleven tests. For each of the ten, explain in one sentence why the missing parameters do not affect it.</li>
+      <li>A colleague wants to publish the repository but the raw data comes from a vendor whose terms forbid redistribution. What do you publish, and how can a reader still check your result?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Copy the project, without its <code>build/</code> folder, into a new empty directory, run the build there, and check that every step ran and the audit passed. The essential part is the absence of <code>build/</code>: a test run in the working copy would pass. The capstone's first test does exactly this.</p>
+      <p><b>2.</b> A fresh build runs everything whatever the key contains. A second build with nothing changed finds identical keys either way. A code edit changes the code hashes, which the key still has. An edited or deleted output is caught by the output hashes, not the key. A changed raw file is caught by the verify step itself. The two reproducibility tests build from scratch, and so does the check that the hash seeds differ. The figure test reads a file from one of those fresh builds. The analysis and audit tests do not use the runner at all. Only the parameter test depends on parameters being in the key.</p>
+      <p><b>3.</b> Publish the code, the manifest with the snapshot's hash, the results and the note, but not the data. Say how a licensed user can obtain the same snapshot. A reader with access can rebuild and verify the hash; a reader without access can still read the code and the method and check the note against <code>results.json</code>. Say plainly in the README that the result cannot be rebuilt without the vendor's data.</p>
+    </div></details>
+  </div>
+
+  <div class="quiz" data-title="Quiz · Tests, review and release">
+    <div class="q" data-answer="3">
+      <div class="q-text">Which test catches the planted runner?</div>
+      <div class="q-opts"><button class="q-opt">The fresh-build test</button><button class="q-opt">The byte-identical builds test</button><button class="q-opt">The audit test</button><button class="q-opt">The test that changes a parameter and checks what ran and what the results record</button></div>
+      <div class="q-explain">With parameters missing from the key, nothing runs and the results still say seed 5. Every other test passes.</div>
+    </div>
+    <div class="q" data-answer="1">
+      <div class="q-text">Why did the reproducibility test pass even while it ignored the hash seeds it named?</div>
+      <div class="q-opts"><button class="q-opt">The seeds were the same</button><button class="q-opt">The code was already deterministic, so random seeds gave identical outputs too</button><button class="q-opt">The test did not compare outputs</button><button class="q-opt">Hash seeds do not affect Python</button></div>
+      <div class="q-explain">The test passed for a true reason it had not proved. The new check confirms the seeds actually differ.</div>
+    </div>
+    <div class="q" data-answer="0">
+      <div class="q-text">A reviewer checks 10 of 75 figures. Two are wrong. Roughly how likely is the reviewer to find at least one?</div>
+      <div class="q-opts"><button class="q-opt">About 25%</button><button class="q-opt">About 50%</button><button class="q-opt">About 75%</button><button class="q-opt">About 95%</button></div>
+      <div class="q-explain">\(1 - \frac{65 \times 64}{75 \times 74} = 25.0\%\).</div>
+    </div>
+    <div class="q" data-answer="2">
+      <div class="q-text">What makes a release citable?</div>
+      <div class="q-opts"><button class="q-opt">A DOI alone</button><button class="q-opt">Hosting it on a popular site</button><button class="q-opt">A fixed tag whose code, snapshot hash and environment never change</button><button class="q-opt">A long README</button></div>
+      <div class="q-explain">A citation must always point to the same thing. A tag, a hash-identified snapshot and a recorded environment make it so.</div>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== -->
+<section class="section" id="problems">
+  <div class="section-head">
+    <span class="section-num">RE5.6</span>
+    <div><h2>Problems</h2><p>Six problems across the chapter, with worked solutions.</p></div>
+  </div>
+
+  <div class="problems"><span class="pb-title">End-of-chapter problems</span>
+    <span class="pb-sub">Mixed difficulty: <span class="lvl e">warm-up</span><span class="lvl m">core</span><span class="lvl h">challenge</span>. Work each one on paper before opening the solutions.</span>
+    <ol>
+      <li><span class="lvl e">warm-up</span>A code file is renamed, with no change to its contents, and the step's list of code files is updated to the new name. What runs under the content rule, and under the file-time rule? Is anything left stale?</li>
+      <li><span class="lvl e">warm-up</span>A reviewer checks 20 of the note's 75 figures, of which 3 are wrong. Compute the exact chance of finding at least one error, and the independent-draws approximation.</li>
+      <li><span class="lvl m">core</span>An illustrative company has revenue of 2,000 and operating income of 300, and an incremental margin of 45 cents. Compute the ratio \(L\) and the fixed costs implied by \(O = cR - F\). Revenue falls 15%: what are the new operating income and margin, and does the percentage fall in operating income match \(L\)?</li>
+      <li><span class="lvl m">core</span>Delta has 15 changes. In a bootstrap resample of 15 years drawn with replacement, what is the chance that neither fiscal 2020 nor fiscal 2021 is drawn? How many of 2,000 resamples should do this, and how does that explain why the interval reaches below zero?</li>
+      <li><span class="lvl h">challenge</span>The capstone is built on Windows. List what could make a build on Linux differ in its bytes, and say how the code guards against each.</li>
+      <li><span class="lvl h">challenge</span>For AT&amp;T's fiscal 2022 change, compute \(x\) and \(y\) on the first-reported and the same-filing bases, and the slope of the line from the origin to each point. Which basis makes 2022 pull AT&amp;T's slope up more, and what does this say about using a database of first-reported values for this analysis?</li>
+    </ol>
+    <details><summary>Show solutions</summary><div>
+      <p><b>1.</b> Content rule: the key hashes code files by name and content, so the new name changes the key and the step runs. Its outputs are identical, so downstream steps are skipped (early cutoff). File-time rule: a rename usually keeps the file's modification time, and the step's outputs are newer, so nothing runs. Nothing is stale either way, because no behaviour changed. The content rule does a little work it did not strictly need; that is the safe direction to err in.</p>
+      <p><b>2.</b> Exact: \(1 - \binom{72}{20}/\binom{75}{20} = 1 - \frac{55 \times 54 \times 53}{75 \times 74 \times 73} = 1 - 0.3885 = 61.1\%\). Approximation: \(1 - (72/75)^{20} = 1 - 0.96^{20} = 55.8\%\). The approximation is a few points low here because 20 is not small compared with 75: each figure checked and found correct makes the remaining ones slightly more likely to include an error.</p>
+      <p><b>3.</b> Margin \(300/2{,}000 = 15\%\), so \(L = 0.45/0.15 = 3\). \(F = cR - O = 900 - 300 = 600\), and \(1 + F/O = 3\). A 15% fall is \(\Delta R = -300\), so \(\Delta O = 0.45 \times (-300) = -135\). Operating income falls to 165 and the margin to \(165/1{,}700 = 9.7\%\). The fall in operating income is \(135/300 = 45\%\), which is \(3 \times 15\%\): it matches \(L\) exactly here, because the illustrative company follows the model \(O = cR - F\) exactly.</p>
+      <p><b>4.</b> Each draw misses both years with probability \(13/15\), so all 15 draws miss them with probability \((13/15)^{15} = 0.117\). Of 2,000 resamples, about 234 should leave out both; the capstone's run had 263, within ordinary variation. Without the pandemic years Delta's slope is near 6 cents (the median of those 263 resamples was 6.0), and some of them, with other unusual years drawn twice, give negative slopes. Those resamples make the lower tail: in the capstone's run, all 51 of the smallest slopes came from resamples without either pandemic year, so the 2.5th percentile, the 51st smallest of 2,000, is one of them, at −5.0 cents.</p>
+      <p><b>5.</b> Line endings: every text file is written with <code>newline="\n"</code>, so Windows does not turn them into "\r\n". Text encoding: every file is opened with <code>encoding="utf-8"</code>; the Windows default would be different. Paths: no output contains a path, and paths are joined with <code>os.path.join</code>. File order: no step lists a directory, and all order comes from sorted data or the fixed company list. Floats: CPython prints floats the same way on both systems (the shortest string that reads back to the same number), and the order of every sum is fixed. Hash seeds: no step iterates a set. What could still differ is a platform's maths library in functions like <code>exp</code> or <code>log</code>. The capstone uses only addition, subtraction, multiplication and division, which the IEEE 754 standard requires to be correctly rounded, so they give the same bits on every compliant machine. The check is to run the byte-identical test on both systems and compare the hashes.</p>
+      <p><b>6.</b> First-reported: \(x = (120{,}741 - 168{,}864)/168{,}864 = -0.285\), \(y = (-4{,}587 - 23{,}347)/168{,}864 = -0.165\), slope from the origin \(0.58\). Same-filing: \(x = (120{,}741 - 134{,}038)/134{,}038 = -0.099\), \(y = (-4{,}587 - 25{,}897)/134{,}038 = -0.227\), slope from the origin \(2.29\). On the same-filing basis, a small fall in revenue goes with a large fall in operating income: a steep point that pulls the fitted slope up. On the first-reported basis, the fall in revenue is inflated by the separated businesses, and the point looks like ordinary operating leverage. Neither is a clean measure of 2022's operating response: one is distorted by a change in what the company is, the other by charges inside operating income. A database of first-reported values would give the first version without saying so, which is why the panel keeps the basis of every figure explicit.</p>
+    </div></details>
+  </div>
+
+  <h3 id="further-reading">Further reading</h3>
+  <ul class="reading-list">
+    <li><span class="rl-title">G. K. Sandve, A. Nekrutenko, J. Taylor and E. Hovig, "Ten Simple Rules for Reproducible Computational Research"</span><span class="rl-meta">PLOS Computational Biology, 2013</span><span class="rl-why">A short checklist that matches this chapter's practices: keep the raw data, record every step, avoid manual changes to outputs, record versions and seeds.</span></li>
+    <li><span class="rl-title">G. Wilson et al., "Good Enough Practices in Scientific Computing"</span><span class="rl-meta">PLOS Computational Biology, 2017</span><span class="rl-why">Practical advice on organising data, code and documents in a research project, written for people who are researchers first and programmers second.</span></li>
+    <li><span class="rl-title">A. Mokhov, N. Mitchell and S. Peyton Jones, "Build Systems à la Carte"</span><span class="rl-meta">Proceedings of the ACM on Programming Languages (ICFP), 2018</span><span class="rl-why">A clear account of how build systems decide what to rebuild, including file times, hashes and early cutoff, comparing make, Shake, Bazel and others.</span></li>
+    <li><span class="rl-title">D. Goldberg, "What Every Computer Scientist Should Know About Floating-Point Arithmetic"</span><span class="rl-meta">ACM Computing Surveys, 1991</span><span class="rl-why">The classic explanation of rounding, unit roundoff and why the order of operations changes results.</span></li>
+    <li><span class="rl-title">N. J. Higham, Accuracy and Stability of Numerical Algorithms</span><span class="rl-meta">SIAM, 2nd edition, 2002</span><span class="rl-why">The standard reference on error bounds for summation and other algorithms, for when the short version in RE5.2 is not enough.</span></li>
+    <li><span class="rl-title">Reproducible Builds project</span><span class="rl-meta">reproducible-builds.org, current</span><span class="rl-why">How software distributions make builds bit-for-bit reproducible: timestamps, file order, locales and the other leaks, with practical fixes.</span></li>
+    <li><span class="rl-title">B. Lev, "On the Association Between Operating Leverage and Risk"</span><span class="rl-meta">Journal of Financial and Quantitative Analysis, 1974</span><span class="rl-why">An early empirical study of operating leverage measured from reported figures, and of how it relates to the riskiness of a company's shares.</span></li>
+  </ul>
+</section>
+
+<!-- =============================================================== -->
+<section class="section recap">
+  <div class="section-head">
+    <span class="section-num">✦</span>
+    <div><h2>Recap &amp; Flashcards</h2><p>Repositories and runners, reproducibility, incremental margins, generated notes, and release.</p></div>
+  </div>
+  <div class="flashcards">
+    <div class="flash" data-front="Research repository">The research written as code: raw data kept apart, every result a file built by a named step, one command to rebuild it all.</div>
+    <div class="flash" data-front="Step key">\(H(\text{code} \Vert \text{parameters} \Vert \text{input hashes})\). A step runs when its key changes or an output is missing or altered.</div>
+    <div class="flash" data-front="Early cutoff">A rebuilt output with identical bytes leaves downstream keys unchanged, so the cascade stops. A comment in data.py ran 3 steps, not 7.</div>
+    <div class="flash" data-front="The file-time rule">Make's rule. It reruns on saves and clones, cannot see parameters in code, and cannot stop a cascade.</div>
+    <div class="flash" data-front="Stale output">A file that no longer matches what its inputs would now produce. The worst kind gives no warning: the seed changed and nothing ran.</div>
+    <div class="flash" data-front="Byte-identical builds">Two clean builds write the same bytes, so "did anything change?" becomes a hash comparison.</div>
+    <div class="flash" data-front="Hash-seeded order">Sets of strings iterate in an order that changes per process. Fix it in code with sorted(), not with PYTHONHASHSEED.</div>
+    <div class="flash" data-front="Floating-point order">Addition is not associative. 97 margins in five orders gave three sums, 1.4e-14 apart. Fix the order or use math.fsum.</div>
+    <div class="flash" data-front="Snapshot and manifest">Raw data saved once, never changed, identified by its SHA-256. The verify step stops the build on any difference.</div>
+    <div class="flash" data-front="Incremental margin">The slope of \(\Delta O/R_{t-1}\) on \(\Delta R/R_{t-1}\): cents of operating income per extra dollar of revenue.</div>
+    <div class="flash" data-front="Operating leverage ratio">Incremental margin divided by average margin; \(1 + F/O\) in the fixed-cost model. Adobe 2.1; Costco and CME about 1.0.</div>
+    <div class="flash" data-front="Basis of a change">Same filing (one accounting basis), first-reported (what was known then) or latest (current values). AT&amp;T 2022: −9.9% or −28.5%.</div>
+    <div class="flash" data-front="One episode, one slope">Delta: 64.0 cents with the pandemic years, 6.2 without. Report both and say which years drive the result.</div>
+    <div class="flash" data-front="Number audit">Every printed figure must round from some result. It caught a retyped 3.0; it missed a 15 that exists elsewhere in the results.</div>
+    <div class="flash" data-front="Spot checks">10 of 75 figures with 2 wrong: found 25% of the time. Let the audit check every figure; let reviewers check the reasoning.</div>
+  </div>
+
+  <h3 id="proof-of-work">Proof of work: a research repository</h3>
+  <div class="callout key"><span class="callout-title">Proof of work · chapter 5 of 5</span>
+    <p><b>What to build.</b> The fifth and last folder of your research-engineering toolkit, and the one that uses the other four:</p>
+    <ol>
+      <li><b>A snapshot and manifest</b> of public data you may share (the XBRL company facts from your first folder will do), with a verify step that stops the build on any difference.</li>
+      <li><b>A pipeline</b> of at least five steps from raw data to a finished note, each declaring its inputs, outputs, parameters and code, and a runner that caches by content hash with early cutoff. A short comparison with the file-time rule on at least three kinds of change, recorded as real runs.</li>
+      <li><b>A small research question</b> answered with an interval and at least two robustness checks, one of which tests the accounting basis of the figures. Write the limitations as carefully as the results.</li>
+      <li><b>A generated note</b> with a figure drawn by code, and an audit that fails the build if any figure in the note is not backed by a result.</li>
+      <li><b>Tests</b> that build from a fresh copy, change one thing at a time and check what ran, compare two clean builds under different hash seeds byte for byte, and fail on a deliberately planted runner bug kept in the repository.</li>
+      <li><b>A release</b>: a README with the question, the one command and the environment; a licence; the data's source and terms; a tag; and a citation file. Add a top-level README for the whole toolkit that links the five folders and says in a sentence what each one shows.</li>
+    </ol>
+    <p><b>Quality bar.</b> A stranger with Python installed can clone the repository, run one command, and get your note byte for byte. Every figure in the note traces to <code>results.json</code>. The note states what the result does not show. Nothing in the repository identifies your machine or contains anything private: search outputs and logs as well as code.</p>
+    <p><b>How to publish.</b> Put it in the folder <code>05-capstone/</code> of your <code>research-engineering-toolkit</code> repository, tag the release, and link the note from the toolkit's README. In the README, write two short paragraphs: one on the finding, one on the engineering (what the runner, the audit and the tests guarantee, and one thing they do not).</p>
+    <p><b>How to use it in an interview.</b> Expect questions such as: if I change one parameter, what reruns, and how do you know nothing is stale? How do you know two builds give the same answer? What would make your result wrong? Why that accounting basis? Bring one story where a check changed what you published, such as the reproducibility test that was passing for the wrong reason.</p>
+    <p><b>Time.</b> About 15 to 20 hours, most of it on the tests and on writing the note and its limitations.</p>
+  </div>
+  <div class="callout tip"><span class="callout-title">Keep practising</span>
+    <ol>
+      <li>In the Pipeline Cache Lab, find every change for which the file-time rule and the planted runner give different answers, and explain each difference.</li>
+      <li>In the Incremental Margin Explorer, find the company whose slope moves most between the same-filing and latest bases, and identify the single year responsible.</li>
+      <li>In the Note Audit, make the smallest edit you can that changes a figure's meaning but still passes the audit, then say which check would catch it.</li>
+    </ol>
+  </div>
+</section>
+
+    <nav class="pager" aria-label="Chapter navigation"></nav>
+  </main>
+</div>
+
+<script src="../assets/vendor/katex/katex.min.js"></script>
+<script src="../assets/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="../assets/js/ml-kit.js"></script>
+<script src="../assets/js/phases/guide-re-05.js"></script>
+</body>
+</html>

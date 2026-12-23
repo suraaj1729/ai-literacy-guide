@@ -146,7 +146,7 @@
       blurb: "Extracting figures from filings with a language model, run against a simulated API, and evaluating every answer against structured data." },
     { id: 65, label: "RE4", guide: "re", chapter: 4, file: "guide-re-04-agent.html", title: "A Research Agent", short: "Research agent", rgb: "14,165,233", icon: "🤖", ready: true, sections: 5,
       blurb: "An agent that plans, fetches, calculates and cites, tested against a simulated API with deliberate traps." },
-    { id: 66, label: "RE5", guide: "re", chapter: 5, file: "guide-re-05-capstone.html", title: "Capstone: A Research Repository", short: "Capstone", rgb: "14,165,233", icon: "🧰", ready: false, sections: 5,
+    { id: 66, label: "RE5", guide: "re", chapter: 5, file: "guide-re-05-capstone.html", title: "Capstone: A Research Repository", short: "Capstone", rgb: "14,165,233", icon: "🧰", ready: true, sections: 5,
       blurb: "Putting the toolkit together: a reproducible research project from raw data to published note." }
   ];
   var GUIDES = [
