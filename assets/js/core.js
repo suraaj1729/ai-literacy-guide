@@ -144,7 +144,7 @@
       blurb: "Look-ahead, survivorship and data snooping on a century of real market data; walk-forward testing, trading costs and an honest report." },
     { id: 64, label: "RE3", guide: "re", chapter: 3, file: "guide-re-03-extraction.html", title: "Extracting Facts with Language Models", short: "LLM extraction", rgb: "14,165,233", icon: "📄", ready: true, sections: 5,
       blurb: "Extracting figures from filings with a language model, run against a simulated API, and evaluating every answer against structured data." },
-    { id: 65, label: "RE4", guide: "re", chapter: 4, file: "guide-re-04-agent.html", title: "A Research Agent", short: "Research agent", rgb: "14,165,233", icon: "🤖", ready: false, sections: 5,
+    { id: 65, label: "RE4", guide: "re", chapter: 4, file: "guide-re-04-agent.html", title: "A Research Agent", short: "Research agent", rgb: "14,165,233", icon: "🤖", ready: true, sections: 5,
       blurb: "An agent that plans, fetches, calculates and cites, tested against a simulated API with deliberate traps." },
     { id: 66, label: "RE5", guide: "re", chapter: 5, file: "guide-re-05-capstone.html", title: "Capstone: A Research Repository", short: "Capstone", rgb: "14,165,233", icon: "🧰", ready: false, sections: 5,
       blurb: "Putting the toolkit together: a reproducible research project from raw data to published note." }
