@@ -873,6 +873,8 @@
     initQuizzes();
     initFlashcards();
     // A chapter's proof-of-work brief links to the tracker that collects every brief
+    function openIv() { var t = /^#iv-\d+-\d+$/.test(location.hash) && document.getElementById(location.hash.slice(1)); if (t && t.tagName === "DETAILS") { t.open = true; t.scrollIntoView({ block: "center" }); } }
+    openIv(); window.addEventListener("hashchange", openIv);   // a link to one interview question opens it
     var powHead = document.getElementById("proof-of-work");
     if (powHead && PHASE) powHead.parentNode.insertBefore(el("p", { class: "small muted" }, '<a href="' + (ROOT === "." ? "" : "../") + 'proof.html#ch-' + PHASE.id +
       '">Track this brief on the Proof of Work page →</a> Tick off each deliverable as you finish it; your ticks are saved in this browser.'), powHead.nextSibling);

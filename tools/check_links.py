@@ -31,6 +31,9 @@ def main():
             t = os.path.normpath(os.path.join(base, target))
             if t not in ids:
                 bad.append((os.path.relpath(p, ROOT), target, "missing file"))
+            elif anchor and os.path.basename(t) == "interview.html" and re.fullmatch(r"p-\d+", anchor):
+                if int(anchor[2:]) not in by_phase:   # a route that selects one chapter's questions: the chapter must exist
+                    bad.append((os.path.relpath(p, ROOT), target + "#" + anchor, "no such chapter"))
             elif anchor and anchor not in ids[t]:
                 bad.append((os.path.relpath(p, ROOT), target + "#" + anchor, "missing anchor"))
         for ph, anchor in re.findall(r'data-e="(\d+)#([^"]+)"', src):
