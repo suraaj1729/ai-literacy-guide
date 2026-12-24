@@ -23,6 +23,8 @@ def main():
         m = re.search(r'data-phase="(\d+)"', open(p, encoding="utf8").read())
         if m:
             by_phase[int(m.group(1))] = ids[os.path.normpath(p)]
+    core = open(os.path.join(ROOT, "assets", "js", "core.js"), encoding="utf8").read()
+    guide_keys = set(re.findall(r'\{ key: "([a-z0-9]+)", name:', core))   # OG.GUIDES
     bad = []
     for p in pages:
         src = open(p, encoding="utf8").read()
@@ -34,6 +36,9 @@ def main():
             elif anchor and os.path.basename(t) == "interview.html" and re.fullmatch(r"p-\d+", anchor):
                 if int(anchor[2:]) not in by_phase:   # a route that selects one chapter's questions: the chapter must exist
                     bad.append((os.path.relpath(p, ROOT), target + "#" + anchor, "no such chapter"))
+            elif anchor and os.path.basename(t) == "interview.html" and re.fullmatch(r"g-[a-z0-9]+", anchor):
+                if anchor[2:] not in guide_keys:   # a route that selects one guide's questions: the guide must exist
+                    bad.append((os.path.relpath(p, ROOT), target + "#" + anchor, "no such guide"))
             elif anchor and anchor not in ids[t]:
                 bad.append((os.path.relpath(p, ROOT), target + "#" + anchor, "missing anchor"))
         for ph, anchor in re.findall(r'data-e="(\d+)#([^"]+)"', src):

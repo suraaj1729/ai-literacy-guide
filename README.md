@@ -63,6 +63,7 @@ cheatsheet.html     decisions, metrics, formulas, defaults
 review.html         spaced-repetition review of all flashcards
 proof.html          proof-of-work tracker: every build-and-publish brief from the finance guides as one checklist
 interview.html      interview room: every chapter's interview questions with model answers, and a practice mode
+projects.html       portfolio projects: three projects from the ER, FI and PM briefs on one company, for asset-management roles
 tools/              index builder and link checker
 phases/             one page per phase, elective and guide chapter
 assets/css/         theme.css (components) and folio.css (the typographic design layer)
@@ -71,7 +72,7 @@ assets/fonts/       Fraunces, Inter and JetBrains Mono (SIL Open Font License 1.
 assets/vendor/      KaTeX (bundled for offline use)
 ```
 
-Progress (sections marked complete, quiz results, spaced-review schedule, capstone milestones, proof-of-work ticks and links, interview self-ratings) is stored in your browser's local storage only. To move it to another browser or device, or between the online site and an offline copy, use **Back up progress** on the home page (also linked from every chapter's progress box): it downloads a small JSON file, and restoring it either merges with or replaces the progress in the other browser. Nothing is uploaded anywhere.
+Progress (sections marked complete, quiz results, spaced-review schedule, capstone milestones, proof-of-work ticks and links, portfolio-project steps, interview self-ratings) is stored in your browser's local storage only. To move it to another browser or device, or between the online site and an offline copy, use **Back up progress** on the home page (also linked from every chapter's progress box): it downloads a small JSON file, and restoring it either merges with or replaces the progress in the other browser. Nothing is uploaded anywhere.
 
 ## Maintaining the guide
 

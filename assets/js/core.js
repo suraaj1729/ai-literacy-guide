@@ -876,8 +876,12 @@
     function openIv() { var t = /^#iv-\d+-\d+$/.test(location.hash) && document.getElementById(location.hash.slice(1)); if (t && t.tagName === "DETAILS") { t.open = true; t.scrollIntoView({ block: "center" }); } }
     openIv(); window.addEventListener("hashchange", openIv);   // a link to one interview question opens it
     var powHead = document.getElementById("proof-of-work");
+    function projNote(id) {   // the finance briefs are parts of the three portfolio projects
+      var n = id >= 47 && id <= 51 ? 1 : id >= 52 && id <= 56 ? 2 : id >= 57 && id <= 61 ? 3 : 0;
+      return n ? ' This brief is part of <a href="' + (ROOT === "." ? "" : "../") + 'projects.html#project-' + n + '">Portfolio project ' + n + '</a>.' : "";
+    }
     if (powHead && PHASE) powHead.parentNode.insertBefore(el("p", { class: "small muted" }, '<a href="' + (ROOT === "." ? "" : "../") + 'proof.html#ch-' + PHASE.id +
-      '">Track this brief on the Proof of Work page →</a> Tick off each deliverable as you finish it; your ticks are saved in this browser.'), powHead.nextSibling);
+      '">Track this brief on the Proof of Work page →</a> Tick off each deliverable as you finish it; your ticks are saved in this browser.' + projNote(PHASE.id)), powHead.nextSibling);
     initSectionsProgress();
     buildTOC();
     buildPager();
